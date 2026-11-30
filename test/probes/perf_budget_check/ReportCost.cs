@@ -11,6 +11,8 @@
 //     controller built offline on a buffer of this probe's, as
 //     device_oracle_check's case 1 builds it: the descriptor path, the XUSB
 //     slice, the armed codec, the USB/IP codec and packer, a port encoder
+//   - DecodeOutput, the codec's decoder, on dualsense-bt's output report
+//     0x31 in the framing SDL 3 writes and in the one SDL 2 writes
 // and prints each variant's median ns per call and the bytes the thread
 // allocated per call. A script launches it 30 times or more against this
 // tree and against the tree before the change, and takes p50 and p95 over
@@ -140,6 +142,41 @@ internal static class ReportCost
                 0.5f, 0.5f, 0.5f, 0.5f, (float)(i & 255) / 255f, 0f, buf, enc)));
         }
 
+        // The codec's decoder on dualsense-bt's output report 0x31 (issue
+        // #80), in the framing SDL 3 writes (31 <tag> 10, the state from byte
+        // 3) and in the one SDL 2, DS4Windows and duaLib write (31 02, the
+        // state from byte 2), each from 1,024 random states with its CRC over
+        // A2 and bytes 0 to 73 at 74, framed as sony_bt_output_decode_check
+        // frames them. Through 2.4.1 the decoder reads both in the first
+        // framing's layout, so either release decodes the same 17 fields
+        // from each buffer, 2.4.1 one byte off in the second framing. Its own
+        // generator, so the other variants' inputs are those of a tree
+        // without it.
+        if (db["dualsense-bt"].ExtendedOutputReport is { } outSpec)
+        {
+            var outRng = new Random(20261130);
+            foreach (var (name, head) in new[]
+            {
+                ("31 <tag> 10", new byte[] { 0x31, 0x30, 0x10 }),
+                ("31 02", new byte[] { 0x31, 0x02 }),
+            })
+            {
+                var reports = new byte[1024][];
+                for (int i = 0; i < reports.Length; i++)
+                {
+                    var state = new byte[47];
+                    outRng.NextBytes(state);
+                    reports[i] = Framed(head, state);
+                }
+                // The timed path is a whole decode with its CRC compared
+                // and matched, not an early refusal.
+                var (fields, crcValid) = VendorBlobCodec.Decode(outSpec, reports[0]);
+                if (!crcValid || fields.Count == 0)
+                    throw new InvalidOperationException($"DecodeOutput {name}: crcValid {crcValid}, {fields.Count} fields");
+                variants.Add(($"DecodeOutput,dualsense-bt 0x31 {name}", i => VendorBlobCodec.Decode(outSpec, reports[i & 1023])));
+            }
+        }
+
         var times = variants.Select(_ => new List<double>()).ToList();
         var bytes = new long[variants.Count];
         foreach (var (_, call) in variants)
@@ -152,7 +189,7 @@ internal static class ReportCost
                 long t0 = Stopwatch.GetTimestamp();
                 for (int i = 0; i < calls; i++) call(i);
                 long t1 = Stopwatch.GetTimestamp();
-                bytes[k] = Math.Max(bytes[k], GC.GetAllocatedBytesForCurrentThread() - b0);
+                bytes[k] = Math.Max(bytes[k], (GC.GetAllocatedBytesForCurrentThread() - b0) / calls);
                 times[k].Add((t1 - t0) * 1e9 / Stopwatch.Frequency / calls);
             }
         for (int k = 0; k < variants.Count; k++)
@@ -199,5 +236,43 @@ internal static class ReportCost
 
     static Dictionary<int, IntPtr> Cache(string field) =>
         (Dictionary<int, IntPtr>)typeof(SharedMemoryIO).GetField(field, Static)!.GetValue(null)!;
+
+    static readonly uint[] s_crc32Table = BuildCrc32Table();
+
+    /// <summary>A 78-byte report 0x31: the framing's head, the 47 state
+    /// bytes after it, zeros, and the CRC over A2 and bytes 0 to 73 at 74
+    /// (sony_bt_output_decode_check's Framed).</summary>
+    static byte[] Framed(byte[] head, byte[] state)
+    {
+        var r = new byte[78];
+        head.CopyTo(r, 0);
+        state.CopyTo(r, head.Length);
+        uint crc = ComputeCrc32(new byte[] { 0xA2, 0x31 }, r, 1, 73);
+        r[74] = (byte)crc; r[75] = (byte)(crc >> 8); r[76] = (byte)(crc >> 16); r[77] = (byte)(crc >> 24);
+        return r;
+    }
+
+    static uint[] BuildCrc32Table()
+    {
+        var t = new uint[256];
+        for (uint i = 0; i < 256; i++)
+        {
+            uint c = i;
+            for (int k = 0; k < 8; k++)
+                c = ((c & 1) != 0) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+            t[i] = c;
+        }
+        return t;
+    }
+
+    static uint ComputeCrc32(byte[] prefix, byte[] data, int offset, int count)
+    {
+        uint crc = 0xFFFFFFFFu;
+        foreach (var b in prefix)
+            crc = s_crc32Table[(crc ^ b) & 0xFF] ^ (crc >> 8);
+        for (int i = 0; i < count; i++)
+            crc = s_crc32Table[(crc ^ data[offset + i]) & 0xFF] ^ (crc >> 8);
+        return crc ^ 0xFFFFFFFFu;
+    }
 }
 #endif
