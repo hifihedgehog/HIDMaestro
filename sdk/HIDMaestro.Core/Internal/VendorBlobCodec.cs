@@ -842,6 +842,9 @@ internal static class VendorBlobCodec
         ExtendedReportSpec spec,
         ReadOnlySpan<byte> buffer)
     {
+        // Issue #80: a report a host framed another way reads in that
+        // framing's layout (ExtendedReportSpec.Framings).
+        spec = spec.LayoutFor(buffer);
         var prog = VendorBlobProgram.Get(spec);
         // Pre-sized (issue #34): the compiled program knows how many fields
         // produce entries, so the dictionary never rehashes mid-decode.

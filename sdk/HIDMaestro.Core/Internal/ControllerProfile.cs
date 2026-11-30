@@ -706,6 +706,70 @@ public sealed class ControllerProfile
             throw new ProfileDefectException(at, "\"clock\" does not go with a keyboard, mouse, touchscreen, touchpad or pen, which delivers every report in order. A clock sends the latest.");
     }
 
+    /// <summary>Issue #80: an output report's framings. Each rule reads a
+    /// byte inside the report that no framing moves, each moves at least one
+    /// field and no field onto the report ID, names only fields the report
+    /// has, and lays out a report that passes the same field checks as the
+    /// main framing. A report with ports or packed fields takes no framing:
+    /// their positions are not bytes a framing moves.</summary>
+    private void CheckFramings(ExtendedReportSpec spec, string name, bool output)
+    {
+        if (spec.Framings is not { } framings) return;
+        string at = $"$.{name}.framings";
+        if (!output)
+            throw new ProfileDefectException(at, "a framing is how a host writes an output report. It belongs to extendedOutputReport.");
+        if (spec.Ports != null)
+            throw new ProfileDefectException(at, "a report with ports takes no framing: its port blocks keep their places.");
+        for (int i = 0; i < spec.Fields.Count; i++)
+            if (spec.Fields[i]?.Parts != null)
+                throw new ProfileDefectException(at, $"fields[{i}] is a packed field, whose parts a framing does not move.");
+        for (int i = 0; i < framings.Count; i++)
+        {
+            string f = $"{at}[{i}]";
+            var framing = framings[i] ?? throw new ProfileDefectException(f, "is null.");
+            var rule = framing.When ?? throw new ProfileDefectException($"{f}.when", "is missing.");
+            if (rule.Byte < 1 || rule.Byte >= spec.Size)
+                throw new ProfileDefectException($"{f}.when.byte", $"{rule.Byte} is not a byte after the report ID inside size {spec.Size}.");
+            if (rule.Mask < 1 || rule.Mask > 0xFF)
+                throw new ProfileDefectException($"{f}.when.mask", $"{rule.Mask} is not 1 to 255.");
+            if (rule.Value < 0 || (rule.Value & ~rule.Mask) != 0)
+                throw new ProfileDefectException($"{f}.when.value", $"{rule.Value} has bits outside mask {rule.Mask}, so no report matches.");
+            if (framing.Shift == 0)
+                throw new ProfileDefectException($"{f}.shift", "0 lays the report out as its fields do.");
+            if (framing.From < 1 || framing.From >= spec.Size)
+                throw new ProfileDefectException($"{f}.from", $"{framing.From} is not a byte after the report ID inside size {spec.Size}.");
+            if (rule.Byte >= framing.From)
+                throw new ProfileDefectException($"{f}.when.byte",
+                    $"{rule.Byte} is at or after from {framing.From}, so the framing would move the byte its own rule reads.");
+            if (framing.Omit != null)
+                foreach (var omitted in framing.Omit)
+                    if (!spec.Fields.Exists(x => x?.Semantic == omitted))
+                        throw new ProfileDefectException($"{f}.omit", $"\"{omitted}\" names no field of the report.");
+            int moved = 0;
+            foreach (var x in spec.Fields)
+            {
+                if (x == null || x.Type == "crc32-le" || ExtendedReportSpec.FirstByte(x) is not int first || first < framing.From) continue;
+                if (x.Semantic != null && framing.Omit?.Contains(x.Semantic) == true) continue;
+                if (first + framing.Shift < 1)
+                    throw new ProfileDefectException($"{f}.shift",
+                        $"{framing.Shift} moves the field at byte {first} onto or before the report ID.");
+                moved++;
+            }
+            if (moved == 0)
+                throw new ProfileDefectException($"{f}.from", $"{framing.From} moves no field.");
+            var framed = spec.Framed(framing);
+            VendorBlobProgram.Check(framed, framed.Size, $"Profile '{Id}': {name}.framings[{i}]", output: true, portBlock: false);
+            var prog = VendorBlobProgram.Get(framed);
+            for (int k = 0; k < prog.Fields.Length; k++)
+            {
+                if (prog.Fields[k].Op == VendorBlobProgram.FieldOp.Crc32 && prog.Fields[k].CrcDst < 0) continue;
+                var (lo, hi) = VendorBlobProgram.Extent(in prog.Fields[k], framed.Size);
+                if (lo != -1 && (lo < 1 || hi >= framed.Size))
+                    throw new ProfileDefectException(f, $"lays fields[{k}] ('{prog.Fields[k].Src.Type}') at bytes {lo}-{hi}, outside the report's size {framed.Size}.");
+            }
+        }
+    }
+
     private void CheckExtendedReport(ExtendedReportSpec? spec, string name, bool output)
     {
         if (spec == null) return;
@@ -734,6 +798,7 @@ public sealed class ControllerProfile
             }
         }
         VendorBlobProgram.Check(spec, spec.Size, where, output, portBlock: false);
+        CheckFramings(spec, name, output);
         if (!output) return;
         // A field that ends past the ring's data bytes is never in the
         // report the SDK decodes. A CRC with no declared place is read at
@@ -1419,6 +1484,7 @@ public sealed class ExtendedReportSpec
         Send = Send,
         Fields = SpecLists.Copy(Fields, f => f.Clone())!,
         Ports = Ports?.Clone(),
+        Framings = SpecLists.Copy(Framings, f => f.Clone()),
         Comment = Comment,
     };
 
@@ -1502,6 +1568,23 @@ public sealed class ExtendedReportSpec
     [JsonPropertyName("ports")]
     public PortsSpec? Ports { get; set; }
 
+    /// <summary>Issue #80: the other ways hosts frame this output report,
+    /// each picked by a rule on the bytes received. <see cref="Fields"/>
+    /// lays the report out in its main framing. A framing whose rule
+    /// matches reads every field that starts at or after its
+    /// <see cref="FramingSpec.From"/> byte <see cref="FramingSpec.Shift"/>
+    /// bytes away, keeps each crc32-le field in place, and leaves out the
+    /// fields it names in <see cref="FramingSpec.Omit"/>, so the same state
+    /// decodes to the same fields in either framing. The first framing whose
+    /// rule matches is used, and a report no rule matches is read as
+    /// <see cref="Fields"/> lays it out. Decoding only: the SDK encodes the
+    /// main framing. A DualSense on Bluetooth takes report 0x31 as
+    /// <c>31 &lt;tag&gt; 10</c> with the state from byte 3 (SDL 3) or as
+    /// <c>31 02</c> with the state from byte 2 (SDL 2, DS4Windows,
+    /// DualSense-Windows, duaLib).</summary>
+    [JsonPropertyName("framings")]
+    public List<FramingSpec>? Framings { get; set; }
+
     /// <summary>Why the report is laid out as it is. Documentation only,
     /// as on a feature answer.</summary>
     [JsonPropertyName("comment")]
@@ -1509,6 +1592,108 @@ public sealed class ExtendedReportSpec
 
     [JsonIgnore]
     public byte ReportIdByte => ReportIds.Parse(ReportId);
+
+    /// <summary>The layout a received report takes: the spec of the first
+    /// framing whose rule matches <paramref name="report"/>, built once per
+    /// framing, or this spec when none matches.</summary>
+    internal ExtendedReportSpec LayoutFor(ReadOnlySpan<byte> report)
+    {
+        if (Framings is not { Count: > 0 } framings) return this;
+        foreach (var framing in framings)
+        {
+            if (framing?.When?.Matches(report) != true) continue;
+            if (framing.LayoutCache is ExtendedReportSpec built) return built;
+            var layout = Framed(framing);
+            framing.LayoutCache = layout;
+            return layout;
+        }
+        return this;
+    }
+
+    /// <summary>The report as <paramref name="framing"/> lays it out: this
+    /// spec's fields, each that starts at or after the framing's first moved
+    /// byte read that many bytes away, crc32-le fields in place, the omitted
+    /// fields left out, and no framings of its own.</summary>
+    internal ExtendedReportSpec Framed(FramingSpec framing)
+    {
+        var fields = new List<FieldSpec>(Fields.Count);
+        foreach (var src in Fields)
+        {
+            if (src.Semantic != null && framing.Omit?.Contains(src.Semantic) == true) continue;
+            var f = src.Clone();
+            if (f.Type != "crc32-le" && FirstByte(f) is int first && first >= framing.From)
+            {
+                if (f.Byte is int b) f.Byte = b + framing.Shift;
+                if (VendorBlobProgram.TryParseByteRange(f.Bytes, out int lo, out int hi))
+                    f.Bytes = $"{lo + framing.Shift}-{hi + framing.Shift}";
+            }
+            fields.Add(f);
+        }
+        return new ExtendedReportSpec { ReportId = ReportId, Size = Size, Fields = fields, Comment = framing.Comment };
+    }
+
+    /// <summary>The first byte a field reads, from <c>byte</c> or the start
+    /// of <c>bytes</c>, or null for a field with neither.</summary>
+    internal static int? FirstByte(FieldSpec f) =>
+        f.Byte ?? (VendorBlobProgram.TryParseByteRange(f.Bytes, out int lo, out _) ? lo : null);
+}
+
+/// <summary>Issue #80: one other framing of an output report (see
+/// <see cref="ExtendedReportSpec.Framings"/>).</summary>
+public sealed class FramingSpec
+{
+    /// <summary>The layout this framing gives, built on first use by
+    /// <see cref="ExtendedReportSpec.LayoutFor"/>. Not serialized.</summary>
+    internal object? LayoutCache;
+
+    /// <summary>The rule that picks this framing from a received report.</summary>
+    [JsonPropertyName("when")]
+    public FramingRule When { get; set; } = new();
+
+    /// <summary>How far the moved fields sit from where the main framing
+    /// has them, in bytes: -1 reads a field one byte earlier.</summary>
+    [JsonPropertyName("shift")]
+    public int Shift { get; set; }
+
+    /// <summary>The first byte, in the main framing's numbering, whose
+    /// fields move. Fields that start before it stay where they are.</summary>
+    [JsonPropertyName("from")]
+    public int From { get; set; }
+
+    /// <summary>The semantics of fields this framing does not carry.</summary>
+    [JsonPropertyName("omit")]
+    public List<string>? Omit { get; set; }
+
+    /// <summary>Who writes the report this way. Documentation only.</summary>
+    [JsonPropertyName("comment")]
+    public string? Comment { get; set; }
+
+    /// <summary>A copy of every JSON key, for ExtendedReportSpec.Clone.</summary>
+    internal FramingSpec Clone() => new() { When = When.Clone(), Shift = Shift, From = From, Omit = SpecLists.Copy(Omit), Comment = Comment };
+}
+
+/// <summary>Issue #80: a framing's rule, <c>(report[byte] &amp; mask) == value</c>.</summary>
+public sealed class FramingRule
+{
+    /// <summary>The byte the rule reads, counting the report ID as byte 0.</summary>
+    [JsonPropertyName("byte")]
+    public int Byte { get; set; }
+
+    /// <summary>The bits of that byte the rule compares. 0xFF when absent.</summary>
+    [JsonPropertyName("mask")]
+    public int Mask { get; set; } = 0xFF;
+
+    /// <summary>The value those bits must hold.</summary>
+    [JsonPropertyName("value")]
+    public int Value { get; set; }
+
+    /// <summary>A copy of every JSON key, for ExtendedReportSpec.Clone.</summary>
+    internal FramingRule Clone() => new() { Byte = Byte, Mask = Mask, Value = Value };
+
+    /// <summary>Whether <paramref name="report"/> holds the value. A report
+    /// too short to have the byte does not match.</summary>
+    internal bool Matches(ReadOnlySpan<byte> report) =>
+        (uint)Byte < (uint)report.Length && (report[Byte] & Mask) == Value;
 }
 
 /// <summary>Issue #56, v2.0.0: the answers a device gives on request, one

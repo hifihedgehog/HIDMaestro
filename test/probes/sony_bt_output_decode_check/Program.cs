@@ -10,11 +10,15 @@
 //   - VendorBlobCodec.Decode round-trips: decode(encode(x)) preserves
 //     every declared field's value byte-for-byte
 //   - Unset fields encode to zero; partial-field dictionaries don't crash
+//   - Issue #80: report 0x31 in both framings (31 <tag> 10, state from
+//     byte 3, and 31 02, state from byte 2) decodes to the same fields on
+//     dualsense-bt, dualsense-bt-full and dualsense-edge-bt
 //
 // Exit code 0 on all PASS, 1 on any FAIL.
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using HIDMaestro;
 using HIDMaestro.Internal;
 
@@ -47,7 +51,7 @@ internal sealed class Program
         // ── Test 1: encode known values, verify byte placement ─────────
         var fields = new Dictionary<string, object>
         {
-            { "btTag",           (byte)0x02 },
+            { "btTag",           (byte)0x20 },
             { "validFlag0",      (byte)0xFF },
             { "validFlag1",      (byte)0xF7 },
             { "rightMotor",      (byte)200  },
@@ -70,7 +74,7 @@ internal sealed class Program
         var byteAssertions = new (int idx, byte expected, string name)[]
         {
             (0,  0x31, "Report ID"),
-            (1,  0x02, "btTag"),
+            (1,  0x20, "btTag"),
             (2,  0x10, "btFlag (constant 0x10: Sony BT framing)"),
             (3,  0xFF, "validFlag0"),
             (4,  0xF7, "validFlag1"),
@@ -113,7 +117,7 @@ internal sealed class Program
         // Round-trip every declared field
         var roundTripFields = new (string semantic, object expected)[]
         {
-            ("btTag",           (byte)0x02),
+            ("btTag",           (byte)0x20),
             ("validFlag0",      (byte)0xFF),
             ("validFlag1",      (byte)0xF7),
             ("rightMotor",      (byte)200),
@@ -194,6 +198,50 @@ internal sealed class Program
         Console.WriteLine($"  [{(decRtePass ? "PASS" : "FAIL")}] decode round-trip: rightTriggerEffect bytes preserved");
         if (!decRtePass) failures++;
 
+        // ── Test 6 (issue #80): report 0x31 in both framings ─────────
+        // The same state framed as SDL 3 writes it (31 <tag> 10, the state
+        // from byte 3) and as SDL 2, DS4Windows, DualSense-Windows and duaLib
+        // write it (31 02, the state from byte 2), each with its CRC over A2
+        // and bytes 0 to 73, decodes to the same fields on every DualSense
+        // Bluetooth profile. Enable bits 0x03 and motors 0x80 and 0x40 are
+        // the ticket's case, the other state bytes all differ.
+        var state = new byte[47];
+        for (int k = 0; k < state.Length; k++) state[k] = (byte)(0x41 + k);
+        state[0] = 0x03; state[1] = 0x15; state[2] = 0x80; state[3] = 0x40;
+        string[] same = { "validFlag0", "validFlag1", "rightMotor", "leftMotor", "headphoneVolume", "speakerVolume",
+                          "micVolume", "audioControlFlags", "muteLed", "rightTriggerEffect", "leftTriggerEffect",
+                          "validFlag2", "lightbarSetup", "ledBrightness", "playerIndicator", "lightbar", "effectPayload" };
+        foreach (var id in new[] { "dualsense-bt", "dualsense-bt-full", "dualsense-edge-bt" })
+        {
+            var p = ctx.GetProfile(id) ?? throw new Exception($"missing {id} profile");
+            var s = p.ExtendedOutputReport!;
+            var (dt, ct) = VendorBlobCodec.Decode(s, Framed(new byte[] { 0x31, 0x30, 0x10 }, state));
+            var (df, cf) = VendorBlobCodec.Decode(s, Framed(new byte[] { 0x31, 0x02 }, state));
+            var differ = same.Where(k => !(dt.TryGetValue(k, out var a) && df.TryGetValue(k, out var b) && Same(a, b))).ToList();
+            bool tagFlag = dt.TryGetValue("btFlag", out var tf) && tf is byte tfb && tfb == 0x10;
+            bool noFlag = !df.ContainsKey("btFlag");
+            total++;
+            bool pass = ct && cf && differ.Count == 0 && tagFlag && noFlag
+                && Byte(dt, "validFlag0") == 0x03 && Byte(dt, "rightMotor") == 0x80 && Byte(dt, "leftMotor") == 0x40;
+            Console.WriteLine($"  [{(pass ? "PASS" : "FAIL")}] {id}: crcValid {ct} and {cf}, validFlag0 0x{Byte(dt, "validFlag0"):X2} and 0x{Byte(df, "validFlag0"):X2}, " +
+                $"motors 0x{Byte(dt, "rightMotor"):X2}/0x{Byte(dt, "leftMotor"):X2} and 0x{Byte(df, "rightMotor"):X2}/0x{Byte(df, "leftMotor"):X2}, " +
+                $"{same.Length - differ.Count} of {same.Length} fields equal{(differ.Count == 0 ? "" : " (differ: " + string.Join(", ", differ) + ")")}, " +
+                $"btFlag 0x10 in the tag framing {tagFlag}, absent in the flag framing {noFlag}");
+            if (!pass) failures++;
+        }
+
+        // SDL 3's Bluetooth tickle, 31 02 and zeros with no CRC, reads in the
+        // flag framing and fails its CRC check, so no consumer acts on it.
+        {
+            var tickle = new byte[78];
+            tickle[0] = 0x31; tickle[1] = 0x02;
+            var (dk, ck) = VendorBlobCodec.Decode(ctx.GetProfile("dualsense-bt")!.ExtendedOutputReport!, tickle);
+            total++;
+            bool pass = !ck && !dk.ContainsKey("btFlag") && Byte(dk, "validFlag0") == 0;
+            Console.WriteLine($"  [{(pass ? "PASS" : "FAIL")}] SDL 3 tickle 31 02 with no CRC: crcValid {ck}, flag framing {!dk.ContainsKey("btFlag")}");
+            if (!pass) failures++;
+        }
+
         Console.WriteLine();
         if (failures == 0)
         {
@@ -205,6 +253,22 @@ internal sealed class Program
     }
 
     private static readonly uint[] s_crc32Table = BuildCrc32Table();
+
+    /// <summary>A 78-byte report 0x31: the framing's head, the 47 state
+    /// bytes after it, zeros, and the CRC over A2 and bytes 0 to 73 at 74.</summary>
+    private static byte[] Framed(byte[] head, byte[] state)
+    {
+        var r = new byte[78];
+        head.CopyTo(r, 0);
+        state.CopyTo(r, head.Length);
+        uint crc = ComputeCrc32(new byte[] { 0xA2, 0x31 }, r, 1, 73);
+        r[74] = (byte)crc; r[75] = (byte)(crc >> 8); r[76] = (byte)(crc >> 16); r[77] = (byte)(crc >> 24);
+        return r;
+    }
+
+    private static int Byte(Dictionary<string, object> d, string key) => d.TryGetValue(key, out var v) && v is byte b ? b : -1;
+
+    private static bool Same(object a, object b) => a is byte[] x && b is byte[] y ? x.AsSpan().SequenceEqual(y) : Equals(a, b);
 
     private static uint[] BuildCrc32Table()
     {
