@@ -146,17 +146,27 @@ internal static class Program
         return result;
     }
 
-    // Our virtuals are identifiable by their HID interface path. On the
-    // UMDF2 driver every HIDMaestro pad hangs off the software devnode, so
-    // the path carries "hid#hidclass#". On the USB/IP backend the pad is a
-    // USB device, and its path is that of the HID collection whose serial
-    // is the one its USB device serves (s_ourPaths). A real Nintendo pad
-    // paired to this box would sit under the Bluetooth HID class instead.
-    // This matters because a real Switch 2 Pro enumerates with the SAME
-    // VID/PID.
+    // Our virtuals are identifiable by the serial their HID collections
+    // serve, as contract_live_check finds them: HM-CTL- and the transport
+    // index from the UMDF2 driver (driver.c InitInstancePaths), the serial
+    // string of the USB device on the USB/IP backend. A real Nintendo pad
+    // serves neither. The path no longer tells them apart: since 2.4.2 a
+    // Bluetooth profile's path on UMDF2 carries the segment a paired pad's
+    // does (issue #80), and switch-pro is one. This matters because a real
+    // Switch 2 Pro enumerates with the SAME VID/PID.
+    static readonly HashSet<string> s_ourSerials = new(StringComparer.Ordinal);
     static readonly HashSet<string> s_ourPaths = new(StringComparer.OrdinalIgnoreCase);
-    static bool IsOurs(in Seen s) =>
-        s.Path.Contains("hid#hidclass#", StringComparison.OrdinalIgnoreCase) || s_ourPaths.Contains(s.Path);
+    static bool IsOurs(in Seen s) => s_ourPaths.Contains(s.Path);
+
+    /// <summary>Adds the HID collections that serve one of our serials,
+    /// listed again each call: on UMDF2 a collection can enumerate after its
+    /// create returns.</summary>
+    static void RefreshOurPaths()
+    {
+        foreach (var d in HMDeviceExtractor.ListDevices())
+            if (d.SerialNumberString is { Length: > 0 } serial && s_ourSerials.Contains(serial))
+                s_ourPaths.Add(d.DevicePath);
+    }
 
     // ── staged state, published by the pump thread ─────────────────────
     static readonly object s_stageLock = new();
@@ -275,10 +285,11 @@ internal static class Program
         {
             var resolved = ctx.ResolveBackend(pad.Profile);
             Check($"{pad.Profile.Id} runs on {pad.Backend}, the backend its create resolves to here", pad.Backend == resolved, $"resolves to {resolved}");
-            if (pad.Backend == HMBackend.Usbip && pad.UsbipHandle?.Device.Descriptors.SerialString is { Length: > 0 } serial)
-                foreach (var d in HMDeviceExtractor.ListDevices().Where(x => x.SerialNumberString == serial))
-                    s_ourPaths.Add(d.DevicePath);
+            s_ourSerials.Add(pad.Backend == HMBackend.Usbip
+                ? pad.UsbipHandle?.Device.Descriptors.SerialString ?? ""
+                : $"HM-CTL-{pad.TransportIndex:D4}");
         }
+        RefreshOurPaths();
 
         bool pumpStop = false;
         var pump = new Thread(() =>
@@ -308,6 +319,8 @@ internal static class Program
         {
             SDL_PumpEvents();
             seen = Enumerate();
+            if (seen.Exists(d => d.Vid == 0x057E && (d.Pid is 0x2069 or 0x2009) && !IsOurs(d)))
+                RefreshOurPaths();
             foreach (var d in seen)
                 if (logged.Add(d.Id))
                     Console.WriteLine($"  [joy] id={d.Id} {d.Vid:X4}:{d.Pid:X4} gamepad={d.IsGamepad} '{d.Name}' path={d.Path}");
