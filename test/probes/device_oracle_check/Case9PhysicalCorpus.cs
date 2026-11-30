@@ -4,7 +4,7 @@
 // DsHidMini's mode descriptors, WinUHid, InputPlumber, DS5Dongle and
 // xpadneo's dumps), each built into a profile the way
 // HMDeviceExtractor.Extract builds one from a connected device
-// (HMDeviceExtractor.cs:100-155), and what today's gates give it. The
+// (HMDeviceExtractor.cs:95-164), and what today's gates give it. The
 // catalog's own descriptors are not in it. The identity defaults of the
 // design note are tested against this record.
 //
@@ -39,9 +39,17 @@
 //               of top-level collections.
 //   type        the first top-level collection's usage page and usage,
 //               mapped as Extract maps TopLevelUsagePage and TopLevelUsage.
-//   connection  Extract reads the device path: "{0000" or "&Dev&" in it
-//               means Bluetooth. A Bluetooth or Bluetooth LE entry gives
-//               "bluetooth", any other "usb".
+//   bus         Extract reads the parent devnode's IDs
+//               (HidDeviceEnumerator.BusFromIds, since 572cb7cb):
+//               connection "bluetooth" with transport "classic" under
+//               BTHENUM or "le" under BTHLEDEVICE, and the vendor ID
+//               source the parent's hardware ID carries, "bluetooth" for
+//               the SIG's 01 and none otherwise. A Bluetooth entry gives
+//               classic, a Bluetooth LE entry le, each with its
+//               "bluetoothVendorIdSource" when the corpus states one, any
+//               other entry "usb". From 2.4.2 the transport picks the
+//               parent's enumerator, which the HID device's instance ID
+//               carries (issue #80).
 //   notes       Extract stamps the time of extraction. The case stamps a
 //               fixed time, so a run repeats.
 //
@@ -96,7 +104,7 @@ internal sealed class Case9PhysicalCorpus : IOracleCase
 
     sealed record Entry(string Id, string Repo, string Commit, string Source, int? Line, string? IdentitySource,
                         byte[] Descriptor, ushort Vid, ushort Pid, string? Connection, string? Product, string? Manufacturer,
-                        string IdentityNote, string? Assumed);
+                        string IdentityNote, string? Assumed, string? VendorIdSource);
 
     sealed record Listed(string Id, string Repo, string Commit, string Source, int? Line, int Length, string Sha256,
                          IReadOnlyList<string> Headers);
@@ -248,7 +256,8 @@ internal sealed class Case9PhysicalCorpus : IOracleCase
             var w = where[id];
             list.Add(new Entry(id, w.Repo, w.Commit, w.Source, w.Line, S("identitySource"), bytes[id],
                 Convert.ToUInt16(vid, 16), Convert.ToUInt16(pid, 16),
-                S("connection"), S("product"), S("manufacturer"), S("identityNote") ?? "", assumed));
+                S("connection"), S("product"), S("manufacturer"), S("identityNote") ?? "", assumed,
+                S("bluetoothVendorIdSource")));
         }
         return list;
     }
@@ -637,7 +646,7 @@ internal sealed class Case9PhysicalCorpus : IOracleCase
         ?? throw new MissingMethodException("HMDeviceExtractor.Slugify");
 
     /// <summary>The builder calls of HMDeviceExtractor.Extract
-    /// (HMDeviceExtractor.cs:100-155), in its order, from the entry's
+    /// (HMDeviceExtractor.cs:95-164), in its order, from the entry's
     /// identity.</summary>
     static HMProfile Build(Entry e, ushort topPage, ushort topUsage)
     {
@@ -647,6 +656,10 @@ internal sealed class Case9PhysicalCorpus : IOracleCase
             _ => "other",
         };
         string connection = e.Connection is "bluetooth" or "bluetoothle" ? "bluetooth" : "usb";
+        // The bus as BusFromIds states it: the transport, and the vendor ID
+        // source only for a Bluetooth device.
+        string? transport = e.Connection switch { "bluetooth" => "classic", "bluetoothle" => "le", _ => null };
+        string? vendorIdSource = transport != null ? e.VendorIdSource : null;
         string idSeed = e.Product ?? $"vid{e.Vid:x4}pid{e.Pid:x4}";
         string id = (string)s_slugify.Invoke(null, new object[] { idSeed })!;
         string name = e.Product ?? $"Device {e.Vid:X4}:{e.Pid:X4}";
@@ -668,6 +681,8 @@ internal sealed class Case9PhysicalCorpus : IOracleCase
             .DeviceDescription(resolvedProductString)
             .Type(type)
             .Connection(connection)
+            .BluetoothTransport(transport)
+            .BluetoothVendorIdSource(vendorIdSource)
             .Descriptor(e.Descriptor)
             .Notes(notes)
             .Build();

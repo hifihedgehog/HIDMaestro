@@ -85,6 +85,7 @@
   "vid": "0171",
   "pid": "0419",
   "connection": "bluetoothle",
+  "bluetoothVendorIdSource": "bluetooth",
   "product": null,
   "manufacturer": null,
   "identityNote": "The directory README states the BLE hardware ID BTHLEDevice\\{00001812-...}_Dev_VID&010171_PID&0419_REV&0100. VID&01 0171 is a Bluetooth SIG company ID (vendor ID source 0x01), and 0x0171 is Amazon.com Services LLC per 32feet/InTheHand.Net.Bluetooth/CompanyIdentifier.cs:8813. Product and manufacturer strings over BLE are not stated."
