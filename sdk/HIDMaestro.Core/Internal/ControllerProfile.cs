@@ -770,6 +770,56 @@ public sealed class ControllerProfile
         }
     }
 
+    /// <summary>Issue #80: an output report's carriers. Each is a hex byte
+    /// other than the report's own ID, named once, and an output report of
+    /// the profile's descriptor when it has one. The tag has 0x80 set, the
+    /// chain starts after the report ID, the state lands inside the report,
+    /// the omitted fields exist, and a report with ports takes none.</summary>
+    private void CheckPackets(ExtendedReportSpec spec, string name, bool output)
+    {
+        if (spec.Packets is not { } packets) return;
+        string at = $"$.{name}.packets";
+        if (!output)
+            throw new ProfileDefectException(at, "carriers are output reports a host writes. They belong to extendedOutputReport.");
+        if (spec.Ports != null)
+            throw new ProfileDefectException(at, "a report with ports takes no carriers: its port blocks keep their places.");
+        if (packets.Carriers is not { Count: > 0 } carriers)
+            throw new ProfileDefectException($"{at}.reportIds", "names no report.");
+        var seen = new HashSet<byte>();
+        foreach (var c in carriers)
+        {
+            byte id;
+            try { id = ReportIds.Parse(c); }
+            catch (Exception e) when (e is FormatException or OverflowException or ArgumentNullException)
+            {
+                throw new ProfileDefectException($"{at}.reportIds", $"\"{c}\" is not a hex byte.");
+            }
+            if (id == spec.ReportIdByte)
+                throw new ProfileDefectException($"{at}.reportIds", $"\"{c}\" is the report's own ID.");
+            if (!seen.Add(id))
+                throw new ProfileDefectException($"{at}.reportIds", $"\"{c}\" is named twice.");
+            if (HasDescriptor && GetOrBuildReportMap().Find(HidReportKind.Output, id) == null)
+                throw new ProfileDefectException($"{at}.reportIds", $"0x{id:X2} is not an output report of the profile's descriptor.");
+        }
+        byte tag;
+        try { tag = ReportIds.Parse(packets.Tag); }
+        catch (Exception e) when (e is FormatException or OverflowException or ArgumentNullException)
+        {
+            throw new ProfileDefectException($"{at}.tag", $"\"{packets.Tag}\" is not a hex byte.");
+        }
+        if ((tag & 0x80) == 0)
+            throw new ProfileDefectException($"{at}.tag", $"0x{tag:X2} lacks 0x80, which every packet's tag carries.");
+        if (packets.From < 1)
+            throw new ProfileDefectException($"{at}.from", $"{packets.From} is not a byte after the report ID.");
+        if (packets.At < 1 || packets.At >= spec.Size)
+            throw new ProfileDefectException($"{at}.at", $"{packets.At} is not a byte after the report ID inside size {spec.Size}.");
+        if (packets.Omit != null)
+            foreach (var omitted in packets.Omit)
+                if (!spec.Fields.Exists(x => x?.Semantic == omitted))
+                    throw new ProfileDefectException($"{at}.omit", $"\"{omitted}\" names no field of the report.");
+        VendorBlobProgram.Check(spec.CarriedLayout(), spec.Size, $"Profile '{Id}': {name}.packets", output: true, portBlock: false);
+    }
+
     private void CheckExtendedReport(ExtendedReportSpec? spec, string name, bool output)
     {
         if (spec == null) return;
@@ -799,6 +849,7 @@ public sealed class ControllerProfile
         }
         VendorBlobProgram.Check(spec, spec.Size, where, output, portBlock: false);
         CheckFramings(spec, name, output);
+        CheckPackets(spec, name, output);
         if (!output) return;
         // A field that ends past the ring's data bytes is never in the
         // report the SDK decodes. A CRC with no declared place is read at
@@ -1485,6 +1536,7 @@ public sealed class ExtendedReportSpec
         Fields = SpecLists.Copy(Fields, f => f.Clone())!,
         Ports = Ports?.Clone(),
         Framings = SpecLists.Copy(Framings, f => f.Clone()),
+        Packets = Packets?.Clone(),
         Comment = Comment,
     };
 
@@ -1585,6 +1637,11 @@ public sealed class ExtendedReportSpec
     [JsonPropertyName("framings")]
     public List<FramingSpec>? Framings { get; set; }
 
+    /// <summary>Issue #80: other output reports that carry this report's
+    /// state as one packet of a chain (<see cref="PacketsSpec"/>).</summary>
+    [JsonPropertyName("packets")]
+    public PacketsSpec? Packets { get; set; }
+
     /// <summary>Why the report is laid out as it is. Documentation only,
     /// as on a feature answer.</summary>
     [JsonPropertyName("comment")]
@@ -1632,6 +1689,26 @@ public sealed class ExtendedReportSpec
         return new ExtendedReportSpec { ReportId = ReportId, Size = Size, Fields = fields, Comment = framing.Comment };
     }
 
+    /// <summary>The layout a carrier's state decodes in: this spec's
+    /// fields without the ones <see cref="Packets"/> omits and without its
+    /// CRC fields, whose check the carrier makes over its own length.
+    /// Built once.</summary>
+    internal ExtendedReportSpec CarriedLayout()
+    {
+        var packets = Packets!;
+        if (packets.LayoutCache is ExtendedReportSpec built) return built;
+        var fields = new List<FieldSpec>(Fields.Count);
+        foreach (var f in Fields)
+        {
+            if (f.Type == "crc32-le") continue;
+            if (f.Semantic != null && packets.Omit?.Contains(f.Semantic) == true) continue;
+            fields.Add(f.Clone());
+        }
+        var layout = new ExtendedReportSpec { ReportId = ReportId, Size = Size, Fields = fields, Comment = packets.Comment };
+        packets.LayoutCache = layout;
+        return layout;
+    }
+
     /// <summary>The first byte a field reads, from <c>byte</c> or the start
     /// of <c>bytes</c>, or null for a field with neither.</summary>
     internal static int? FirstByte(FieldSpec f) =>
@@ -1670,6 +1747,81 @@ public sealed class FramingSpec
 
     /// <summary>A copy of every JSON key, for ExtendedReportSpec.Clone.</summary>
     internal FramingSpec Clone() => new() { When = When.Clone(), Shift = Shift, From = From, Omit = SpecLists.Copy(Omit), Comment = Comment };
+}
+
+/// <summary>Issue #80: output reports that carry an extendedOutputReport's
+/// state inside a chain of packets. From byte <see cref="From"/> of such a
+/// report, each packet is a tag byte with 0x80 set, a length byte and that
+/// many data bytes, and a tag without 0x80 ends the chain. The packet whose
+/// tag is <see cref="Tag"/> holds the state, read as if its data began at
+/// byte <see cref="At"/> of the main report, with the main report's byte 1
+/// taken from the carrier's byte 1 and the fields <see cref="Omit"/> names
+/// left out. The carrier's CRC covers its own declared length:
+/// <see cref="CrcPrefix"/> and bytes 0 to length - 5, little-endian in its
+/// last four bytes. A carrier that arrives shorter than its declared length
+/// has no CRC to check and decodes with crcValid false, and one without the
+/// state packet decodes nothing. A DualSense on Bluetooth takes reports 0x32
+/// to 0x39 this way, its state as packet 0x10 (tag 0x90).</summary>
+public sealed class PacketsSpec
+{
+    /// <summary>The main layout with the omitted and CRC fields left out,
+    /// built on first use by <see cref="ExtendedReportSpec.CarriedLayout"/>.
+    /// Not serialized.</summary>
+    internal object? LayoutCache;
+
+    /// <summary>The carriers' report IDs, parsed on first use. Not serialized.</summary>
+    internal byte[]? CarrierCache;
+
+    /// <summary>The output reports that carry the state, as hex bytes.</summary>
+    [JsonPropertyName("reportIds")]
+    public List<string> Carriers { get; set; } = new();
+
+    /// <summary>The byte where a carrier's first packet starts.</summary>
+    [JsonPropertyName("from")]
+    public int From { get; set; }
+
+    /// <summary>The tag of the packet that holds the state, as a hex byte.</summary>
+    [JsonPropertyName("tag")]
+    public string Tag { get; set; } = "";
+
+    /// <summary>The main report's byte where the packet's data begins.</summary>
+    [JsonPropertyName("at")]
+    public int At { get; set; }
+
+    /// <summary>The semantics of main fields a carrier does not hold.</summary>
+    [JsonPropertyName("omit")]
+    public List<string>? Omit { get; set; }
+
+    /// <summary>The bytes the carrier's CRC takes before the report's own.</summary>
+    [JsonPropertyName("crcPrefix")]
+    public List<byte>? CrcPrefix { get; set; }
+
+    /// <summary>Who writes the state this way. Documentation only.</summary>
+    [JsonPropertyName("comment")]
+    public string? Comment { get; set; }
+
+    /// <summary>A copy of every JSON key, for ExtendedReportSpec.Clone.</summary>
+    internal PacketsSpec Clone() => new()
+    {
+        Carriers = SpecLists.Copy(Carriers)!, From = From, Tag = Tag, At = At,
+        Omit = SpecLists.Copy(Omit), CrcPrefix = SpecLists.Copy(CrcPrefix), Comment = Comment,
+    };
+
+    [JsonIgnore]
+    internal byte TagByte => ReportIds.Parse(Tag);
+
+    /// <summary>Whether output report <paramref name="reportId"/> is a carrier.</summary>
+    internal bool Carries(byte reportId)
+    {
+        var ids = CarrierCache as byte[];
+        if (ids == null)
+        {
+            ids = new byte[Carriers.Count];
+            for (int i = 0; i < ids.Length; i++) ids[i] = ReportIds.Parse(Carriers[i]);
+            CarrierCache = ids;
+        }
+        return Array.IndexOf(ids, reportId) >= 0;
+    }
 }
 
 /// <summary>Issue #80: a framing's rule, <c>(report[byte] &amp; mask) == value</c>.</summary>

@@ -2416,7 +2416,11 @@ public sealed partial class HMController : IDisposable
                     // get named values (rumble amplitudes, lightbar RGB,
                     // adaptive-trigger blocks) instead of raw bytes.
                     var extOut = Presented.Inner.ExtendedOutputReport;
-                    if (extOut != null && reportId == extOut.ReportIdByte
+                    // Issue #80: a report that carries the state as a packet
+                    // (extOut.packets, a DualSense's 0x32 to 0x39 on
+                    // Bluetooth) decodes to the same fields.
+                    bool carried = extOut?.Packets?.Carries(reportId) == true;
+                    if (extOut != null && (reportId == extOut.ReportIdByte || carried)
                         && OutputDecoded != null)
                     {
                         try
@@ -2429,15 +2433,26 @@ public sealed partial class HMController : IDisposable
                             full[0] = reportId;
                             Buffer.BlockCopy(buf, 0, full, 1, dataSize);
 
-                            var (fields, crcValid) = VendorBlobCodec.Decode(extOut, full);
-                            Ports.AddDecoded(fields, reportId, new ReadOnlySpan<byte>(buf, 0, dataSize));
-                            EventRaise.Each(OutputDecoded, this, new HMOutputDecodedEventArgs
+                            Dictionary<string, object> fields;
+                            bool crcValid;
+                            bool decoded = true;
+                            if (carried)
+                                decoded = VendorBlobCodec.TryDecodeCarried(extOut, full,
+                                    Presented.Inner.GetOrBuildReportMap().Find(HidReportKind.Output, reportId)?.FrameBytes ?? 0,
+                                    out fields, out crcValid);
+                            else
+                                (fields, crcValid) = VendorBlobCodec.Decode(extOut, full);
+                            if (decoded)
                             {
-                                ReportId = reportId,
-                                Fields = fields,
-                                RawBytes = full,
-                                CrcValid = crcValid,
-                            }, nameof(OutputDecoded));
+                                Ports.AddDecoded(fields, reportId, new ReadOnlySpan<byte>(buf, 0, dataSize));
+                                EventRaise.Each(OutputDecoded, this, new HMOutputDecodedEventArgs
+                                {
+                                    ReportId = reportId,
+                                    Fields = fields,
+                                    RawBytes = full,
+                                    CrcValid = crcValid,
+                                }, nameof(OutputDecoded));
+                            }
                         }
                         catch
                         {

@@ -976,6 +976,60 @@ internal static class VendorBlobCodec
         return (result, crcValid);
     }
 
+    /// <summary>Issue #80: decode a report that carries
+    /// <paramref name="spec"/>'s state as a packet (<see cref="PacketsSpec"/>).
+    /// The state packet's data is laid where the main report has it and
+    /// decoded with the main fields, so the same state gives the same
+    /// fields. False, with no fields, for a report that is no carrier or has
+    /// no state packet. <paramref name="declaredLength"/> is the carrier's
+    /// length in the descriptor, its ID included, or 0 when unknown: its CRC
+    /// is checked over that length, and a report that arrived shorter has
+    /// none to check, so crcValid is false.</summary>
+    public static bool TryDecodeCarried(ExtendedReportSpec spec, ReadOnlySpan<byte> buffer, int declaredLength,
+                                        out Dictionary<string, object> fields, out bool crcValid)
+    {
+        fields = null!;
+        crcValid = false;
+        var packets = spec.Packets;
+        if (packets == null || buffer.Length < 2 || !packets.Carries(buffer[0])) return false;
+        byte tag = packets.TagByte;
+        int dataAt = -1, dataLen = 0;
+        for (int i = packets.From; i + 1 < buffer.Length;)
+        {
+            byte t = buffer[i];
+            int n = buffer[i + 1];
+            if ((t & 0x80) == 0) break;
+            if (t == tag)
+            {
+                dataAt = i + 2;
+                dataLen = Math.Min(n, buffer.Length - dataAt);
+                break;
+            }
+            i += 2 + n;
+        }
+        if (dataAt < 0 || dataLen <= 0) return false;
+
+        var main = new byte[spec.Size];
+        main[0] = spec.ReportIdByte;
+        main[1] = buffer[1];
+        int copy = Math.Min(dataLen, spec.Size - packets.At);
+        buffer.Slice(dataAt, copy).CopyTo(main.AsSpan(packets.At));
+        (fields, _) = Decode(spec.CarriedLayout(), main);
+
+        if (declaredLength > 4 && buffer.Length >= declaredLength)
+        {
+            int dst = declaredLength - 4;
+            uint observed = (uint)buffer[dst] | ((uint)buffer[dst + 1] << 8)
+                          | ((uint)buffer[dst + 2] << 16) | ((uint)buffer[dst + 3] << 24);
+            uint crc = 0xFFFFFFFFu;
+            if (packets.CrcPrefix != null)
+                crc = Programs.Crc32.Update(crc, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(packets.CrcPrefix));
+            crc = Programs.Crc32.Update(crc, buffer.Slice(0, dst)) ^ 0xFFFFFFFFu;
+            crcValid = observed == crc;
+        }
+        return true;
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────
 
     /// <summary>An output uint8-axis byte: <c>center + sign x RoundHalfEven(v

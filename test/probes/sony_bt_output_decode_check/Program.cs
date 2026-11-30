@@ -13,6 +13,8 @@
 //   - Issue #80: report 0x31 in both framings (31 <tag> 10, state from
 //     byte 3, and 31 02, state from byte 2) decodes to the same fields on
 //     dualsense-bt, dualsense-bt-full and dualsense-edge-bt
+//   - Issue #80: reports 0x32 to 0x39 that carry the state as packet 0x10
+//     decode to the same fields, with their own CRC checked when whole
 //
 // Exit code 0 on all PASS, 1 on any FAIL.
 
@@ -230,6 +232,52 @@ internal sealed class Program
             if (!pass) failures++;
         }
 
+        // ── Test 7 (issue #80): the state in reports 0x32 to 0x39 ────
+        // From byte 2 a carrier holds packets, each a tag (its ID with 0x80
+        // set), a length and the data. Packet 0x10, tag 90, 63 bytes, holds
+        // the state 0x31 has at bytes 3 to 49. 0x32 with the packet at byte
+        // 2 (DS5Dongle, dualsense-bt-haptics), 0x33 with it behind an audio
+        // packet, and 0x36 behind DS5Dongle's audio packet and cut at the
+        // driver's 256 data bytes decode to the same fields as 0x31. A whole
+        // carrier's CRC over A2 and its own bytes checks, the cut one has
+        // none to check, and a carrier without the state packet decodes
+        // nothing. The lengths come from each profile's descriptor.
+        var data63 = new byte[63];
+        state.CopyTo(data63, 0);
+        for (int k = state.Length; k < data63.Length; k++) data63[k] = (byte)(0xA0 + k);
+        var statePacket = Packet(0x90, data63);
+        var audioPacket = Packet(0x91, new byte[] { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77 });
+        foreach (var id in new[] { "dualsense-bt", "dualsense-bt-full", "dualsense-edge-bt" })
+        {
+            var p = ctx.GetProfile(id) ?? throw new Exception($"missing {id} profile");
+            var s = p.ExtendedOutputReport!;
+            int Len(byte rid) => p.Inner.GetOrBuildReportMap().Find(HidReportKind.Output, rid)?.FrameBytes ?? 0;
+            int l32 = Len(0x32), l33 = Len(0x33), l36 = Len(0x36);
+            var (d31, _) = VendorBlobCodec.Decode(s, Framed(new byte[] { 0x31, 0x30, 0x10 }, state));
+            var r32 = Carrier(0x32, l32, statePacket);
+            var r33 = Carrier(0x33, l33, audioPacket, statePacket);
+            var r36 = Carrier(0x36, l36, audioPacket, statePacket).AsSpan(0, 257).ToArray();
+            var bad = (byte[])r32.Clone();
+            bad[l32 - 1] ^= 0x01;
+            bool k32 = VendorBlobCodec.TryDecodeCarried(s, r32, l32, out var d32, out bool c32);
+            bool k33 = VendorBlobCodec.TryDecodeCarried(s, r33, l33, out var d33, out bool c33);
+            bool k36 = VendorBlobCodec.TryDecodeCarried(s, r36, l36, out var d36, out bool c36);
+            bool kBad = VendorBlobCodec.TryDecodeCarried(s, bad, l32, out _, out bool cBad);
+            bool kNone = VendorBlobCodec.TryDecodeCarried(s, Carrier(0x32, l32, audioPacket), l32, out _, out _);
+            bool k31 = VendorBlobCodec.TryDecodeCarried(s, Framed(new byte[] { 0x31, 0x30, 0x10 }, state), 78, out _, out _);
+            int Equal(Dictionary<string, object>? d) => d == null ? 0 : same.Count(k => d31.TryGetValue(k, out var a) && d.TryGetValue(k, out var b) && Same(a, b));
+            total++;
+            bool pass = l32 == 142 && l33 == 206 && l36 == 398
+                && k32 && k33 && k36 && kBad && !kNone && !k31
+                && c32 && c33 && !c36 && !cBad
+                && Equal(d32) == same.Length && Equal(d33) == same.Length && Equal(d36) == same.Length
+                && !d32.ContainsKey("btFlag") && Byte(d32, "btTag") == 0x40;
+            Console.WriteLine($"  [{(pass ? "PASS" : "FAIL")}] {id}: lengths {l32}/{l33}/{l36}, fields equal to 0x31's " +
+                $"{Equal(d32)}/{Equal(d33)}/{Equal(d36)} of {same.Length} for 0x32/0x33/0x36 cut at 257, crcValid {c32}/{c33}/{c36}, " +
+                $"broken CRC {cBad}, without the state packet decoded {kNone}, 0x31 taken for a carrier {k31}");
+            if (!pass) failures++;
+        }
+
         // SDL 3's Bluetooth tickle, 31 02 and zeros with no CRC, reads in the
         // flag framing and fails its CRC check, so no consumer acts on it.
         {
@@ -263,6 +311,31 @@ internal sealed class Program
         state.CopyTo(r, head.Length);
         uint crc = ComputeCrc32(new byte[] { 0xA2, 0x31 }, r, 1, 73);
         r[74] = (byte)crc; r[75] = (byte)(crc >> 8); r[76] = (byte)(crc >> 16); r[77] = (byte)(crc >> 24);
+        return r;
+    }
+
+    /// <summary>One packet of a carrier's chain: its tag, its length, its data.</summary>
+    private static byte[] Packet(byte tag, byte[] data)
+    {
+        var r = new byte[data.Length + 2];
+        r[0] = tag;
+        r[1] = (byte)data.Length;
+        data.CopyTo(r, 2);
+        return r;
+    }
+
+    /// <summary>A carrier of <paramref name="length"/> bytes: its ID, the
+    /// sequence 0x40 in byte 1, the packets from byte 2, zeros, and its CRC
+    /// over A2 and bytes 0 to length - 5 in its last four bytes.</summary>
+    private static byte[] Carrier(byte id, int length, params byte[][] packets)
+    {
+        var r = new byte[length];
+        r[0] = id;
+        r[1] = 0x40;
+        int at = 2;
+        foreach (var p in packets) { p.CopyTo(r, at); at += p.Length; }
+        uint crc = ComputeCrc32(new byte[] { 0xA2 }, r, 0, length - 4);
+        r[length - 4] = (byte)crc; r[length - 3] = (byte)(crc >> 8); r[length - 2] = (byte)(crc >> 16); r[length - 1] = (byte)(crc >> 24);
         return r;
     }
 
