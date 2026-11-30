@@ -609,7 +609,10 @@ internal static class Program
     /// declares, the bits past the first byte included.</summary>
     static void CheckWideMaskDecodes()
     {
-        var method = typeof(HMContext).Assembly.GetType("HIDMaestro.Internal.VendorBlobCodec")?.GetMethod("Decode", Any | BindingFlags.Static);
+        // The two-argument Decode by its parameters: 2.4.2 added an overload
+        // with out crcChecked, so the name alone is ambiguous.
+        var method = typeof(HMContext).Assembly.GetType("HIDMaestro.Internal.VendorBlobCodec")?.GetMethod("Decode", Any | BindingFlags.Static,
+            null, new[] { typeof(HIDMaestro.Internal.ExtendedReportSpec), typeof(ReadOnlySpan<byte>) }, null);
         if (method == null)
         {
             Probe.Check("a 16-bit output button mask decodes bits 8 to 15", false, "VendorBlobCodec.Decode is absent");
