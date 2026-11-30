@@ -30,10 +30,21 @@ public sealed class HMOutputDecodedEventArgs : EventArgs
     /// bytes (e.g. forwarding to a real device unchanged).</summary>
     public ReadOnlyMemory<byte> RawBytes { get; init; }
 
-    /// <summary>True if the report's CRC32 footer (when declared by the
-    /// profile spec) matched the computed CRC over the declared scope.
-    /// Always true when the spec declares no <c>crc32-le</c> field.
-    /// Consumers can choose whether to act on a CRC failure (safety) or
-    /// continue regardless (diagnostic / lossy environment).</summary>
+    /// <summary>False when the SDK compared the report's CRC32 footer with
+    /// the CRC over its declared scope and they differ. True otherwise:
+    /// when they match, when the spec declares no <c>crc32-le</c> field, and
+    /// when the footer lies past the bytes that arrived (see
+    /// <see cref="CrcChecked"/>). Consumers can choose whether to act on a
+    /// CRC failure (safety) or continue regardless (diagnostic / lossy
+    /// environment).</summary>
     public bool CrcValid { get; init; } = true;
+
+    /// <summary>2.4.2: true when the report carried its CRC32 footer and the
+    /// SDK compared it, so <see cref="CrcValid"/> is the comparison's result.
+    /// False when the spec declares no <c>crc32-le</c> field and when the
+    /// footer lies past the bytes that arrived: the driver keeps 256 data
+    /// bytes of an output report, so a DualSense's Bluetooth reports 0x34 to
+    /// 0x39 arrive without theirs. A report decodes only when the bytes its
+    /// fields read arrived whole.</summary>
+    public bool CrcChecked { get; init; }
 }

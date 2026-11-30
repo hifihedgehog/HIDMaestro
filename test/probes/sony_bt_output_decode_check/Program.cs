@@ -239,9 +239,11 @@ internal sealed class Program
         // 2 (DS5Dongle, dualsense-bt-haptics), 0x33 with it behind an audio
         // packet, and 0x36 behind DS5Dongle's audio packet and cut at the
         // driver's 256 data bytes decode to the same fields as 0x31. A whole
-        // carrier's CRC over A2 and its own bytes checks, the cut one has
-        // none to check, and a carrier without the state packet decodes
-        // nothing. The lengths come from each profile's descriptor.
+        // carrier's CRC over A2 and its own bytes is compared (CrcChecked),
+        // the cut one has none to compare and reads CrcChecked false with
+        // CrcValid true, and a carrier without the state packet, or whose
+        // state packet the cut reached, decodes nothing. The lengths come
+        // from each profile's descriptor.
         var data63 = new byte[63];
         state.CopyTo(data63, 0);
         for (int k = state.Length; k < data63.Length; k++) data63[k] = (byte)(0xA0 + k);
@@ -259,22 +261,28 @@ internal sealed class Program
             var r36 = Carrier(0x36, l36, audioPacket, statePacket).AsSpan(0, 257).ToArray();
             var bad = (byte[])r32.Clone();
             bad[l32 - 1] ^= 0x01;
-            bool k32 = VendorBlobCodec.TryDecodeCarried(s, r32, l32, out var d32, out bool c32);
-            bool k33 = VendorBlobCodec.TryDecodeCarried(s, r33, l33, out var d33, out bool c33);
-            bool k36 = VendorBlobCodec.TryDecodeCarried(s, r36, l36, out var d36, out bool c36);
-            bool kBad = VendorBlobCodec.TryDecodeCarried(s, bad, l32, out _, out bool cBad);
-            bool kNone = VendorBlobCodec.TryDecodeCarried(s, Carrier(0x32, l32, audioPacket), l32, out _, out _);
-            bool k31 = VendorBlobCodec.TryDecodeCarried(s, Framed(new byte[] { 0x31, 0x30, 0x10 }, state), 78, out _, out _);
+            bool k32 = VendorBlobCodec.TryDecodeCarried(s, r32, l32, out var d32, out bool c32, out bool h32);
+            bool k33 = VendorBlobCodec.TryDecodeCarried(s, r33, l33, out var d33, out bool c33, out bool h33);
+            bool k36 = VendorBlobCodec.TryDecodeCarried(s, r36, l36, out var d36, out bool c36, out bool h36);
+            bool kBad = VendorBlobCodec.TryDecodeCarried(s, bad, l32, out _, out bool cBad, out bool hBad);
+            bool kNone = VendorBlobCodec.TryDecodeCarried(s, Carrier(0x32, l32, audioPacket), l32, out _, out _, out _);
+            bool k31 = VendorBlobCodec.TryDecodeCarried(s, Framed(new byte[] { 0x31, 0x30, 0x10 }, state), 78, out _, out _, out _);
+            // A 230-byte packet ahead of the state puts its data at bytes 236
+            // to 298, past the 257 bytes that arrive.
+            var lateCut = Carrier(0x36, l36, Packet(0x92, new byte[230]), statePacket).AsSpan(0, 257).ToArray();
+            bool kLate = VendorBlobCodec.TryDecodeCarried(s, lateCut, l36, out _, out _, out _);
+            VendorBlobCodec.Decode(s, Framed(new byte[] { 0x31, 0x30, 0x10 }, state), out bool h31);
             int Equal(Dictionary<string, object>? d) => d == null ? 0 : same.Count(k => d31.TryGetValue(k, out var a) && d.TryGetValue(k, out var b) && Same(a, b));
             total++;
             bool pass = l32 == 142 && l33 == 206 && l36 == 398
-                && k32 && k33 && k36 && kBad && !kNone && !k31
-                && c32 && c33 && !c36 && !cBad
+                && k32 && k33 && k36 && kBad && !kNone && !k31 && !kLate
+                && c32 && c33 && c36 && !cBad && h32 && h33 && !h36 && hBad && h31
                 && Equal(d32) == same.Length && Equal(d33) == same.Length && Equal(d36) == same.Length
                 && !d32.ContainsKey("btFlag") && Byte(d32, "btTag") == 0x40;
             Console.WriteLine($"  [{(pass ? "PASS" : "FAIL")}] {id}: lengths {l32}/{l33}/{l36}, fields equal to 0x31's " +
                 $"{Equal(d32)}/{Equal(d33)}/{Equal(d36)} of {same.Length} for 0x32/0x33/0x36 cut at 257, crcValid {c32}/{c33}/{c36}, " +
-                $"broken CRC {cBad}, without the state packet decoded {kNone}, 0x31 taken for a carrier {k31}");
+                $"crcChecked {h32}/{h33}/{h36} (0x31 {h31}), broken CRC valid {cBad} checked {hBad}, " +
+                $"without the state packet decoded {kNone}, state packet cut decoded {kLate}, 0x31 taken for a carrier {k31}");
             if (!pass) failures++;
         }
 

@@ -2434,14 +2434,14 @@ public sealed partial class HMController : IDisposable
                             Buffer.BlockCopy(buf, 0, full, 1, dataSize);
 
                             Dictionary<string, object> fields;
-                            bool crcValid;
+                            bool crcValid, crcChecked;
                             bool decoded = true;
                             if (carried)
                                 decoded = VendorBlobCodec.TryDecodeCarried(extOut, full,
                                     Presented.Inner.GetOrBuildReportMap().Find(HidReportKind.Output, reportId)?.FrameBytes ?? 0,
-                                    out fields, out crcValid);
+                                    out fields, out crcValid, out crcChecked);
                             else
-                                (fields, crcValid) = VendorBlobCodec.Decode(extOut, full);
+                                (fields, crcValid) = VendorBlobCodec.Decode(extOut, full, out crcChecked);
                             if (decoded)
                             {
                                 Ports.AddDecoded(fields, reportId, new ReadOnlySpan<byte>(buf, 0, dataSize));
@@ -2451,6 +2451,7 @@ public sealed partial class HMController : IDisposable
                                     Fields = fields,
                                     RawBytes = full,
                                     CrcValid = crcValid,
+                                    CrcChecked = crcChecked,
                                 }, nameof(OutputDecoded));
                             }
                         }

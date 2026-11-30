@@ -840,8 +840,17 @@ internal static class VendorBlobCodec
     /// reports as named values to consumers via the OutputDecoded event.</summary>
     public static (Dictionary<string, object> fields, bool crcValid) Decode(
         ExtendedReportSpec spec,
-        ReadOnlySpan<byte> buffer)
+        ReadOnlySpan<byte> buffer) => Decode(spec, buffer, out _);
+
+    /// <summary>The same decode, with <paramref name="crcChecked"/> true when
+    /// the buffer held a CRC footer and it was compared, so crcValid is the
+    /// comparison's result (<see cref="HMOutputDecodedEventArgs.CrcChecked"/>).</summary>
+    public static (Dictionary<string, object> fields, bool crcValid) Decode(
+        ExtendedReportSpec spec,
+        ReadOnlySpan<byte> buffer,
+        out bool crcChecked)
     {
+        crcChecked = false;
         // Issue #80: a report a host framed another way reads in that
         // framing's layout (ExtendedReportSpec.Framings).
         spec = spec.LayoutFor(buffer);
@@ -965,6 +974,7 @@ internal static class VendorBlobCodec
                     // byte[] CRC helper.
                     uint expected = ComputeCrc32(field.Scope, buffer);
                     crcValid = observed == expected;
+                    crcChecked = true;
                     break;
                 }
                 // Unknown/unhandled decode types: omit the field from the
@@ -981,15 +991,19 @@ internal static class VendorBlobCodec
     /// The state packet's data is laid where the main report has it and
     /// decoded with the main fields, so the same state gives the same
     /// fields. False, with no fields, for a report that is no carrier or has
-    /// no state packet. <paramref name="declaredLength"/> is the carrier's
-    /// length in the descriptor, its ID included, or 0 when unknown: its CRC
-    /// is checked over that length, and a report that arrived shorter has
-    /// none to check, so crcValid is false.</summary>
+    /// no state packet, or whose state packet did not arrive whole.
+    /// <paramref name="declaredLength"/> is the carrier's length in the
+    /// descriptor, its ID included, or 0 when unknown. Its CRC is compared
+    /// over that length when the report arrived whole (crcChecked true, and
+    /// crcValid the result). A report that arrived shorter has no CRC to
+    /// compare: crcChecked false and crcValid true, as
+    /// <see cref="HMOutputDecodedEventArgs.CrcValid"/> reads.</summary>
     public static bool TryDecodeCarried(ExtendedReportSpec spec, ReadOnlySpan<byte> buffer, int declaredLength,
-                                        out Dictionary<string, object> fields, out bool crcValid)
+                                        out Dictionary<string, object> fields, out bool crcValid, out bool crcChecked)
     {
         fields = null!;
-        crcValid = false;
+        crcValid = true;
+        crcChecked = false;
         var packets = spec.Packets;
         if (packets == null || buffer.Length < 2 || !packets.Carries(buffer[0])) return false;
         byte tag = packets.TagByte;
@@ -1002,12 +1016,14 @@ internal static class VendorBlobCodec
             if (t == tag)
             {
                 dataAt = i + 2;
-                dataLen = Math.Min(n, buffer.Length - dataAt);
+                dataLen = n;
                 break;
             }
             i += 2 + n;
         }
-        if (dataAt < 0 || dataLen <= 0) return false;
+        // The state packet must have arrived whole: one the driver's cap cut
+        // would decode its missing bytes as zeros.
+        if (dataAt < 0 || dataLen <= 0 || dataAt + dataLen > buffer.Length) return false;
 
         var main = new byte[spec.Size];
         main[0] = spec.ReportIdByte;
@@ -1026,6 +1042,7 @@ internal static class VendorBlobCodec
                 crc = Programs.Crc32.Update(crc, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(packets.CrcPrefix));
             crc = Programs.Crc32.Update(crc, buffer.Slice(0, dst)) ^ 0xFFFFFFFFu;
             crcValid = observed == crc;
+            crcChecked = true;
         }
         return true;
     }
