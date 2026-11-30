@@ -270,7 +270,10 @@ internal sealed class Inventory
                 .ToList();
 
     /// <summary>HID records of the shapes only HIDMaestro makes on a clean
-    /// machine: HIDCLASS, an IG_ segment, and HIDMAESTRO_*.</summary>
+    /// machine: HIDCLASS, an IG_ segment, HIDMAESTRO_*, and since 2.4.2 a
+    /// Bluetooth profile's segment on UMDF2, the classic HID service's or
+    /// the LE HID service's (issue #80). A paired Bluetooth pad makes those
+    /// two as well, so the list is read on a clean machine only.</summary>
     internal List<string> HidMaestroShapedHidRecords() =>
         Devnodes.Where(x => x.EndsWith("|record", StringComparison.Ordinal))
                 .Select(x => x[..x.LastIndexOf('|')])
@@ -279,7 +282,9 @@ internal sealed class Inventory
                     string seg = id.Split('\\')[1];
                     return seg.Equals("HIDCLASS", StringComparison.OrdinalIgnoreCase)
                         || seg.Contains("IG_", StringComparison.OrdinalIgnoreCase)
-                        || seg.StartsWith("HIDMAESTRO", StringComparison.OrdinalIgnoreCase);
+                        || seg.StartsWith("HIDMAESTRO", StringComparison.OrdinalIgnoreCase)
+                        || seg.StartsWith("{00001124-0000-1000-8000-00805F9B34FB}_VID&", StringComparison.OrdinalIgnoreCase)
+                        || seg.StartsWith("{00001812-0000-1000-8000-00805F9B34FB}&DEV&VID_", StringComparison.OrdinalIgnoreCase);
                 })
                 .ToList();
 
