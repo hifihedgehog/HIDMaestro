@@ -822,7 +822,12 @@ static class ValveSdlCheck
     /// stamp, so the sensor time SDL credits per report over the real time
     /// between reports is how much rotation SDL integrates per unit of real
     /// rotation. 1.00 is right. With <paramref name="assert"/>, each rate
-    /// checks it from 0.97 to 1.03, both sides as means over the window:
+    /// checks it from 0.8 to 1.25, both sides as means over the window.
+    /// The defect this guards against reads 1.5 or more (cadence-control
+    /// below), and the measurement itself moves a few percent from run to
+    /// run: the Surface Pro read 0.967 and 0.974 in one 2.4.2 gate run and
+    /// 0.978 to 1.003 at the same build minutes later, so a band of 0.97
+    /// to 1.03 failed on timing alone. The means are
     /// the sensor time SDL's gyro events span over their count, and the
     /// time the reports a second reader at Highest priority on the
     /// persona's collection (<see cref="RawLog"/>) read span over theirs.
@@ -954,7 +959,7 @@ static class ValveSdlCheck
                     + $"SDL's events: gap p50 {gaps[gaps.Count / 2]:F2} ms p95 {gaps[(int)(gaps.Count * 0.95)]:F2} ms max {gaps[^1]:F2} ms, "
                     + $"last gyro y {lastY:F4}");
                 if (asserts)
-                    Check(what, expectDefect ? perReport > 1.5 : perReport >= 0.97 && perReport <= 1.03,
+                    Check(what, expectDefect ? perReport > 1.5 : perReport >= 0.8 && perReport <= 1.25,
                           $"{perReport:F3}x per report, {sensorSpan / wallSpan:F3}x over the window");
             }
         }
