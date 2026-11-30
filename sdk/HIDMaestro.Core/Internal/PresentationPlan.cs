@@ -136,7 +136,9 @@ internal sealed class PresentationPlan
             return new PresentationPlan
             {
                 Path = CreatePath.XinputhidGamepad,
-                Enumerator = $"HIDMAESTRO_VID_{vid}_PID_{hwPid:X4}&IG_00",
+                // Issue #80: a Bluetooth pad's child path carries its
+                // transport's marker and &IG_00, as a real one's does.
+                Enumerator = bluetooth ? BluetoothSegment(profile, vid, pid, xinput: true) : $"HIDMAESTRO_VID_{vid}_PID_{hwPid:X4}&IG_00",
                 HardwarePid = hwPid,
                 HardwareIds = new[] { $"root\\VID_{vid}&PID_{hwPid:X4}&IG_00", "root\\HIDMaestroGamepad", "root\\HIDMaestro" },
                 CompatibleIds = compat,
@@ -167,7 +169,10 @@ internal sealed class PresentationPlan
         }
         else
         {
-            enumerator = "HIDClass";
+            // Issue #80: a Bluetooth profile's parent takes the segment a
+            // real device's HID child carries, which HidClass copies into
+            // its own child's path.
+            enumerator = bluetooth ? BluetoothSegment(profile, vid, pid, xinput: false) : "HIDClass";
             hwId = $"root\\VID_{vid}&PID_{pid}";
             if (bluetooth)
             {
@@ -228,15 +233,7 @@ internal sealed class PresentationPlan
     static (string[] Hardware, string[] Compatible) BluetoothIds(ControllerProfile profile, string vid, string pid)
     {
         string v = vid.ToLowerInvariant(), p = pid.ToLowerInvariant();
-        bool sig = profile.BluetoothVendorIdSource switch
-        {
-            null or "usb" => false,
-            "bluetooth" => true,
-            var s => throw new InvalidOperationException(
-                $"Profile '{profile.Id}': $.bluetoothVendorIdSource is \"{s}\", not \"usb\" or \"bluetooth\"."),
-        };
-        const string Hid = "{00001124-0000-1000-8000-00805f9b34fb}";
-        const string Hogp = "{00001812-0000-1000-8000-00805f9b34fb}";
+        bool sig = SigVendorSource(profile);
         // The vendor ID source (DIS PnP ID: 1 the Bluetooth SIG, 2 the
         // USB-IF), and the host radio's SIG company identifier the devbox's
         // Bluetooth devices carry in _LOCALMFG.
@@ -259,14 +256,115 @@ internal sealed class PresentationPlan
         }
     }
 
+    /// <summary>The Bluetooth HID service (classic) and HID over GATT
+    /// service (LE) IDs a real Bluetooth device's IDs and paths carry.</summary>
+    const string Hid = "{00001124-0000-1000-8000-00805f9b34fb}";
+    const string Hogp = "{00001812-0000-1000-8000-00805f9b34fb}";
+
+    /// <summary>The address field of an LE segment. A plan is made per
+    /// profile, not per device, so it names no address: twelve zeros.</summary>
+    const string NoAddress = "000000000000";
+
+    /// <summary>Whether the profile's vendor ID source is the Bluetooth SIG
+    /// (true) or the USB-IF (false, the default).</summary>
+    static bool SigVendorSource(ControllerProfile profile) => profile.BluetoothVendorIdSource switch
+    {
+        null or "usb" => false,
+        "bluetooth" => true,
+        var s => throw new InvalidOperationException(
+            $"Profile '{profile.Id}': $.bluetoothVendorIdSource is \"{s}\", not \"usb\" or \"bluetooth\"."),
+    };
+
+    /// <summary>Issue #80: the enumerator a Bluetooth profile's parent is
+    /// created under, which HidClass copies into its HID child's path, so
+    /// the path carries the marker a real device of the transport carries.
+    /// A real classic pad's child is
+    /// <c>HID\{00001124-...}_VID&amp;0002054c_PID&amp;0ce6\...</c>, the
+    /// segment of its BTHENUM parent, and a real LE pad's is
+    /// <c>HID\{00001812-...}&amp;Dev&amp;VID_045e&amp;PID_0b13&amp;REV_0523&amp;&lt;address&gt;&amp;IG_00\...</c>
+    /// (the devbox's records), <c>&amp;IG_00</c> on an XInput pad alone.
+    /// Hex digits are lowercase, as there. The LE form takes the profile's
+    /// version number as its revision and <see cref="NoAddress"/>. Programs
+    /// that read the bus from the path (DS4Windows' Switch Pro and Joy-Con
+    /// drivers test it for {00001124-...}) read Bluetooth. The XInput form
+    /// keeps <c>&amp;IG_00</c> at its end, which SDL and HIDAPI test.</summary>
+    static string BluetoothSegment(ControllerProfile profile, string vid, string pid, bool xinput)
+    {
+        string v = vid.ToLowerInvariant(), p = pid.ToLowerInvariant();
+        string ig = xinput ? "&IG_00" : "";
+        switch (profile.BluetoothTransport)
+        {
+            case null:
+            case "classic":
+                return $"{Hid}_VID&{(SigVendorSource(profile) ? 1 : 2):x4}{v}_PID&{p}{ig}";
+            case "le":
+                return $"{Hogp}&Dev&VID_{v}&PID_{p}&REV_{profile.VersionNumber ?? 0x0100:x4}&{NoAddress}{ig}";
+            default:
+                throw new InvalidOperationException(
+                    $"Profile '{profile.Id}': $.bluetoothTransport is \"{profile.BluetoothTransport}\", not \"classic\" or \"le\".");
+        }
+    }
+
+    /// <summary>Whether <paramref name="segment"/> has the form
+    /// <see cref="BluetoothSegment"/> gives, with <c>&amp;IG_00</c> at its
+    /// end when <paramref name="xinput"/> and without it otherwise. The
+    /// test is the shape, character by character, never ownership: a real
+    /// classic pad's HID child has the same segment, so whoever walks these
+    /// proves a devnode HIDMaestro's by its parent's hardware IDs.</summary>
+    internal static bool IsBluetoothSegment(string segment, bool xinput)
+    {
+        var s = segment.AsSpan();
+        if (xinput)
+        {
+            if (!s.EndsWith("&IG_00", StringComparison.OrdinalIgnoreCase)) return false;
+            s = s[..^6];
+        }
+        // {00001124-...}_VID&ssssvvvv_PID&pppp: 38 + 5 + 8 + 5 + 4 characters.
+        if (s.Length == 60 && s.StartsWith(Hid, StringComparison.OrdinalIgnoreCase))
+            return s.Slice(38, 5).Equals("_VID&", StringComparison.OrdinalIgnoreCase)
+                && IsHex(s.Slice(43, 8))
+                && s.Slice(51, 5).Equals("_PID&", StringComparison.OrdinalIgnoreCase)
+                && IsHex(s.Slice(56, 4));
+        // {00001812-...}&Dev&VID_vvvv&PID_pppp&REV_rrrr&aaaaaaaaaaaa:
+        // 38 + 9 + 4 + 5 + 4 + 5 + 4 + 1 + 12 characters.
+        if (s.Length == 82 && s.StartsWith(Hogp, StringComparison.OrdinalIgnoreCase))
+            return s.Slice(38, 9).Equals("&Dev&VID_", StringComparison.OrdinalIgnoreCase)
+                && IsHex(s.Slice(47, 4))
+                && s.Slice(51, 5).Equals("&PID_", StringComparison.OrdinalIgnoreCase)
+                && IsHex(s.Slice(56, 4))
+                && s.Slice(60, 5).Equals("&REV_", StringComparison.OrdinalIgnoreCase)
+                && IsHex(s.Slice(65, 4))
+                && s[69] == '&'
+                && IsHex(s.Slice(70, 12));
+        return false;
+    }
+
+    /// <summary>Whether <paramref name="enumerator"/> is a Bluetooth
+    /// profile's parent enumerator, under ROOT without <c>&amp;IG_00</c> or
+    /// under SWD with it. A shared form: a real classic pad's HID child
+    /// carries the same segment, so every walk proves an instance under it
+    /// HIDMaestro's by its hardware IDs, as under HIDClass.</summary>
+    internal static bool IsBluetoothParent(string enumerator) =>
+        IsBluetoothSegment(enumerator, xinput: false) || IsBluetoothSegment(enumerator, xinput: true);
+
+    static bool IsHex(ReadOnlySpan<char> s)
+    {
+        foreach (char c in s)
+            if (!char.IsAsciiHexDigit(c)) return false;
+        return s.Length > 0;
+    }
+
     /// <summary>Whether <paramref name="enumerator"/> is one a plan creates
-    /// ROOT parents under: <c>HIDClass</c>, or
-    /// <c>VID_xxxx&amp;PID_yyyy&amp;IG_00</c> with four hex digits each. The
-    /// rival scan (<see cref="DeviceManager.ClearParentIdPrefixRivals"/>)
-    /// covers every one of them.</summary>
+    /// ROOT parents under: <c>HIDClass</c>,
+    /// <c>VID_xxxx&amp;PID_yyyy&amp;IG_00</c> with four hex digits each, or a
+    /// Bluetooth profile's segment without <c>&amp;IG_00</c>
+    /// (<see cref="IsBluetoothSegment"/>). The rival scan
+    /// (<see cref="DeviceManager.ClearParentIdPrefixRivals"/>) covers every
+    /// one of them.</summary>
     public static bool IsRootParentEnumerator(string enumerator)
     {
         if (string.Equals(enumerator, "HIDClass", StringComparison.OrdinalIgnoreCase)) return true;
+        if (IsBluetoothSegment(enumerator, xinput: false)) return true;
         // VID_xxxx&PID_yyyy&IG_00: 4 + 4 + 5 + 4 + 6 characters.
         if (enumerator.Length != 23) return false;
         return enumerator.StartsWith("VID_", StringComparison.OrdinalIgnoreCase)
@@ -278,9 +376,11 @@ internal sealed class PresentationPlan
 
     /// <summary>Whether <paramref name="enumerator"/> is one a plan creates
     /// SWD parents under, <c>HIDMAESTRO_VID_xxxx_PID_yyyy&amp;IG_00</c>
-    /// (the xinputhid path).</summary>
+    /// (the xinputhid path), or a Bluetooth xinputhid profile's segment with
+    /// <c>&amp;IG_00</c> (<see cref="IsBluetoothSegment"/>).</summary>
     public static bool IsSwdParentEnumerator(string enumerator)
     {
+        if (IsBluetoothSegment(enumerator, xinput: true)) return true;
         // HIDMAESTRO_VID_xxxx_PID_yyyy&IG_00: 15 + 4 + 5 + 4 + 6 characters.
         if (enumerator.Length != 34) return false;
         return enumerator.StartsWith("HIDMAESTRO_VID_", StringComparison.OrdinalIgnoreCase)

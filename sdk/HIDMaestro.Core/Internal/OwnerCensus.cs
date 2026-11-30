@@ -698,7 +698,8 @@ internal sealed partial class OwnerCensus
         || device.Equals("XnaComposite", StringComparison.OrdinalIgnoreCase)
         || device.Equals("HID_IG_00", StringComparison.OrdinalIgnoreCase)
         || device.Equals("HIDCLASS", StringComparison.OrdinalIgnoreCase)
-        || device.Equals("SYSTEM", StringComparison.OrdinalIgnoreCase);
+        || device.Equals("SYSTEM", StringComparison.OrdinalIgnoreCase)
+        || PresentationPlan.IsBluetoothParent(device);
 
     /// <summary>The same devnodes from the configuration manager's list of
     /// present devices under each root.</summary>

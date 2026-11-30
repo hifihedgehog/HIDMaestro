@@ -463,7 +463,8 @@ internal static partial class DeviceOrchestrator
             subName.Contains("ROOT#HIDCLASS", StringComparison.OrdinalIgnoreCase) ||
             subName.Contains("ROOT#HID_IG", StringComparison.OrdinalIgnoreCase) ||
             subName.Contains("ROOT#XNACOMPOSITE", StringComparison.OrdinalIgnoreCase) ||
-            subName.Contains("ROOT#SYSTEM#", StringComparison.OrdinalIgnoreCase);
+            subName.Contains("ROOT#SYSTEM#", StringComparison.OrdinalIgnoreCase) ||
+            BluetoothParentEntry(subName);
         // Decode the symbolic-link form back to a devnode instance path. The
         // leading `##?#` (or `\??\`) and trailing `#{guid}` are interface-link
         // encoding, and the middle is `Enumerator#Device#Instance`.
@@ -473,6 +474,22 @@ internal static partial class DeviceOrchestrator
         devPath = devPath.Replace("##?#", string.Empty);
         devPath = devPath.Replace('#', '\\');
         return exclusivelyOurs || sharedShape;
+    }
+
+    /// <summary>Issue #80: whether an interface entry encodes a ROOT or SWD
+    /// devnode under a Bluetooth profile's parent enumerator
+    /// (<see cref="PresentationPlan.IsBluetoothParent"/>), a shared shape.</summary>
+    static bool BluetoothParentEntry(string subName)
+    {
+        foreach (string root in new[] { "ROOT#", "SWD#" })
+        {
+            int at = subName.IndexOf(root, StringComparison.OrdinalIgnoreCase);
+            if (at < 0) continue;
+            int start = at + root.Length;
+            int end = subName.IndexOf('#', start);
+            if (end > start && PresentationPlan.IsBluetoothParent(subName[start..end])) return true;
+        }
+        return false;
     }
 
     /// <summary>A shared-shape entry is HIDMaestro's when its devnode's
@@ -3308,7 +3325,8 @@ internal static partial class DeviceOrchestrator
                     || sub.Equals("XnaComposite", StringComparison.OrdinalIgnoreCase)
                     || sub.Equals("HID_IG_00", StringComparison.OrdinalIgnoreCase)
                     || sub.Equals("HIDCLASS", StringComparison.OrdinalIgnoreCase)
-                    || sub.Equals("SYSTEM", StringComparison.OrdinalIgnoreCase);
+                    || sub.Equals("SYSTEM", StringComparison.OrdinalIgnoreCase)
+                    || PresentationPlan.IsBluetoothParent(sub);
                 if (!exclusivelyOurs && !shared) continue;
 
                 using var subKey = enumKey.OpenSubKey(sub);
@@ -3395,8 +3413,9 @@ internal static partial class DeviceOrchestrator
     /// <paramref name="enumerator"/>, and whether it is HIDMaestro's alone
     /// (HIDMAESTRO*), where an instance needs no HardwareID proof. The
     /// shared ones are every VID_* key, XnaComposite and HID_IG_00, which
-    /// earlier builds made, and HIDClass, which a plan creates parents
-    /// under for every device that is no XInput device.</summary>
+    /// earlier builds made, HIDClass, which a plan creates parents under for
+    /// every device that is no XInput device, and the Bluetooth profiles'
+    /// parent enumerators (<see cref="PresentationPlan.IsBluetoothParent"/>).</summary>
     internal static bool SweepsDeviceParameters(string enumerator, out bool exclusivelyOurs)
     {
         exclusivelyOurs = enumerator.StartsWith("HIDMAESTRO", StringComparison.OrdinalIgnoreCase);
@@ -3404,7 +3423,8 @@ internal static partial class DeviceOrchestrator
             || enumerator.StartsWith("VID_", StringComparison.OrdinalIgnoreCase)
             || enumerator.Equals("XnaComposite", StringComparison.OrdinalIgnoreCase)
             || enumerator.Equals("HID_IG_00", StringComparison.OrdinalIgnoreCase)
-            || enumerator.Equals("HIDCLASS", StringComparison.OrdinalIgnoreCase);
+            || enumerator.Equals("HIDCLASS", StringComparison.OrdinalIgnoreCase)
+            || PresentationPlan.IsBluetoothParent(enumerator);
     }
 
     /// <summary>Where the HID orphan phase reads a child's ownership: the
@@ -3756,7 +3776,8 @@ internal static partial class DeviceOrchestrator
                     || sub.Equals("XnaComposite", StringComparison.OrdinalIgnoreCase)
                     || sub.Equals("HID_IG_00", StringComparison.OrdinalIgnoreCase)
                     || sub.Equals("HIDCLASS", StringComparison.OrdinalIgnoreCase)
-                    || sub.Equals("SYSTEM", StringComparison.OrdinalIgnoreCase);
+                    || sub.Equals("SYSTEM", StringComparison.OrdinalIgnoreCase)
+                    || PresentationPlan.IsBluetoothParent(sub);
 
                 if (!exclusivelyOurs && !shared) continue;
 

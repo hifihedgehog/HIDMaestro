@@ -252,7 +252,8 @@ internal static partial class DeviceProperties
                 bool isOurClass = sub.StartsWith("VID_", StringComparison.OrdinalIgnoreCase)
                                || sub.Equals("HIDMAESTRO", StringComparison.OrdinalIgnoreCase)
                                || sub.Equals("HIDCLASS", StringComparison.OrdinalIgnoreCase)
-                               || sub.StartsWith("HIDMAESTRO", StringComparison.OrdinalIgnoreCase);
+                               || sub.StartsWith("HIDMAESTRO", StringComparison.OrdinalIgnoreCase)
+                               || PresentationPlan.IsBluetoothParent(sub);
                 if (!isOurClass) continue;
 
                 using var subKey = rootEnum.OpenSubKey(sub);

@@ -110,9 +110,11 @@ public static class HMDeviceExtractor
         // SDL read it (HidDeviceEnumerator.BusOf). Before, it came from the
         // device path, where a Bluetooth device's HID child shows its
         // parent's {00001124-...} or _Dev_ form. A HIDMaestro Bluetooth
-        // controller's child is HID\HIDCLASS\..., so its extracted profile
-        // said usb, took the identity default without the CRC, and gave other
-        // answers than the device.
+        // controller's child was HID\HIDCLASS\... until 2.4.2, so its
+        // extracted profile said usb, took the identity default without the
+        // CRC, and gave other answers than the device. From 2.4.2 its path
+        // carries the marker on the UMDF2 driver (issue #80), and on USB/IP
+        // it is the USB device's, so the parent's IDs stay the source.
 
         // Slug the ID from the product string or fall back to VID:PID.
         string idSeed = raw.ProductString ?? $"vid{raw.VendorId:x4}pid{raw.ProductId:x4}";
