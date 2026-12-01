@@ -148,10 +148,10 @@ internal static class ReportCost
         // state from byte 2), each from 1,024 random states with its CRC over
         // A2 and bytes 0 to 73 at 74, framed as sony_bt_output_decode_check
         // frames them. Through 2.4.1 the decoder reads both in the first
-        // framing's layout, so either release decodes the same 17 fields
-        // from each buffer, 2.4.1 one byte off in the second framing. Its own
-        // generator, so the other variants' inputs are those of a tree
-        // without it.
+        // framing's layout, so both releases decode the 17 state fields of
+        // each buffer, 2.4.1 one byte off in the second framing, where 2.4.2
+        // also leaves out btFlag. Its own generator, so the other variants'
+        // inputs are those of a tree without it.
         if (db["dualsense-bt"].ExtendedOutputReport is { } outSpec)
         {
             var outRng = new Random(20261130);
