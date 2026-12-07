@@ -440,7 +440,7 @@ Full device-tree dumps, HIDAPI enumeration logs, per-profile results, and startu
 ## Latency: lower, measured.
 
 - **Lower latency, measured.** ~35 µs median single-press, more than 4x faster than the closest alternative, with no batching cap on input. Output (rumble, FFB, LED) is event-driven as of #34: ~0.15 ms median from the game's write to the consumer callback, down from the 9.4 ms poll-quantized path, and idle controllers cost zero measurable CPU.
-- **No network in the path.** Input travels through shared memory on the same machine. There is no socket, no USBIP stack, and no kernel transport driver between your application and the device.
+- **No network in the path.** On the UMDF2 driver, input travels through shared memory on the same machine. There is no socket, no USBIP stack, and no kernel transport driver between your application and the device.
 - **Fast to start, fast to recover.** When the installed driver already matches, `InstallDriver()` completes in ~40-60 ms and a consumer goes from process start to a live controller in 553 ms at the median of 30, against 725 ms on v1.12.0 on the same machine. If the consuming app is force-closed mid-session, the next launch evicts the orphaned devices and has the first controller live again in ~2.3 s, measured with an Xbox Series BT profile in the mix (the deepest teardown stack).
 
 Measured input latency from `SubmitState` to the input surfacing through XInput, single button press, 10,000 iterations on the same host:
@@ -473,10 +473,10 @@ And there is the matter of what USBIP can represent at all. USB/IP transports US
 
 ---
 
-## Nothing in the kernel.
+## Nothing of its own in the kernel.
 
-- **No kernel driver, no test-signing.** Pure user-mode UMDF2, loaded by a locally trusted self-signed certificate. No test-signing boot mode, no purchased certificate, no reboot, and a bug cannot blue-screen the machine. It installs on an ordinary user's PC, not just a developer box.
-- **No kernel driver.** UMDF2 runs the driver in a normal user-mode process. A bug cannot blue-screen the machine. Self-signed certificate trusted by the local machine is enough.
+- **No kernel driver of its own, no test-signing.** Pure user-mode UMDF2, loaded by a locally trusted self-signed certificate. No test-signing boot mode, no purchased certificate, no reboot, and a bug cannot blue-screen the machine. It installs on an ordinary user's PC, not just a developer box.
+- **No kernel driver of its own.** UMDF2 runs the driver in a normal user-mode process. A bug cannot blue-screen the machine. Self-signed certificate trusted by the local machine is enough.
 - **A second driver, where it is needed.** Windows on ARM64 does not allow installing a self-signed UMDF2 driver, so there every controller runs on the USB/IP driver: a USB device on the usbip-win2 host controller, a kernel-mode driver HIDMaestro carries and installs. The composite personas use it on x64 too, and so does any controller a program puts on `HMBackend.Usbip`. Every device behavior stays in HIDMaestro's own user-mode code.
 
 ### How it works
@@ -605,7 +605,7 @@ The hands hold real SteamVR hand roles, serve SteamVR Input through a full input
 
 VIIPER describes itself as running entirely in userspace. On Windows that holds only for its device code: the USB/IP transport is a third-party kernel-mode driver, and VIIPER makes you go install it. HIDMaestro's default driver on x64 is user-mode UMDF2, and it rides the host that already ships with Windows, so nothing the standard profiles do on x64 touches a kernel driver. Two cases ride the same usbip-win2 transport VIIPER does. The composite USB personas need it, because a Windows audio endpoint requires a driver-backed USB device and no user-mode API can create one. Windows on ARM64 needs it for every controller, because it does not allow installing a self-signed UMDF2 driver. The difference is what the user has to do about it: HIDMaestro ships that transport inside its own DLL and deploys it on demand, so a composite persona is a profile you pick, not a prerequisite you chase, and an ARM64 PC needs no setup step. On x64, use any other profile on the default backend and no kernel-mode component is ever installed.
 
-HIDMaestro is Windows optimized and focused on game controllers, keyboards, mice and other HID game devices. Within that scope it gives you exact hardware identity with no kernel driver, no network layer, and no per-device code. That combination is what HIDMaestro is built for, and nothing else on this list delivers it.
+HIDMaestro is Windows optimized and focused on game controllers, keyboards, mice and other HID game devices. Within that scope it gives you exact hardware identity with no kernel driver of its own, no network layer, and no per-device code. That combination is what HIDMaestro is built for, and nothing else on this list delivers it.
 
 ### What it replaces
 
