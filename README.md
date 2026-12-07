@@ -31,7 +31,7 @@ HIDMaestro creates virtual controllers that present the exact identity of real h
 
 HIDMaestro has two drivers. On x64 the default is the UMDF2 driver, which runs entirely in user mode and is signed on the machine with a locally trusted self-signed certificate. No EV certificate, no `testsigning` boot mode, no kernel driver that can blue-screen the machine. Windows on ARM64 does not allow installing a self-signed UMDF2 driver, so there every controller runs on the USB/IP driver: a USB device that HIDMaestro's user-mode code serves through the usbip-win2 host controller, a kernel-mode driver from the usbip-win2 project that HIDMaestro carries and installs.
 
-<p align="center"><b>344</b> device profiles · <b>20+</b> projects shipping it · <b>~35 µs</b> median single-press · <b>0</b> kernel drivers of its own</p>
+<p align="center"><b>344</b> device profiles · <b>62</b> projects on the adopter list · <b>~35 µs</b> median single-press · <b>0</b> kernel drivers of its own</p>
 
 ```csharp
 using var ctx = new HMContext();
@@ -108,7 +108,7 @@ Installed kits need no setting. With the NuGet WDK, `HM_WDK_ROOT` is the `c` fol
 
 ## Who ships it.
 
-Twenty-plus independent open-source projects have adopted HIDMaestro, across six languages, for a combined installed base of about 574,000 downloads as of September 2026. Roughly 27,700 of those builds ship or fetch the runtime directly.
+Sixty-two public projects have adopted HIDMaestro as of December 2026.
 
 ### PadForge
 
