@@ -74,7 +74,9 @@
 //      reads the new program's input. Then controllers of this release that
 //      killed programs left, and creates of other kinds under their keys in
 //      one program that has already cleaned up: the old devices go before
-//      the new ones are made.
+//      the new ones are made. A wireless Xbox 360 pad made over a wired one
+//      reads as wireless in XInput, though both companions have one device
+//      ID.
 //   N. A running program's controller whose devices are not present yet
 //      holds an older driver: InstallDriver adds its own beside it and
 //      removes nothing, and once that program is gone finds it current.
@@ -1347,7 +1349,15 @@ internal static partial class Program
     /// then created. Its create gives xinputhid's filter to the parents of
     /// the indices that have a companion record, and the killed pad's
     /// companion left one on the mouse's index. The mouse's parent takes no
-    /// filter.</para></summary>
+    /// filter.</para>
+    ///
+    /// <para>The last pair is two Xbox 360 pads, a wireless one over a wired
+    /// one. Their XUSB companions have the same device ID, and XInput names a
+    /// pad from its companion's answers, so the create has to replace the
+    /// companion too. The probe reads the wired pad through XInput before the
+    /// kill. That keeps its companion open, as every program that polls
+    /// XInput does, and Windows restarts no device that is
+    /// open.</para></summary>
     static void SectionMOtherKinds()
     {
         using var nu = PeerProcess.Start("M3-new");
@@ -1366,15 +1376,22 @@ internal static partial class Program
             ("xbox-series-xs-bt", "dualshock-4-v2"),
             ("logitech-g502-hero", "xbox-360-wired"),
             ("dualshock-4-v2", "dualsense-composite"),
+            ("xbox-360-wired", "xbox-360-wireless"),
         })
         {
             string key = $"coexist-m3-{++n}", token = IdentityToken(key);
+            bool twoXusbPads = kind == "xbox-360-wireless";
             string? index;
             using (var dead = PeerProcess.Start($"M3-{n}-killed"))
             {
                 string r = dead.Send($"create profile {old} {key}");
                 index = PeerProcess.Field(r, "transport");
                 if (!Ok(r)) { Check($"M3: {old} in the program to be killed", false, r); continue; }
+                if (twoXusbPads)
+                {
+                    string before = XInputReads(dead, "wired 045E:028E");
+                    Check("M3: control: XInput reads the program's xbox-360-wired as wired 045E:028E before the kill", before == "wired 045E:028E", before);
+                }
                 dead.Kill();
             }
             var left = Native.PresentNamed(token);
@@ -1384,7 +1401,7 @@ internal static partial class Program
             // A composite runs on USB/IP, whose device Windows names itself.
             var want = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (kind != "dualsense-composite") want.Add(instance);
-            if (kind == "xbox-360-wired") want.Add($@"SWD\HIDMAESTRO\{token}");
+            if (kind is "xbox-360-wired" or "xbox-360-wireless") want.Add($@"SWD\HIDMAESTRO\{token}");
             Check($"M3: {kind} under the key of a killed program's {old}: the old devices are gone, and the new controller has its index",
                   Ok(cn) && left.Count > 0 && want.SetEquals(now) && PeerProcess.Field(cn, "transport") == index,
                   $"left by the kill {string.Join(" + ", left)} on index {index}, then {(now.Count == 0 ? "none" : string.Join(" + ", now))}; {cn}");
@@ -1396,9 +1413,30 @@ internal static partial class Program
                       Ok(pad) && Filters(padParent).Contains("xinputhid", StringComparer.OrdinalIgnoreCase) && Filters(instance).Length == 0,
                       $"{padParent}: [{string.Join(", ", Filters(padParent))}], {instance}: [{string.Join(", ", Filters(instance))}]");
             }
+            if (twoXusbPads && Ok(cn))
+            {
+                string reads = XInputReads(nu, "wireless 045E:0000");
+                Check("M3: XInput reads the xbox-360-wireless as wireless 045E:0000, not as the killed program's wired pad", reads == "wireless 045E:0000", reads);
+            }
             nu.Send("dispose");
             var after = Native.PresentNamed(token);
             Check($"M3: {kind} after its disposal: no device of the key is present", after.Count == 0, string.Join(" + ", after));
+        }
+
+        // What XInput names the pad that carries the peer's input, once it
+        // names it wanted, or the last answer when 30 s pass without that.
+        static string XInputReads(PeerProcess peer, string wanted)
+        {
+            peer.Send("stream 0 0.95 125 0");
+            string last = "no XInput slot carries its input";
+            WaitFor(() =>
+            {
+                for (uint s = 0; s < 4; s++)
+                    if (Native.XInputGetState(s, out var st) == 0 && st.Gamepad.sThumbLX > 25000 && (st.Gamepad.wButtons & 0x1000) != 0)
+                        last = Native.XInputIdentity(s) ?? $"slot {s} gives no capabilities";
+                return last == wanted;
+            }, ScaledMs(30_000));
+            return last;
         }
 
         static string[] Filters(string instanceId)

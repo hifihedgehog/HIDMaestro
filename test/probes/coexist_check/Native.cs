@@ -340,6 +340,22 @@ internal static class Native
     internal struct XINPUT_STATE { public uint dwPacketNumber; public XINPUT_GAMEPAD Gamepad; }
     [DllImport("xinput1_4.dll")] internal static extern uint XInputGetState(uint idx, out XINPUT_STATE st);
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct XINPUT_CAPABILITIES { public byte Type, SubType; public ushort Flags; public XINPUT_GAMEPAD Gamepad; public ushort LeftMotor, RightMotor; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct XINPUT_CAPABILITIES_EX { public XINPUT_CAPABILITIES Capabilities; public ushort VendorId, ProductId, Revision; public uint Unknown; }
+    [DllImport("xinput1_4.dll", EntryPoint = "#108")]
+    static extern uint XInputGetCapabilitiesEx(uint one, uint idx, uint flags, out XINPUT_CAPABILITIES_EX caps);
+    const ushort XINPUT_CAPS_WIRELESS = 0x0002;
+
+    /// <summary>The pad in a slot as XInput names it: wired or wireless,
+    /// and the vendor and product IDs of the extended capabilities (ordinal
+    /// 108), as identity_fidelity_check reads them. Null for an empty
+    /// slot.</summary>
+    internal static string? XInputIdentity(uint slot) =>
+        XInputGetCapabilitiesEx(1, slot, 0, out var c) != 0 ? null
+            : $"{((c.Capabilities.Flags & XINPUT_CAPS_WIRELESS) != 0 ? "wireless" : "wired")} {c.VendorId:X4}:{c.ProductId:X4}";
+
     // ── The version handshake ──────────────────────────────────────────
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
