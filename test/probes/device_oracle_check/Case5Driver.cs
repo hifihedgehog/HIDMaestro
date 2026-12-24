@@ -209,7 +209,16 @@ internal sealed class Case5Driver : IOracleCase
         RunStale(golden, options, work, exe);
         if (options.Replay)
         {
-            RunHarness(exe, plan, Path.Combine(work, "lifecycle.bin"), options.Seed, "--lifecycle", lastLineOnly: true);
+            // The lifecycle mode takes one profile more, whose descriptor
+            // has PID reports. The recorded plan has none.
+            const string pidId = "sidewinder-force-feedback-2";
+            var pid = ProfileDatabase.LoadEmbedded().All.FirstOrDefault(p => p.Id == pidId)
+                      ?? throw new InvalidOperationException($"The catalog has no {pidId}.");
+            var pidPlan = new StringBuilder();
+            AddProfile(pidPlan, "pid", pid, InstanceConfig(new List<ControllerProfile> { pid }, work)[pidId]);
+            string lifecycle = Path.Combine(work, "lifecycle.txt");
+            File.WriteAllText(lifecycle, AsTreeSdk(text) + pidPlan, new UTF8Encoding(false));
+            RunHarness(exe, lifecycle, Path.Combine(work, "lifecycle.bin"), options.Seed, "--lifecycle", lastLineOnly: true);
             RunHarness(exe, plan, Path.Combine(work, "wake.bin"), options.Seed, "--wake", lastLineOnly: true);
         }
     }

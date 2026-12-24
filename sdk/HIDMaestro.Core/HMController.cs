@@ -670,7 +670,11 @@ public sealed partial class HMController : IDisposable
     /// <summary>Publish the current PID State Report (HID PID 1.0 §5.8).
     /// Reflects current device state for the most-recently-referenced
     /// effect. Update whenever Effect Operation Start/Stop, Device Reset,
-    /// Device Pause, or Actuators Enable/Disable changes the state.</summary>
+    /// Device Pause, or Actuators Enable/Disable changes the state. A game
+    /// reads it with <c>HidD_GetFeature</c>, or with
+    /// <c>HidD_GetInputReport</c> in the descriptor's own layout where the
+    /// descriptor declares it as an input report, as the SideWinder Force
+    /// Feedback 2's does.</summary>
     /// <param name="effectBlockIndex">Currently active EBI (0 if none).</param>
     /// <param name="flags">Bitfield of <see cref="PidStateFlags"/> reflecting current state.</param>
     public void PublishPidState(byte effectBlockIndex, PidStateFlags flags)

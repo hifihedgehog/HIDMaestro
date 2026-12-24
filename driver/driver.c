@@ -479,10 +479,13 @@ ExtendedFrameDeclared(_In_ PDEVICE_CONTEXT ctx, _In_reads_(size) const UCHAR *fr
  * here loosely enough to hold every SDK's reading: any page (b4d29d9's
  * extractor reads no page, this one's reads page 0x0F only), any enclosing
  * Logical Collection, and the report ID both with Push and Pop and without
- * (b4d29d9's ignores them). The walk also notes the PID usage page, as a
- * Usage Page item or a four-byte usage, in PidPage. A descriptor this walk
- * cannot follow to its end makes every ID a candidate and sets PidPage, for
- * the page can stand past the point where the walk stopped. */
+ * (b4d29d9's ignores them). A descriptor that does not name the PID usage
+ * page, in a Usage Page item or a four-byte usage, has no PID report, and
+ * its reports on the canonical IDs are its own: the DualShock 4 declares
+ * feature reports 0x11 to 0x14, and through v2.4.2 a GET_FEATURE of 0x11
+ * that no answer covered succeeded with nothing written. A descriptor this
+ * walk cannot follow to its end makes every ID a candidate, for the page
+ * can stand past the point where the walk stopped. */
 static VOID
 BuildPidCandidates(_In_ PDEVICE_CONTEXT ctx)
 {
@@ -548,9 +551,120 @@ BuildPidCandidates(_In_ PDEVICE_CONTEXT ctx)
         }
         i += 1 + sz;
     }
-    ctx->PidPage = pidPage || !complete;
     if (!complete)
         for (ULONG k = 0; k < 256; k++) ctx->PidCandidate[k] = TRUE;
+    else if (!pidPage)
+        RtlZeroMemory(ctx->PidCandidate, sizeof(ctx->PidCandidate));
+}
+
+/* The usages of the PID State report's items on the PID page (0x0F), in the
+ * order of PidStateItem: the effect block index, then State_Flags from bit 0
+ * up (the SDK's PidStateFlags). DirectInput finds each item by its usage
+ * (Wine, dlls/dinput/joystick_hid.c, read_device_state), and devices order
+ * them as they like: the SideWinder Force Feedback 2 sends five flags, then
+ * Effect Playing below a seven-bit index. */
+static const UCHAR k_pidStateUsages[HM_PID_STATE_ITEMS] = {
+    0x22,   /* Effect Block Index */
+    0x9F,   /* Device Paused */
+    0xA0,   /* Actuators Enabled */
+    0xA4,   /* Safety Switch */
+    0xA5,   /* Actuator Override Switch */
+    0xA6,   /* Actuator Power */
+    0x94,   /* Effect Playing */
+};
+
+/* Where the descriptor's PID State input report holds each of those items.
+ * PID 1.0 has one input report, so the first input report that holds one of
+ * them is it. The walk is HidReportMap's in the SDK: a main item's usages
+ * complete with the last Usage Page, those of a delimiter's second set do
+ * not count, and an element past the list takes the last usage. The first
+ * element of a usage counts. An item past the longest report the driver
+ * carries is left out, and a report's bits stop counting there, so no
+ * descriptor's sizes wrap the arithmetic. */
+static VOID
+BuildPidStateLayout(_In_ PDEVICE_CONTEXT ctx)
+{
+    struct { ULONG size, count; USHORT page; UCHAR id; } g = {0}, stack[8];
+    struct { ULONG lo, hi; BOOLEAN whole; } usages[32];
+    const ULONG limit = (HIDMAESTRO_MAX_REPORT_SIZE - 1) * 8;   /* bits after the ID byte */
+    ULONG bits[256];
+    ULONG depth = 0, held = 0, sets = 0, lo = 0;
+    ULONG loSize = 0;                               /* of the Usage Minimum: 0 for none */
+    const UCHAR *d = ctx->ReportDescriptor;
+    ULONG n = ctx->ReportDescriptorSize, i = 0;
+    RtlZeroMemory(bits, sizeof(bits));
+    ctx->PidStateInputId = 0;
+    RtlZeroMemory(ctx->PidStateItem, sizeof(ctx->PidStateItem));
+    while (i < n) {
+        UCHAR prefix = d[i];
+        if (prefix == 0xFE) {                       /* long item: size, tag, data */
+            if (i + 1 >= n) break;
+            i += 3 + (ULONG)d[i + 1];
+            continue;
+        }
+        ULONG sz = prefix & 0x03;
+        if (sz == 3) sz = 4;
+        if (i + 1 + sz > n) break;
+        ULONG val = 0;
+        for (ULONG k = 0; k < sz; k++) val |= (ULONG)d[i + 1 + k] << (8 * k);
+        UCHAR type = (prefix >> 2) & 0x03, tag = prefix >> 4;
+        i += 1 + sz;
+        if (type == 1) {                            /* global */
+            if (tag == 0) g.page = (USHORT)val;
+            else if (tag == 7) g.size = val;
+            else if (tag == 8) g.id = (UCHAR)val;
+            else if (tag == 9) g.count = val;
+            else if (tag == 10 && depth < ARRAYSIZE(stack)) stack[depth++] = g;
+            else if (tag == 11 && depth > 0) g = stack[--depth];
+        } else if (type == 2 && tag == 10) {        /* a delimiter opens a set of usages */
+            if (val != 0) sets++;
+        } else if (type == 2 && tag == 1 && sets <= 1) {        /* Usage Minimum */
+            lo = val;
+            loSize = sz > 0 ? sz : 1;
+        } else if (type == 2 && (tag == 0 || tag == 2) && sets <= 1) {  /* Usage, Usage Maximum */
+            ULONG hi = sz == 4 ? val : ((ULONG)g.page << 16) | (USHORT)val;
+            ULONG from = tag == 0 ? hi
+                       : sz == 4 && loSize == 4 ? lo : (hi & 0xFFFF0000u) | (USHORT)lo;
+            if ((tag == 0 || loSize != 0) && from <= hi && held < ARRAYSIZE(usages)) {
+                usages[held].lo = from;
+                usages[held].hi = hi;
+                usages[held++].whole = sz == 4;
+            }
+            if (tag == 2) loSize = 0;
+        } else if (type == 0) {
+            for (ULONG k = held; k-- > 0;) {
+                if (usages[k].whole) continue;
+                if ((usages[k].hi >> 16) == g.page) break;
+                usages[k].lo = ((ULONG)g.page << 16) | (USHORT)usages[k].lo;
+                usages[k].hi = ((ULONG)g.page << 16) | (USHORT)usages[k].hi;
+            }
+            /* An Input of variable data. Constant ones are padding. */
+            if (tag == 8 && (val & 3) == 2 && g.id != 0 && held > 0 && g.size > 0 && g.size <= 32) {
+                ULONG at = 0, usage = usages[0].lo;
+                for (ULONG e = 0; e < g.count && e < 256; e++) {
+                    ULONG bit = bits[g.id] + e * g.size;
+                    if (bit >= limit || bit + g.size > limit) break;
+                    for (ULONG k = 0; k < HM_PID_STATE_ITEMS; k++) {
+                        if (usage != (0x000F0000u | k_pidStateUsages[k])) continue;
+                        if (ctx->PidStateInputId == 0) ctx->PidStateInputId = g.id;
+                        if (ctx->PidStateInputId == g.id && ctx->PidStateItem[k].Bits == 0) {
+                            ctx->PidStateItem[k].Bit = (USHORT)bit;
+                            ctx->PidStateItem[k].Bits = (UCHAR)g.size;
+                        }
+                    }
+                    if (usage < usages[at].hi) usage++;
+                    else if (at + 1 < held) usage = usages[++at].lo;
+                }
+            }
+            if (tag == 8) {
+                ULONGLONG end = bits[g.id] + (ULONGLONG)g.size * g.count;
+                bits[g.id] = end < limit ? (ULONG)end : limit;
+            }
+            held = 0;
+            sets = 0;
+            loSize = 0;
+        }
+    }
 }
 
 static BOOLEAN
@@ -1724,6 +1838,28 @@ ReadPidState(_In_ PDEVICE_CONTEXT ctx, _Out_ HIDMAESTRO_SHARED_PID_STATE *out)
     } while (--retries > 0);
 
     return retries > 0;
+}
+
+/* The PID State input report as the descriptor lays it out, at its declared
+ * length: the state the program published, all zero past the ID while it has
+ * published none (BuildPidStateLayout). Returns the length. */
+static ULONG
+ComposePidState(_In_ PDEVICE_CONTEXT ctx, _Out_writes_bytes_(HIDMAESTRO_MAX_REPORT_SIZE) UCHAR *report)
+{
+    HIDMAESTRO_SHARED_PID_STATE pid = {0};
+    ULONG size = ctx->InputLengths[ctx->PidStateInputId];
+    if (size > HIDMAESTRO_MAX_REPORT_SIZE) size = HIDMAESTRO_MAX_REPORT_SIZE;
+    RtlZeroMemory(report, HIDMAESTRO_MAX_REPORT_SIZE);
+    report[0] = ctx->PidStateInputId;
+    if (!ReadPidState(ctx, &pid)) return size;
+    for (ULONG k = 0; k < HM_PID_STATE_ITEMS; k++) {
+        ULONG value = k == 0 ? pid.State_EffectBlockIndex : (pid.State_Flags >> (k - 1)) & 1u;
+        for (ULONG b = 0; b < ctx->PidStateItem[k].Bits && b < 8; b++) {
+            ULONG at = 8 + ctx->PidStateItem[k].Bit + b;
+            if (at / 8 < size && (value & (1u << b)) != 0) report[at / 8] |= (UCHAR)(1u << (at % 8));
+        }
+    }
+    return size;
 }
 
 /* Driver-side EBI allocator. Picks the next free EBI from the
@@ -3062,6 +3198,7 @@ EvtDeviceAdd(
      * bound and the room of the latest report of each ID. */
     BuildInputLengths(ctx);
     BuildPidCandidates(ctx);
+    BuildPidStateLayout(ctx);
     status = AllocateLatestReports(device, ctx);
     if (!NT_SUCCESS(status)) return status;
 
@@ -3516,6 +3653,10 @@ EvtIoDeviceControl(
          * default STATUS_SUCCESS init). HIDMaestro pre-1.1.37 returned
          * STATUS_NOT_SUPPORTED, a divergence from vJoy that may have
          * contributed to issue #16.
+         *
+         * All of this is for a descriptor with PID reports
+         * (BuildPidCandidates). On any other these IDs are the device's own,
+         * and a GET no answer covers fails with STATUS_NOT_SUPPORTED.
          */
         PVOID  outBuf;
         size_t outSize;
@@ -3618,9 +3759,9 @@ EvtIoDeviceControl(
         }
 
         /* GetFeature(Create New Effect): silent success (mirrors vJoy).
-         * Buffer left untouched. Doesn't gate on PidEnabled so this works
-         * even for non-FFB consumers, matching vJoy's "always SUCCESS for
-         * unhandled report IDs" fallthrough behavior. */
+         * Buffer left untouched. Doesn't gate on PidEnabled, so a program
+         * that publishes no force feedback answers the same, as vJoy's
+         * "always SUCCESS for unhandled report IDs" fallthrough does. */
         if (reportId == createNewEffectRid) {
             status = STATUS_SUCCESS;
             break;
@@ -3784,20 +3925,27 @@ EvtIoDeviceControl(
             if (reportId == 0) reportId = ((const UCHAR *)outBuf)[0];
         }
 
-        /* PID State Report (Input direction in the canonical descriptor
-         * vJoy hidReportDescSingle.h:752 declares 0x14 with embedded
-         * Input items inside a Feature collection). dinput8 may issue
-         * HidD_GetInputReport(StateRid) during CreateEffect to read State.
-         * v1.3.7: match against SDK-published State RID with canonical
-         * fallback so non-canonical PID layouts (SideWinder etc.) resolve.
-         * Open shared section first; otherwise the very first IOCTL read
-         * before any other handler ran would miss the override.
+        /* PID State Report. dinput8 may issue HidD_GetInputReport for it
+         * during CreateEffect. Where the descriptor declares it as an input
+         * report, the SideWinder Force Feedback 2's report 2, the answer is
+         * the published state in that report's own layout, as long as the
+         * descriptor makes it (BuildPidStateLayout), unless the program has
+         * sent the report itself: then the latest one sent answers, as for
+         * any input report.
+         * Elsewhere it is the State report the SDK found or the canonical
+         * 0x14 (v1.3.7), in the three bytes GET_FEATURE answers it with.
+         * The section opens first, or the very first request before any
+         * other handler ran would miss the SDK's ID.
          * v2.0.0: an ID no PID report can arrive on goes straight to the
          * latest reports below (BuildPidCandidates). So does every ID of a
-         * descriptor without the PID page: the Thrustmaster wheels, the
+         * descriptor without PID reports: the Thrustmaster wheels, the
          * DualShock 4 over Bluetooth and the HORIPAD Steam declare an input
          * report 0x14 of their own. */
-        if (ctx->PidPage && ctx->PidCandidate[reportId]) {
+        UCHAR state[HIDMAESTRO_MAX_REPORT_SIZE];
+        ULONG stateSize = 0;
+        if (ctx->PidStateInputId != 0) {
+            if (reportId == ctx->PidStateInputId) stateSize = ComposePidState(ctx, state);
+        } else if (ctx->PidCandidate[reportId]) {
             UCHAR stateRid = HIDMAESTRO_PID_STATE_REPORT_ID;
             (void)EnsurePidStateMapping(ctx);
             if (ctx->PidStateMemPtr != NULL) {
@@ -3822,6 +3970,10 @@ EvtIoDeviceControl(
         {
             ULONG size;
             const UCHAR *latest = LatestReportLocked(ctx, reportId, &size);
+            if (latest == NULL && stateSize > 0) {
+                latest = state;
+                size = stateSize;
+            }
             status = latest == NULL ? STATUS_NOT_SUPPORTED
                                     : RequestCopyFromBuffer(Request, (PVOID)latest, size);
         }

@@ -46,9 +46,8 @@ namespace HIDMaestro.Internal.Usbip;
 /// controller's protocol host, not here.</para>
 ///
 /// <para>The UMDF2 driver's PID block runs here too
-/// (UsbipEmulatedDevice.Pid.cs): on a derived device by the driver's own
-/// rule, on any descriptor, and on an authored one only when its
-/// descriptor declares the PID usage page.</para>
+/// (UsbipEmulatedDevice.Pid.cs), by the driver's own rule: for a
+/// descriptor that names the PID usage page.</para>
 ///
 /// <para>Isochronous endpoints route to <see cref="UsbAudioEngine"/>;
 /// completions come back on the pacing thread and are serialized onto the
@@ -458,10 +457,9 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
             if (protocol.BuildsReports) _engine.SetStateBlock(profile.StateBlockAtRest());
         }
         _stubs = FeatureStubTable.From(profile, index, Descriptors.SerialString, Descriptors.SerialVariant);
-        // The PID block (UsbipEmulatedDevice.Pid.cs): on a derived device by
-        // the driver's own rule, on an authored one only for a descriptor
-        // that declares the PID usage page.
-        _pidCandidate = PidCandidatesFor(profile.GetDescriptorBytes(), requirePidPage: !_derived, out _pidPage);
+        // The PID block (UsbipEmulatedDevice.Pid.cs), for a descriptor with
+        // PID reports, by the driver's own rule.
+        _pidCandidate = PidCandidatesFor(profile.GetDescriptorBytes());
         _primaryInEndpoint = 0;
         foreach (var kv in Descriptors.Endpoints)
         {
@@ -535,6 +533,12 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
             _inputReports[r][0] = declared[r].Id;
             _inputReportLength[r] = Math.Clamp(declared[r].ByteSize, 1, _reportCapacity);
             _inputSlot[declared[r].Id] = r;
+        }
+        if (_pidCandidate != null && PidStateInput.Find(profile.GetOrBuildReportMap()) is { } pidState
+            && _inputSlot[pidState.ReportId] is int stateSlot and >= 0)
+        {
+            _pidStateInput = pidState;
+            _pidStateSlot = stateSlot;
         }
         if (Descriptors.HasHidInterface && _builder.InputReports.Count > 0)
         {
@@ -818,6 +822,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                     {
                         report.CopyTo(_inputReports[slot]);
                         _inputReportLength[slot] = length;
+                        if (slot == _pidStateSlot) _pidStateSent = true;
                     }
                     var pending = _primaryPending;
                     if (DiagPath != null && extended && length > 0 && report[0] != _diagLastId)

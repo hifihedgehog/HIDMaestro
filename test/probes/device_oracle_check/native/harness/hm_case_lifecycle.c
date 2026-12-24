@@ -9,8 +9,9 @@
  * sandbox. The framework runs the context cleanup only on the remove
  * (pnpstatemachine.cpp:1995-2058), so a driver that lets go of the index
  * only there keeps it in that host. Three sequences, for the HID driver
- * (a Switch Pro with its stream thread, a DualSense with the output and
- * PID sections) and for the XUSB companion:
+ * (a Switch Pro with its stream thread, a DualSense with the output
+ * section, a SideWinder Force Feedback 2 with the PID section beside it)
+ * and for the XUSB companion:
  *   - start, then a surprise removal and no removal: the process holds
  *     no handle to a named object and no view of a section, every thread
  *     of the device has returned and its timer is stopped, a read parked
@@ -59,6 +60,19 @@ static void CheckHolds(const char *label, const char *const *names, int count)
     for (int i = 0; i < count; i++) {
         snprintf(what, sizeof(what), "%s: the device holds %s", label, names[i]);
         Check(what, strstr(held, names[i]) != NULL, held);
+    }
+}
+
+/* The names a device on this index must not hold: the section of a report
+ * its descriptor does not have. */
+static void CheckHoldsNone(const char *label, const char *const *names, int count)
+{
+    static char held[8192];
+    char what[256];
+    HeldObjects(held, sizeof(held));
+    for (int i = 0; i < count; i++) {
+        snprintf(what, sizeof(what), "%s: the device holds no %s", label, names[i]);
+        Check(what, strstr(held, names[i]) == NULL, held);
     }
 }
 
@@ -162,6 +176,9 @@ static const char *FmLabel(int fm) { return fm ? " (FunctionMode 1)" : ""; }
 static const char *FmStream(int fm) { return fm ? "-fm1" : ""; }
 
 static int IsSwitch(Ctl *c) { return !strcmp(c->p->group, "switch"); }
+/* The profile whose descriptor has PID reports. The program publishes PID
+ * state on every profile here, and only this one's driver opens it. */
+static int HasPid(Ctl *c) { return !strcmp(c->p->group, "pid"); }
 
 /* A frame through a parked read: the worker maps the input section and
  * the acknowledgement beside it, connects the owner watch and makes the
@@ -179,8 +196,9 @@ static int HidFrame(Ctl *c, int n)
 }
 
 /* An output report, which the driver publishes to the output ring
- * (driver.c:2901-2950), and a PID feature read, which maps the PID
- * section (driver.c:3405-3420). Returns whether the ring moved. */
+ * (driver.c:2901-2950), and a read of the PID Pool's feature report, which
+ * maps the PID section on a descriptor with PID reports (driver.c,
+ * BuildPidCandidates). Returns whether the ring moved. */
 static int HidOutput(Ctl *c)
 {
     uint32_t before = RingHead(c);
@@ -194,7 +212,8 @@ static int HidOutput(Ctl *c)
 static void HidHolds(Ctl *c, const char *label)
 {
     CheckHolds(label, k_hidNames, (int)ARRAYSIZE(k_hidNames));
-    if (c->p->hasPidRids) CheckHolds(label, k_pidNames, (int)ARRAYSIZE(k_pidNames));
+    if (HasPid(c)) CheckHolds(label, k_pidNames, (int)ARRAYSIZE(k_pidNames));
+    else CheckHoldsNone(label, k_pidNames, (int)ARRAYSIZE(k_pidNames));
 }
 
 static void HidSurpriseNoRemove(PlanProfile *p, int fm)
@@ -366,7 +385,8 @@ static void CompanionSurpriseThenRemove(PlanProfile *p, int surprise)
 
 int CaseLifecycle(void)
 {
-    PlanProfile *hid[] = { PlanFind("switch", "switch-pro"), PlanFind("sony", "dualsense") };
+    PlanProfile *hid[] = { PlanFind("switch", "switch-pro"), PlanFind("sony", "dualsense"),
+                           PlanFind("pid", "sidewinder-force-feedback-2") };
     PlanProfile *xusb = PlanFind("xusb", "xbox-360-wired");
     for (int i = 0; i < (int)ARRAYSIZE(hid); i++) {
         if (!hid[i]) HmFail("the plan lacks a lifecycle profile");

@@ -177,7 +177,8 @@ internal static class FeatureContract
     // ── GET_INPUT_REPORT ─────────────────────────────────────────────────
 
     /// <summary>One line of a case's script, and for a request the answer it
-    /// must get: the report in hex, or the status it fails with.</summary>
+    /// must get: the report in hex, "" for a success with no bytes, or the
+    /// status it fails with.</summary>
     sealed record Step(string Line, string? Want = null);
 
     /// <summary>A case of <see cref="PolledReports"/>: its stream, the
@@ -187,8 +188,10 @@ internal static class FeatureContract
 
     /// <summary>A joystick whose input report 0x14 is the PID State report:
     /// report 1 with X and Y, then a Logical Collection of usage 0x92 on the
-    /// PID page whose report 0x14 holds the effect block index and a byte of
-    /// flags. No catalog profile declares one.</summary>
+    /// PID page whose report 0x14 holds the effect block index and five of
+    /// the six flags, without the Actuator Override Switch. The SideWinder
+    /// Force Feedback 2 is the one catalog profile that declares the report,
+    /// as report 2 with the flags first.</summary>
     const string PidStateDescriptor =
         "05010904A101" + "8501" + "09300931" + "150026FF00" + "75089502" + "8102"
         + "050F0992A102" + "8514" + "0922" + "15012528" + "75089501" + "8102"
@@ -199,16 +202,19 @@ internal static class FeatureContract
     /// of the input buffer and the output buffer zeroed (vhidmini2,
     /// umdf2/util.c, RequestGetHidXferPacket_ToReadFromDevice). 9bd6279's
     /// driver read the ID from the output buffer, found 0, and answered with
-    /// the last report of any ID, so it must fail every case here.</summary>
+    /// the last report of any ID, so it must fail every case here. So must
+    /// it fail the GET_FEATURE of a report on a canonical PID ID that is the
+    /// device's own: it served the PID block on any descriptor.</summary>
     static void PolledReports(Checks c, IReadOnlyList<ControllerProfile> catalog, string tree, string oracle, string work)
     {
-        const string Refused = "C00000BB", TooShort = "C0000206", UnderThree = "C0000023";
+        const string Refused = "C00000BB", TooShort = "C0000206", NoDevice = "C000000E";
         static string Fill(byte b, int n) => string.Concat(Enumerable.Repeat(b.ToString("X2"), n));
         static string Report(byte id, int length, byte fill) => id.ToString("X2") + Fill(fill, length - 1);
         static Step Do(string line) => new(line);
         static Step Data(string data) => new($"frame {data} -");
         static Step Extended(string report) => new($"frame - {report}");
         static Step Ask(byte id, int length, string want) => new($"getinput {id:X2} {length} -", want);
+        static Step Feature(byte id, string want) => new($"getfeature {id:X2} 64 -", want);
 
         // Five input reports: 01 (21 bytes) on the data lane, 02 (5), 03
         // (64), 0E (64) and 05 (10).
@@ -219,18 +225,31 @@ internal static class FeatureContract
         var wheel = catalog.First(p => p.Id == "thrustmaster-t300rs-ps3");
         // 01 (10), which the data lane sends at 78 bytes, and 31 (78).
         var ds = catalog.First(p => p.Id == "dualsense-bt");
+        // Input reports 01 and 02, the PID State report: Device Paused,
+        // Actuators Enabled, Safety Switch, Actuator Override Switch and
+        // Actuator Power from bit 0, three bits of padding, Effect Playing,
+        // and seven bits of effect block index. Create New Effect is
+        // feature report 11.
+        var sidewinder = catalog.First(p => p.Id == "sidewinder-force-feedback-2");
+        // Feature reports 11, 12, 13 and 14 of its own, and no PID page.
+        var ds4 = catalog.First(p => p.Id == "dualshock-4-v1");
         var pid = Load(work, new JsonObject
         {
             ["id"] = "test-pid-state", ["name"] = "PID State test", ["vendor"] = "Test", ["vid"] = "0x1209", ["pid"] = "0x0001",
             ["type"] = "joystick", ["descriptor"] = PidStateDescriptor,
         });
-        var config = InstanceConfig(new List<ControllerProfile> { keys, xbox, wheel, ds, pid }, work);
+        var config = InstanceConfig(new List<ControllerProfile> { keys, xbox, wheel, ds, sidewinder, ds4, pid }, work);
         // The wheel's descriptor with one more item whose data is cut off:
         // the driver's walk stops there, and a PID page could follow. Without
         // InputReportId, which holds the descriptor it was read from, the
         // driver finds report 07 in the descriptor.
         byte[] cut = wheel.GetDescriptorBytes()!.Append((byte)0x26).ToArray();
         var cutValues = With(With(config[wheel.Id], "ReportDescriptor", RegBinary, cut), "InputReportId", RegBinary, null);
+        // The PID State descriptor with 0x1FFFFFFF bytes of padding ahead of
+        // the State report's items: 0xFFFFFFF8 bits, to which the first
+        // item's eight add up to 0 in 32 bits.
+        byte[] huge = Convert.FromHexString(PidStateDescriptor.Replace("8514", "8514" + "750897FFFFFF1F8103"));
+        var hugeValues = With(With(config[pid.Id], "ReportDescriptor", RegBinary, huge), "InputReportId", RegBinary, null);
 
         var cases = new List<PolledCase>
         {
@@ -267,12 +286,43 @@ internal static class FeatureContract
                 Extended(Report(0x14, 64, 0xE1)), Data(Fill(0xD2, 14)),
                 Ask(0x14, 64, Report(0x14, 64, 0xE1)), Ask(0x07, 64, Report(0x07, 15, 0xD2)), Ask(0x02, 64, Refused),
             }),
-            new("polled-pid-state", "pid", "a PID descriptor's State report 0x14: zeros with no state published, then the published state, beside report 1", new[]
+            // Flags 13 are Device Paused, Actuators Enabled and Actuator
+            // Power, the first, second and fourth of the descriptor's five.
+            new("polled-pid-state", "pid", "a PID State input report: zeros with no state published, then the published state in the descriptor's layout, beside report 1", new[]
             {
                 Ask(0x14, 3, "140000"),
-                Data("1122"), Ask(0x14, 64, "140000"), Ask(0x14, 2, UnderThree),
+                Data("1122"), Ask(0x14, 64, "140000"), Ask(0x14, 2, TooShort),
                 Do("pidstate 5 0x13"),
-                Ask(0x14, 64, "140513"), Ask(0x01, 64, "011122"),
+                Ask(0x14, 64, "14050B"), Ask(0x01, 64, "011122"),
+            }),
+            new("polled-pid-sent", "pid", "a PID State report the program sends itself answers until the next program's first report, and then the published state again", new[]
+            {
+                Do("pidstate 6 0x02"), Ask(0x14, 64, "140602"),
+                Extended("140715"), Data("1122"), Ask(0x14, 64, "140715"), Ask(0x01, 64, "011122"),
+                Do("pidstate 7 0x20"), Ask(0x14, 64, "140715"),
+                Do("sdkexit"), Ask(0x14, 64, "140715"),
+                Data("3344"), Ask(0x14, 64, "140710"), Ask(0x01, 64, "013344"),
+            }),
+            new("polled-pid-sidewinder", "sidewinder", "the SideWinder Force Feedback 2's PID State report 2, flags first, its index above Effect Playing, and no report 0x14", new[]
+            {
+                Ask(0x02, 3, "020000"),
+                Do("pidstate 5 0x13"), Ask(0x02, 64, "02130A"),
+                Do("pidstate 5 0x33"), Ask(0x02, 64, "02130B"),
+                Do("pidstate 127 0x0C"), Ask(0x02, 64, "020CFE"),
+                Ask(0x01, 64, Refused), Ask(0x14, 64, Refused),
+                Feature(0x11, ""), Feature(0x13, NoDevice),
+            }),
+            new("polled-pid-huge", "pid-huge", "a PID State report whose items the descriptor puts past any report's length: the three bytes GET_FEATURE answers with, nothing written past them", new[]
+            {
+                Do("pidstate 127 0x3F"), Ask(0x14, 64, "147F3F"), Data("1122"), Ask(0x14, 64, "147F3F"), Ask(0x01, 64, "011122"),
+            }),
+            // A program that publishes PID state on such a profile changes
+            // nothing: the reports are the DualShock 4's.
+            new("feature-own-11", "ds4", "feature reports 0x11, 0x13 and 0x14 on a descriptor without the PID page fail when no answer covers them", new[]
+            {
+                Feature(0x11, Refused), Feature(0x13, Refused), Feature(0x14, Refused),
+                Do("pidstate 5 0x13"),
+                Feature(0x11, Refused), Feature(0x13, Refused), Feature(0x14, Refused),
             }),
             new("polled-pid-unread", "wheel-cut", "a descriptor whose walk stops early: 0x14 stays the PID State report", new[]
             {
@@ -327,7 +377,9 @@ internal static class FeatureContract
 
         string plan = Block("polled", keys, config[keys.Id], "keys") + Block("polled", xbox, config[xbox.Id], "xbox")
             + Block("polled", wheel, config[wheel.Id], "wheel") + Block("polled", wheel, cutValues, "wheel-cut")
-            + Block("polled", ds, config[ds.Id], "ds") + Block("polled", pid, config[pid.Id], "pid");
+            + Block("polled", ds, config[ds.Id], "ds") + Block("polled", sidewinder, config[sidewinder.Id], "sidewinder")
+            + Block("polled", ds4, config[ds4.Id], "ds4") + Block("polled", pid, config[pid.Id], "pid")
+            + Block("polled", pid, hugeValues, "pid-huge");
         string script = string.Concat(cases.Select(k => $"stream {k.Stream}\nversion tag-own\ndevice {k.Device} 0 driver\n"
             + string.Concat(k.Steps.Where(s => s.Line.Length > 0).Select(s => s.Line + "\n")) + "remove\n"));
 
@@ -352,7 +404,7 @@ internal static class FeatureContract
         static string Cut(string s) => s.Length <= 12 ? s : $"{s[..8]}... ({s.Length / 2} bytes)";
         if (!run.TryGetValue(k.Stream, out var outs)) return (false, "the run has no such stream");
         var asked = k.Steps.Where(s => s.Want != null).ToList();
-        var got = Of(outs, "getinput").Select(Answer).ToList();
+        var got = outs.Where(o => o.Tag is "getinput" or "getfeature").Select(o => Answer(o.Data)).ToList();
         if (got.Count != asked.Count) return (false, $"{got.Count} answers to {asked.Count} requests");
         for (int i = 0; i < got.Count; i++)
             if (got[i] != asked[i].Want)
@@ -475,6 +527,31 @@ internal static class FeatureContract
 
     // ── the Sony matrix ──────────────────────────────────────────────────
 
+    /// <summary>9bd6279's outputs as the tree has them on a descriptor
+    /// without the PID page. That driver served the PID block on any
+    /// descriptor: a GET_FEATURE of 0x11 that no answer covers succeeded
+    /// with nothing written, and one of 0x13 failed with
+    /// STATUS_NO_SUCH_DEVICE. Both fail with STATUS_NOT_SUPPORTED now, and
+    /// nothing else may differ.</summary>
+    static List<(string Tag, byte[] Data)> WithoutPid(List<(string Tag, byte[] Data)> outs, List<byte> ids, ref int moved)
+    {
+        const uint NoSuchDevice = 0xC000000E;
+        var list = new List<(string Tag, byte[] Data)>(outs);
+        int request = 0;
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (list[i].Tag != "getfeature") continue;
+            byte id = ids[request++ / 66];
+            byte[] x = list[i].Data;
+            if (!(id == 0x11 && Status(x) == 0 && Info(x) == 0) && !(id == 0x13 && Status(x) == NoSuchDevice)) continue;
+            x = (byte[])x.Clone();
+            BinaryPrimitives.WriteUInt32LittleEndian(x.AsSpan(4), NotSupported);
+            list[i] = (list[i].Tag, x);
+            moved++;
+        }
+        return list;
+    }
+
     static void Matrix(Checks c, IReadOnlyList<ControllerProfile> catalog, string keptPlan, string tree, string oracle, string work)
     {
         var kept = PlanValues(keptPlan);
@@ -490,6 +567,8 @@ internal static class FeatureContract
         var script = new StringBuilder();
         var tScript = new StringBuilder();
         var subjects = sony.Select(p => (p, Group: "sony")).Append((control, Group: "control")).ToList();
+        foreach (var (p, _) in subjects)
+            if (UsbipEmulatedDevice.PidCandidatesFor(p.GetDescriptorBytes()) != null) throw new InvalidOperationException($"{p.Id} has PID reports");
         string? mutated = null;
         foreach (var (p, group) in subjects)
         {
@@ -524,7 +603,7 @@ internal static class FeatureContract
         }
         var o = RunScript(oracle, oPlan.ToString(), script.ToString(), work, "matrix-oracle");
         var t = RunScript(tree, tPlan.ToString(), tScript.ToString(), work, "matrix-tree");
-        int same = 0, outputs = 0;
+        int same = 0, outputs = 0, moved = 0;
         var differ = new List<string>();
         // A descriptor that declares no feature report has every GET_FEATURE
         // refused by HidClass before a driver sees it (commit 1c126ed), so
@@ -545,7 +624,7 @@ internal static class FeatureContract
                 else differ.Add($"{name}: the tree answers a GET on a descriptor with no feature report");
                 continue;
             }
-            var a = Compared(os);
+            var a = Compared(WithoutPid(os, MatrixIds(subjects.First(x => x.Item1.Id == name.Split('/')[1]).Item1), ref moved));
             var b = Compared(ts);
             int at = Enumerable.Range(0, Math.Min(a.Count, b.Count)).FirstOrDefault(i => a[i].Tag != b[i].Tag || !a[i].Data.AsSpan().SequenceEqual(b[i].Data), -1);
             int opensA = os.Count(x => x.Tag == "registry.open"), opensB = ts.Count(x => x.Tag == "registry.open");
@@ -557,6 +636,8 @@ internal static class FeatureContract
         c.Check($"9bd6279's Sony table and the tree's FeatureAnswers under the contract agree on every stream of the matrix whose descriptor declares a feature report",
                 differ.Count == 0 && o.Count == t.Count && o.Count == subjects.Sum(s => s.Group == "control" ? 1 : 6) && same > 0,
                 $"{same} identical, {outputs} outputs compared, {differ.Count} differ");
+        c.Check("among them are the feature reports 0x11 and 0x13 of a device without the PID page, which that driver took for the PID block's", moved > 0,
+                $"{moved} answers");
         c.Check($"on {string.Join(" and ", unreachable.OrderBy(x => x, StringComparer.Ordinal))}, whose descriptors declare no feature report, the tree answers no GET and publishes nothing",
                 refusedAll.Count == unreachable.Count * 6, $"{refusedAll.Count} streams");
 
