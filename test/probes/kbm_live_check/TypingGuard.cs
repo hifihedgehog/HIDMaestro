@@ -7,8 +7,9 @@
 // types. HIDMaestro makes a mouse in a container of its own.
 //
 //   - The parent and the HID child of a mouse are in a container that is not
-//     the computer's (DEVPKEY_Device_InLocalMachineContainer), the parent in
-//     the controller's own.
+//     the computer's (DEVPKEY_Device_InLocalMachineContainer), on UMDF2 the
+//     parent in the controller's own. On USB/IP the parent is the USB device
+//     on the mouse's port.
 //   - A click arrives with no key before it, 100 ms after K, 100 ms after
 //     Space and while K is held.
 //   - The control: a mouse made under ROOT, in the computer's own container,
@@ -34,6 +35,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using HIDMaestro;
 using HIDMaestro.Internal;
+using HIDMaestro.Internal.Usbip;
 
 internal static class TypingGuard
 {
@@ -134,15 +136,29 @@ internal static class TypingGuard
         _ => "while K is held",
     };
 
+    /// <summary>The device Windows made for a controller: its UMDF2 parent,
+    /// or the USB device on its USB/IP port. Null when Windows lists none:
+    /// an empty ID names the root of the device tree, which is the computer
+    /// itself.</summary>
+    static string? DeviceOf(HMController c)
+    {
+        string? id = c.UsbipHandle is { } usb ? VhciClient.DeviceOnRootHubPort(usb.Device.VhciPort) : c.InstanceId;
+        return string.IsNullOrEmpty(id) ? null : id;
+    }
+
     /// <summary>The devices of one mouse are out of the computer's own
     /// container, and on the UMDF2 driver its parent is in the
     /// controller's.</summary>
     internal static void Containers(HMController mouse, Action<string, bool, string> check)
     {
-        string parent = mouse.InstanceId!;
+        if (DeviceOf(mouse) is not { } parent)
+        {
+            check("Windows lists the mouse's device", false, $"none on {mouse.Backend}");
+            return;
+        }
         string? child = DeviceManager.GetHidChildId(parent);
         check("the mouse's device is not in the computer's own container", !InLocalMachineContainer(parent), $"{parent}, container {Container(parent):B}");
-        check("nor is its HID child", child != null && !InLocalMachineContainer(child), child ?? "no HID child");
+        check("nor is the device below it", child != null && !InLocalMachineContainer(child), child ?? "no device below it");
         if (mouse.Backend == HMBackend.Umdf2)
         {
             var own = DeviceIdentity.Resolve(mouse.IdentityKey, mouse.Index).ContainerId;
@@ -154,8 +170,9 @@ internal static class TypingGuard
     /// the computer's own container, or null.</summary>
     internal static string? InComputerContainer(HMController c)
     {
-        if (InLocalMachineContainer(c.InstanceId!)) return c.InstanceId;
-        string? child = DeviceManager.GetHidChildId(c.InstanceId!);
+        if (DeviceOf(c) is not { } parent) return "a device Windows does not list";
+        if (InLocalMachineContainer(parent)) return parent;
+        string? child = DeviceManager.GetHidChildId(parent);
         return child != null && InLocalMachineContainer(child) ? child : null;
     }
 
