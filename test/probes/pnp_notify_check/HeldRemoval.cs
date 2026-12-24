@@ -630,7 +630,8 @@ internal static class HeldRemoval
         return Hooked(m, () =>
         {
             long left = DeviceManager.RemovalsLeftHere;
-            bool gone = (bool)remove.Invoke(null, new object?[] { Group(), retry })!;
+            // A sweep holds the claim of every index the group is on.
+            bool gone = (bool)remove.Invoke(null, new object?[] { Group(), retry, (Func<int, bool>)(_ => true) })!;
             m.Left += DeviceManager.RemovalsLeftHere - left;
             return gone;
         });
@@ -1172,6 +1173,23 @@ internal static class HeldRemoval
               && legacy.Thrown is HMResourceInUseException l && l.Message.Contains("1.12.0", StringComparison.Ordinal),
               $"asked about {string.Join(", ", asked)}; setup {legacy.AtSetup}, {legacy.Thrown?.GetType().Name}, lease {(legacy.Released ? "given back" : "kept")}; {Calls(legacy.M)}");
 
+        // The same with the pad's parent and the mouse on two indices, as a
+        // release through 2.4.2 left them when it made one beside the other.
+        // The v1.12.0 program runs on the second index alone.
+        OwnerCensus.DeviceGroup OnTwo(OwnerCensus.Owner owner) => new(token, 15, new List<string> { mouse, pad }, owner, null)
+        {
+            ByIndex = new (int, IReadOnlyList<string>)[] { (15, new[] { mouse }), (16, new[] { pad }) },
+        };
+        asked.Clear();
+        OwnerCensus.LegacyOwnerRuns = (index, ids) => { asked.Add($"index {index} for {string.Join("+", ids).Replace(token, "<token>")}"); return index == 16; };
+        try { legacy = Create("dualshock-4-v2", OnTwo(OwnerCensus.Owner.Dead), holder: false, mouse, pad); }
+        finally { OwnerCensus.LegacyOwnerRuns = was; }
+        check("leftovers on two indices and a v1.12.0 program on the second -> each index is asked about with the devices on it, nothing is removed, and the create is refused and names the second",
+              legacy.AtSetup == "never reached" && legacy.M.Calls.Count == 0 && legacy.Released
+              && asked.SequenceEqual(new[] { $"index 15 for {mouse}", $"index 16 for {pad}" }.Select(x => x.Replace(token, "<token>")))
+              && legacy.Thrown is HMResourceInUseException t && t.Message.Contains("index 16", StringComparison.Ordinal) && t.Message.Contains(pad, StringComparison.OrdinalIgnoreCase),
+              $"asked about {string.Join(", ", asked)}; {legacy.Thrown?.GetType().Name}: {legacy.Thrown?.Message}; {Calls(legacy.M)}");
+
         // A create that waited for another program's sweep takes the census
         // again, and holds the identity's claim by then, a keyless one the
         // index's too (OwnerCensus.TakeHolding). The sweep could not remove
@@ -1198,6 +1216,69 @@ internal static class HeldRemoval
         string anothers = Read(), anothersIndex = Read(identityClaim);
         check("control: the same claims held by another program, both or the index's alone -> the device is a running program's and no leftover",
               anothers == "Live, no leftover" && anothersIndex == "Live, no leftover", $"both: {anothers}; the index's alone: {anothersIndex}");
+
+        // A closed program's device on an index where a running program of
+        // this release has another identity's controller. That program holds
+        // the index's claim and its v1.12.0 owner pipe for its own.
+        string Shared(bool deadRecord, bool identityHeld)
+        {
+            var running = new MachineClaims.OwnerRecord("pnp-notify-check-running", 1, null, 0, null, 0, Live: true, Self: false,
+                new[] { new MachineClaims.ControllerEntry("HM_FE0000000000B001", 15, "umdf", "dualshock-4-v2", null) });
+            var closed = new MachineClaims.OwnerRecord("pnp-notify-check-closed", 0, null, 0, null, 0, Live: false, Self: false,
+                new[] { new MachineClaims.ControllerEntry(token, 15, "umdf", "dualshock-4-v2", null) });
+            var records = deadRecord ? new[] { closed, running } : new[] { running };
+            string pipe = MachineClaims.LegacyOwnerPipeName(15);
+            MachineClaims.IsHeldHook = name => name == indexClaim || name == pipe || (identityHeld && name == identityClaim);
+            OwnerCensus.LegacyOwnerRuns = (_, _) => true;
+            try
+            {
+                var c = OwnerCensus.Build(new[] { own }, _ => null, records, _ => false, () => Array.Empty<(int, int)>(), () => records);
+                var g = c.Devices.Single();
+                return $"{g.Owner}, {(ControllerLease.LeftoverOf(c, token) == null ? "no leftover" : "a leftover")}, v1.12.0 on {g.LegacyHeldIndex()?.ToString() ?? "none"}";
+            }
+            finally
+            {
+                MachineClaims.IsHeldHook = null;
+                OwnerCensus.LegacyOwnerRuns = was;
+            }
+        }
+        string beside = Shared(deadRecord: true, identityHeld: false);
+        check("a closed program's device on an index where a running program has another controller -> its dead record decides: a leftover, and that program's pipe names no v1.12.0 program",
+              beside == "Dead, a leftover, v1.12.0 on none", beside);
+        string noRecord = Shared(deadRecord: false, identityHeld: false), inUse = Shared(deadRecord: true, identityHeld: true);
+        check("control: with no record of the device, which a running v1.12.0 program can have made, or with its identity's claim held -> a running program's and no leftover",
+              noRecord == "Live, no leftover, v1.12.0 on 15" && inUse.StartsWith("Live, no leftover", StringComparison.Ordinal), $"no record: {noRecord}; identity held: {inUse}");
+
+        // What the lease asks a census it took before it held the claims.
+        OwnerCensus Of(OwnerCensus.DeviceGroup group, bool unplaced = false)
+        {
+            var c = new OwnerCensus();
+            c.Devices.Add(group);
+            if (unplaced) typeof(OwnerCensus).GetProperty(nameof(OwnerCensus.UnplacedLegacyProgram))!.SetValue(c, true);
+            return c;
+        }
+        var owners = Enum.GetValues<OwnerCensus.Owner>();
+        string Names(IEnumerable<OwnerCensus.Owner> o) => string.Join(", ", o);
+        var again = owners.Where(o => ControllerLease.ReadsAsRunning(Of(new(token.ToLowerInvariant(), 15, new List<string> { own }, o, null)), token)).ToList();
+        check("the identity's claim is free and the census read its device as a running program's or this process's -> the census is taken again, and for no other owner",
+              again.SequenceEqual(new[] { OwnerCensus.Owner.Self, OwnerCensus.Owner.Live })
+              && !ControllerLease.ReadsAsRunning(Of(new("HM_0099", 15, new List<string> { @"ROOT\HIDCLASS\HM_0099" }, OwnerCensus.Owner.Live, null)), token),
+              $"taken again for {Names(again)}");
+
+        var free = owners.Where(o => !ControllerLease.TakenByAnother(Of(OnTwo(o)), 16, "HM_0010")).ToList();
+        var freeToken = owners.Where(o => !ControllerLease.TakenByAnother(Of(new(token, 3, new List<string> { own }, o, null)), 15, token)).ToList();
+        check("a device on a keyless create's index, the second of its two, or of the create's identity on another index -> the create takes the index only when a closed program left the device",
+              free.SequenceEqual(new[] { OwnerCensus.Owner.Dead, OwnerCensus.Owner.DeadLegacy }) && freeToken.SequenceEqual(free)
+              && !ControllerLease.TakenByAnother(Of(OnTwo(OwnerCensus.Owner.Live)), 17, "HM_0011"),
+              $"on the index: {Names(free)}; of the identity: {Names(freeToken)}");
+
+        var unread = new OwnerCensus.DeviceGroup(token, -1, new List<string> { own }, OwnerCensus.Owner.Unknown, null) { IndexRead = OwnerCensus.IndexRead.Unreadable };
+        var read = new OwnerCensus.DeviceGroup(token, 15, new List<string> { own }, OwnerCensus.Owner.Unknown, null);
+        var deadUnread = unread with { Owner = OwnerCensus.Owner.Dead };
+        check("a device whose maker and index cannot be read, while a v1.12.0 program runs that no present device accounts for -> it can be that program's, and with no such program, a read index or a dead record it cannot",
+              ControllerLease.MayBeRunningLegacy(Of(unread, unplaced: true), unread) && !ControllerLease.MayBeRunningLegacy(Of(unread), unread)
+              && !ControllerLease.MayBeRunningLegacy(Of(read, unplaced: true), read) && !ControllerLease.MayBeRunningLegacy(Of(deadUnread, unplaced: true), deadUnread),
+              "four cases");
     }
 
     /// <summary>HMContext.CreateUnderLease with its machine steps replaced,

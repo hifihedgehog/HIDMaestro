@@ -51,6 +51,63 @@ internal sealed partial class OwnerCensus
         MachineClaims.OwnerRecord? Record)
     {
         public IndexRead IndexRead { get; init; } = IndexRead.Read;
+
+        /// <summary>The devices by the transport index each one records, the
+        /// group's own index first. One identity has devices on two indices
+        /// when a release through 2.4.2 made a controller of another kind
+        /// beside an old device of its key and landed on another index. A
+        /// device whose index cannot be read stands with the group's.</summary>
+        public IReadOnlyList<(int Index, IReadOnlyList<string> InstanceIds)> ByIndex
+        {
+            get => _byIndex ?? new (int, IReadOnlyList<string>)[] { (ControllerIndex, InstanceIds) };
+            init => _byIndex = value;
+        }
+        private readonly IReadOnlyList<(int Index, IReadOnlyList<string> InstanceIds)>? _byIndex;
+
+        /// <summary>The indices the devices record, none for one that cannot
+        /// be read.</summary>
+        public IEnumerable<int> Indices => ByIndex.Select(x => x.Index).Where(n => n >= 0);
+
+        /// <summary>The group with only the devices on the indices
+        /// <paramref name="takes"/> says, -1 for an index that could not be
+        /// read.</summary>
+        public DeviceGroup On(Func<int, bool> takes)
+        {
+            var on = ByIndex.Where(x => takes(x.Index)).ToList();
+            return this with
+            {
+                ControllerIndex = on.Count > 0 ? on[0].Index : -1,
+                InstanceIds = on.SelectMany(x => x.InstanceIds).ToList(),
+                ByIndex = on,
+            };
+        }
+
+        /// <summary>The index <paramref name="instanceId"/>, one of the
+        /// devices, stands on.</summary>
+        public int IndexOf(string instanceId)
+        {
+            foreach (var (index, ids) in ByIndex)
+                if (ids.Contains(instanceId, StringComparer.OrdinalIgnoreCase)) return index;
+            return ControllerIndex;
+        }
+
+        /// <summary>The indices of a dead owner's devices that a running
+        /// program of this release has another identity's controller on. That
+        /// program holds the index's claim and its v1.12.0 owner pipe for its
+        /// own controller, so neither says anything about these
+        /// devices.</summary>
+        public IReadOnlySet<int> Anothers { get; init; } = new HashSet<int>();
+
+        /// <summary>The first of the indices a running v1.12.0 program holds
+        /// now (<see cref="LegacyOwnerRuns"/>, asked with the devices on
+        /// it), or null. An index in <see cref="Anothers"/> is not asked
+        /// about.</summary>
+        public int? LegacyHeldIndex()
+        {
+            foreach (var (index, ids) in ByIndex)
+                if (!Anothers.Contains(index) && LegacyOwnerRuns(index, ids)) return index;
+            return null;
+        }
     }
 
     /// <summary>What <see cref="ReadControllerIndex(string, Func{string, RegistryKey?}, out IndexRead)"/>
@@ -97,7 +154,7 @@ internal sealed partial class OwnerCensus
     public HashSet<int> IndicesInUse()
     {
         var set = new HashSet<int>(ForeignImportIndices);
-        foreach (var d in Devices) if (d.ControllerIndex >= 0) set.Add(d.ControllerIndex);
+        foreach (var d in Devices) set.UnionWith(d.Indices);
         foreach (var r in Records)
             if (r.Live) foreach (var c in r.Controllers) if (c.TransportIndex >= 0) set.Add(c.TransportIndex);
         return set;
@@ -173,17 +230,21 @@ internal sealed partial class OwnerCensus
                     byIndex[c.TransportIndex] = r;
             }
 
-        var groups = new Dictionary<string, (int Index, IndexRead Read, List<string> Ids)>(StringComparer.OrdinalIgnoreCase);
+        var groups = new Dictionary<string, (int Index, IndexRead Read, List<string> Ids, List<int> At)>(StringComparer.OrdinalIgnoreCase);
         foreach (string id in presentIds)
         {
             string name = id.Substring(id.LastIndexOf('\\') + 1);
             int index = CensusIndex(id, name, openDeviceParameters, out IndexRead read);
             string key = DeviceIdentity.IsIdentityToken(name) ? name : $"#index:{index}";
-            if (!groups.TryGetValue(key, out var g)) g = (index, read, new List<string>());
+            if (!groups.TryGetValue(key, out var g)) g = (index, read, new List<string>(), new List<int>());
             if (g.Index < 0) (g.Index, g.Read) = (index, read);
             g.Ids.Add(id);
+            g.At.Add(index);
             groups[key] = g;
         }
+
+        // The indices this release's running programs have controllers on.
+        var liveIndices = census.Records.Where(r => r.Live).SelectMany(r => r.Controllers).Select(c => c.TransportIndex).ToHashSet();
 
         foreach (var (key, g) in groups)
         {
@@ -196,16 +257,33 @@ internal sealed partial class OwnerCensus
             MachineClaims.OwnerRecord? rec = null;
             if (!key.StartsWith('#')) byToken.TryGetValue(key, out rec);
             else if (g.Index >= 0) byIndex.TryGetValue(g.Index, out rec);
+            // Each index the devices record is judged with the devices on
+            // it, and the group is what its most telling index is: a
+            // program that runs on one of them can have made the device
+            // there (MostTelling).
+            var on = g.Ids.Select((id, i) => (Id: id, Index: g.At[i] < 0 ? g.Index : g.At[i]))
+                .GroupBy(x => x.Index, x => x.Id).OrderBy(x => x.Key == g.Index ? 0 : 1)
+                .Select(x => (Index: x.Key, InstanceIds: (IReadOnlyList<string>)x.ToList())).ToList();
+            int at = g.Index;
             Owner owner;
+            var anothers = new HashSet<int>();
             if (rec is { Live: true }) owner = rec.Self ? Owner.Self : Owner.Live;
             else
             {
-                owner = WithoutLiveRecord(key, g.Index, dead: rec != null, () => g.Ids, ownClaims);
+                bool dead = rec != null;
+                // No live record lists this token, so a live record on one of
+                // its indices is another identity's.
+                if (dead && !key.StartsWith('#'))
+                    anothers.UnionWith(on.Select(x => x.Index).Where(liveIndices.Contains));
+                (at, owner) = MostTelling(on.Select(x => (x.Index,
+                    WithoutLiveRecord(key, x.Index, dead, anothers.Contains(x.Index), () => x.InstanceIds, ownClaims))));
                 if (owner != Owner.Dead) rec = null;
             }
             if (g.Read != IndexRead.Read)
                 DeviceOrchestrator.LogDiag($"    transport index {g.Index} for {string.Join(", ", g.Ids)}: {Describe(g.Read)}, read as {owner}");
-            census.Devices.Add(new DeviceGroup(key, g.Index, g.Ids, owner, rec) { IndexRead = g.Read });
+            if (on.Count > 1)
+                DeviceOrchestrator.LogDiag($"    {key} has devices on transport indices {string.Join(", ", on.Select(x => $"{x.Index} ({string.Join(", ", x.InstanceIds)})"))}, read as {owner} on {at}");
+            census.Devices.Add(new DeviceGroup(key, at, g.Ids, owner, rec) { IndexRead = g.Read, ByIndex = on, Anothers = anothers });
         }
 
         // A device whose index cannot be read cannot be tied to its owner
@@ -243,7 +321,7 @@ internal sealed partial class OwnerCensus
             }
 
             var accounted = new HashSet<int>();
-            foreach (var d in census.Devices) if (d.ControllerIndex >= 0) accounted.Add(d.ControllerIndex);
+            foreach (var d in census.Devices) accounted.UnionWith(d.Indices);
             foreach (var r in census.Records)
                 if (r.Live) foreach (var c in r.Controllers) accounted.Add(c.TransportIndex);
             for (int n = 0; n < ControllerLease.LegacyClearance; n++)
@@ -276,9 +354,10 @@ internal sealed partial class OwnerCensus
         int index = CensusIndex(instanceId, name, s_openDeviceParameters, out _);
         bool token = DeviceIdentity.IsIdentityToken(name);
         Func<IReadOnlyList<string>> members = () => GroupMembers(instanceId, name, token, index);
-        bool dead = false;
+        bool dead = false, anothers = false;
         foreach (var r in MachineClaims.ReadAll())
         {
+            anothers |= token && r.Live && index >= 0 && r.Controllers.Any(c => c.TransportIndex == index);
             bool listed = r.Controllers.Any(c =>
                 string.Equals(c.Token, name, StringComparison.OrdinalIgnoreCase)
                 || (index >= 0 && c.TransportIndex == index && !token));
@@ -286,7 +365,7 @@ internal sealed partial class OwnerCensus
             if (r.Live) return r.Self ? Owner.Self : Owner.Live;
             dead = true;
         }
-        return WithoutLiveRecord(token ? name : "#", index, dead, members, ownClaims: null);
+        return WithoutLiveRecord(token ? name : "#", index, dead, anothers, members, ownClaims: null);
     }
 
     /// <summary>The present devnodes <see cref="Take"/> groups with this
@@ -317,20 +396,46 @@ internal sealed partial class OwnerCensus
     /// <paramref name="ownClaims"/> is the caller's own and shows no other
     /// program. Otherwise the dead record decides, and without one what a
     /// program before v2.0.0 leaves: the acknowledgement section its driver
-    /// keeps after a v1.12.0 program ends.</summary>
-    private static Owner WithoutLiveRecord(string key, int index, bool dead, Func<IReadOnlyList<string>> members,
+    /// keeps after a v1.12.0 program ends.
+    ///
+    /// <para><paramref name="anothers"/>: a live record has another
+    /// identity's controller on the index. Its program holds the pipe and the
+    /// index claim for that one, so beside a dead record of this identity
+    /// neither counts, and only the identity's own claim does. Through 2.4.2
+    /// such a device read as a running program's. Without a dead record they
+    /// count as before: a v1.12.0 program that runs on an index this release
+    /// holds too shows no other sign here.</para></summary>
+    private static Owner WithoutLiveRecord(string key, int index, bool dead, bool anothers, Func<IReadOnlyList<string>> members,
         IReadOnlyCollection<string>? ownClaims)
     {
         bool HeldByAnother(string claim) =>
             ownClaims?.Contains(claim, StringComparer.OrdinalIgnoreCase) != true && MachineClaims.IsHeld(claim);
-        if (index >= 0 && LegacyPipeLive(index, members)) return Owner.LiveLegacy;
-        if ((index >= 0 && HeldByAnother(MachineClaims.IndexPipeName(index)))
+        bool askIndex = index >= 0 && !(dead && anothers);
+        if (askIndex && LegacyPipeLive(index, members)) return Owner.LiveLegacy;
+        if ((askIndex && HeldByAnother(MachineClaims.IndexPipeName(index)))
             || (!key.StartsWith('#') && HeldByAnother(MachineClaims.IdentityPipeName(key))))
             return Owner.Live;
         if (dead) return Owner.Dead;
         if (index >= 0 && SectionExists($@"Global\HIDMaestroInputAck{index}")) return Owner.DeadLegacy;
         return Owner.Unknown;
     }
+
+    /// <summary>The index that says who owns a group with devices on
+    /// several, and that owner: a running program's index before any other,
+    /// a v1.12.0 program's first, since it takes no claim. Then a device
+    /// nothing is known about before one whose v1.12.0 program has exited,
+    /// because a sweep removes the second and never the first. A dead record
+    /// names every device of its token, so it decides for all of them. The
+    /// first of two alike stands, the group's own index.</summary>
+    private static (int Index, Owner Owner) MostTelling(IEnumerable<(int Index, Owner Owner)> read) =>
+        read.OrderBy(x => x.Owner switch
+        {
+            Owner.LiveLegacy => 0,
+            Owner.Live => 1,
+            Owner.Dead => 2,
+            Owner.Unknown => 3,
+            _ => 4,
+        }).First();
 
     /// <summary><see cref="LegacyPipeLive"/> for a group a sweep or a create
     /// is about to act on: whether a running v1.12.0 program holds the index
@@ -778,7 +883,7 @@ internal sealed partial class OwnerCensus
                     if (c.TransportIndex >= 0) accounted.Add(c.TransportIndex);
         foreach (var g in census.Devices)
         {
-            if (g.ControllerIndex >= 0) accounted.Add(g.ControllerIndex);
+            accounted.UnionWith(g.Indices);
             foreach (string id in g.InstanceIds)
             {
                 try

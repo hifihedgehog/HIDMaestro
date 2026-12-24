@@ -306,6 +306,27 @@ internal static partial class Program
             object noDevice = BuildWith(noRecords, _ => false, new[] { (foreignPid, 3) }, null, withValue);
             Check("OF13: control: with every index read, holders are not read and no floor is set",
                   Floor(noDevice) == 0, $"{Floor(noDevice)}, {Show(noDevice)}");
+            // One identity with devices on two indices, as a release through
+            // 2.4.2 left them when it made one beside the other. No pipe of
+            // these indices is held, so the group's owner is the dead
+            // record's or unknown, and each device keeps its own index. A
+            // third device whose index cannot be read stands with the first.
+            {
+                const string padOfTwo = @"ROOT\VID_045E&PID_028E&IG_00\HM_2222222222222222";
+                const string mouseOfTwo = @"SWD\VID_046D&PID_C08B\HM_2222222222222222";
+                const string unreadOfTwo = @"SWD\HIDMAESTRO\HM_2222222222222222";
+                using (var k = Registry.CurrentUser.CreateSubKey(Params(padOfTwo))) k.SetValue("ControllerIndex", 4001, RegistryValueKind.DWord);
+                using (var k = Registry.CurrentUser.CreateSubKey(Params(mouseOfTwo))) k.SetValue("ControllerIndex", 4002, RegistryValueKind.DWord);
+                using (Registry.CurrentUser.CreateSubKey(Params(unreadOfTwo))) { }
+                object two = Build(_ => false, unreadOfTwo, padOfTwo, mouseOfTwo);
+                var usedOfTwo = InUse(two);
+                object? g = Group(two, padOfTwo);
+                int At(string id) => g == null ? -9 : (int)group.GetMethod("IndexOf")!.Invoke(g, new object[] { id })!;
+                Check("OF13: one identity's devices on two indices keep both from use, each device on its own index, one with no index on the first",
+                      usedOfTwo.SetEquals(new[] { 4001, 4002 }) && At(padOfTwo) == 4001 && At(mouseOfTwo) == 4002 && At(unreadOfTwo) == 4001
+                      && Prop(g!, "Owner") == "Unknown" && Prop(g!, "ControllerIndex") == "4001",
+                      $"in use {string.Join(",", usedOfTwo)}, at {At(padOfTwo)}, {At(mouseOfTwo)}, {At(unreadOfTwo)}, {Show(two)}");
+            }
             object readable = Build(_ => true, withValue);
             Check("OF13: control: with every index read, no program is looked for and no floor is set",
                   Floor(readable) == 0 && Prop(readable, "UnplacedLegacyProgram") == "False", $"{Floor(readable)}, {Show(readable)}");
