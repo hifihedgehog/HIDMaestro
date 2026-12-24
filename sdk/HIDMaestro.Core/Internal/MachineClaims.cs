@@ -349,12 +349,17 @@ internal static partial class MachineClaims
     /// outside that test.</summary>
     internal static Func<string, SafeFileHandle?>? CreateClaimHook;
 
+    /// <summary>Stands in for the pipe look of <see cref="IsHeld"/>, for the
+    /// same part of pnp_notify_check. Null outside that test.</summary>
+    internal static Func<string, bool>? IsHeldHook;
+
     /// <summary>Whether a live process holds the named claim. True and
     /// ERROR_SEM_TIMEOUT both mean a holder, ERROR_FILE_NOT_FOUND means
     /// none, and any other error counts as a holder. A timeout of zero
     /// would mean the server's default wait, so the probe passes 1 ms.</summary>
     internal static bool IsHeld(string name)
     {
+        if (IsHeldHook is { } hook) return hook(name);
         if (WaitNamedPipe(@"\\.\pipe\" + name, 1)) return true;
         return Marshal.GetLastPInvokeError() != ERROR_FILE_NOT_FOUND;
     }

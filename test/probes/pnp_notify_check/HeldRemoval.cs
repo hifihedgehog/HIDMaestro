@@ -1056,16 +1056,19 @@ internal static class HeldRemoval
 
     /// <summary>The devices a closed program left under a create's identity
     /// (ControllerLease.Leftover). The census finds them by their token, and
-    /// CreateUnderLease removes them before it makes a device, all but the
-    /// ones under the IDs it makes itself. At 2.4.2 a create of another kind
-    /// came up beside them, or refused and named a running program
-    /// (2026-12-24).</summary>
+    /// CreateUnderLease removes them before it makes a device, all but a
+    /// prior life of its own parent, which the registration gate removes. An
+    /// XUSB companion has one ID for every profile, so the one left goes too:
+    /// it has the closed program's hardware IDs and answers. At 2.4.2 a
+    /// create of another kind came up beside the old devices, or refused and
+    /// named a running program (2026-12-24).</summary>
     static void LeftoverChecks(Action<string, bool, string> check)
     {
         // The offline lease is index 15's, and the create's profile is
         // dualshock-4-v2, whose one device is ROOT\HIDClass\<token>.
         string token = DeviceIdentity.ForIndex(15).Token;
         string pad = $@"ROOT\VID_045E&PID_028E&IG_00\{token}", companion = $@"SWD\HIDMAESTRO\{token}";
+        string wireless = $@"ROOT\VID_045E&PID_02A1&IG_00\{token}";
         string mouse = $@"SWD\VID_046D&PID_C08B\{token}", own = $@"ROOT\HIDCLASS\{token}";
 
         // Which owners' devices the lease takes for a closed program's.
@@ -1078,62 +1081,123 @@ internal static class HeldRemoval
               && ControllerLease.LeftoverOf(census, token) == null,
               $"leftovers of {string.Join(", ", taken)}, and of another identity {(ControllerLease.LeftoverOf(census, token) == null ? "none" : "one")}");
 
-        // The IDs each kind of plan gives, which the create must match.
-        string Ids(string id) => string.Join(" + ", PresentationPlan.Of(Profile(id).Inner).InstanceIds(token));
+        // The parent ID each kind of plan gives, the one device a create
+        // leaves to its registration gate. No plan names the companion.
+        string ParentOf(string id) => PresentationPlan.Of(Profile(id).Inner).ParentId(token) ?? "";
         var plans = new[]
         {
             ("dualshock-4-v2", $@"ROOT\HIDClass\{token}"),
             ("logitech-g502-hero", mouse),
             ("microsoft-sculpt-touch-mouse", $@"SWD\{{00001124-0000-1000-8000-00805f9b34fb}}_VID&0002045e_PID&077c\{token}"),
-            ("xbox-360-wired", $"{pad} + {companion}"),
+            ("xbox-360-wired", pad),
+            ("xbox-360-wireless", wireless),
             ("dualsense-composite", ""),
         };
-        var wrong = plans.Where(p => !string.Equals(Ids(p.Item1), p.Item2, StringComparison.OrdinalIgnoreCase)).ToList();
-        check("the device IDs a plan names, by kind: a pad's under ROOT, a USB and a Bluetooth mouse's under SWD, an Xbox 360 pad's with its companion, none for a composite",
-              wrong.Count == 0, wrong.Count == 0 ? $"{plans.Length} plans" : string.Join("; ", wrong.Select(p => $"{p.Item1}: {Ids(p.Item1)}")));
+        var wrong = plans.Where(p => !string.Equals(ParentOf(p.Item1), p.Item2, StringComparison.OrdinalIgnoreCase)).ToList();
+        check("the parent ID a plan gives, by kind: a pad's under ROOT, a USB and a Bluetooth mouse's under SWD, a wired and a wireless Xbox 360 pad's each its own and neither the companion's, none for a composite",
+              wrong.Count == 0, wrong.Count == 0 ? $"{plans.Length} plans" : string.Join("; ", wrong.Select(p => $"{p.Item1}: {ParentOf(p.Item1)}")));
 
-        (Machine M, string AtSetup, bool Released, Exception? Thrown) Create(OwnerCensus.DeviceGroup? left, bool holder, params string[] present)
+        (Machine M, string AtSetup, bool Released, Exception? Thrown) Create(string kind, OwnerCensus.DeviceGroup? left, bool holder, params string[] present)
         {
             var m = new Machine(holder);
             foreach (string id in present) m.Nodes[id] = new Node();
             string atSetup = "never reached";
-            var r = Hooked(m, () => CreateLease(
-                _ =>
-                {
-                    atSetup = string.Join(", ", present.Where(id => m.Nodes[id].InTree).Select(id => id.Replace(token, "<token>")));
-                    if (atSetup.Length == 0) atSetup = "none";
-                    // The create ends here: what matters is before it.
-                    throw new InvalidOperationException("the check's setup makes no device");
-                },
-                _ => { }, left));
-            return (m, atSetup, r.Released, r.Thrown);
+            // No program holds a pipe, whatever runs on this machine.
+            MachineClaims.IsHeldHook = _ => false;
+            try
+            {
+                var r = Hooked(m, () => CreateLease(
+                    _ =>
+                    {
+                        atSetup = string.Join(", ", present.Where(id => m.Nodes[id].InTree).Select(id => id.Replace(token, "<token>")));
+                        if (atSetup.Length == 0) atSetup = "none";
+                        // The create ends here: what matters is before it.
+                        throw new InvalidOperationException("the check's setup makes no device");
+                    },
+                    _ => { }, left, kind));
+                return (m, atSetup, r.Released, r.Thrown);
+            }
+            finally { MachineClaims.IsHeldHook = null; }
         }
         OwnerCensus.DeviceGroup Left(params string[] ids) => new(token, 15, ids.ToList(), OwnerCensus.Owner.Dead, null);
         string Calls(Machine m) => $"calls [{string.Join(", ", m.Calls.Select(c => c.Replace(token, "<token>")))}]";
 
-        var a = Create(Left(companion, pad), holder: false, companion, pad);
+        var a = Create("dualshock-4-v2", Left(companion, pad), holder: false, companion, pad);
         check("a closed program's Xbox 360 pad under the identity of a DualShock 4's create -> its parent and then its companion go before the create makes a device",
               a.AtSetup == "none" && a.M.Violations.Count == 0
               && a.M.Calls.SequenceEqual(new[] { $"query {pad}", $"remove {pad}", $"close {companion}" }),
               $"in the tree when the create began its device: {a.AtSetup}; {Calls(a.M)}");
 
-        var b = Create(Left(own, mouse), holder: false, own, mouse);
+        // The companion's ID is the create's own in the next two, and the
+        // companion left goes in both.
+        var other = Create("xbox-360-wireless", Left(companion, pad), holder: false, companion, pad);
+        check("a closed program's wired Xbox 360 pad under the identity of a wireless one's create -> its parent and then its companion go before the create makes a device",
+              other.AtSetup == "none" && other.M.Violations.Count == 0
+              && other.M.Calls.SequenceEqual(new[] { $"query {pad}", $"remove {pad}", $"close {companion}" }),
+              $"in the tree when the create began its device: {other.AtSetup}; {Calls(other.M)}");
+
+        var same = Create("xbox-360-wired", Left(companion, pad), holder: false, companion, pad);
+        check("a closed program's wired Xbox 360 pad under the identity of a wired one's create -> its companion goes, and its parent, the create's own prior life, is left to the registration gate",
+              same.AtSetup == pad.Replace(token, "<token>") && same.M.Calls.SequenceEqual(new[] { $"close {companion}" }),
+              $"in the tree when the create began its device: {same.AtSetup}; {Calls(same.M)}");
+
+        var b = Create("dualshock-4-v2", Left(own, mouse), holder: false, own, mouse);
         check("a closed program's mouse beside a prior life of the create's own device -> the mouse goes, and the prior life is left to the registration gate",
               b.AtSetup == own.Replace(token, "<token>") && b.M.Calls.SequenceEqual(new[] { $"close {mouse}" }),
               $"in the tree when the create began its device: {b.AtSetup}; {Calls(b.M)}");
 
-        var none = Create(null, holder: false, mouse);
+        var none = Create("dualshock-4-v2", null, holder: false, mouse);
         check("control: with no leftover in the lease, the create removes nothing before its device",
               none.AtSetup == mouse.Replace(token, "<token>") && none.M.Calls.Count == 0,
               $"in the tree when the create began its device: {none.AtSetup}; {Calls(none.M)}");
 
         // The machine's held parent, on no index this lease holds, so no
         // driver is asked to fail it.
-        var held = Create(new(token, -1, new List<string> { Parent }, OwnerCensus.Owner.Dead, null), holder: true, Parent);
+        var held = Create("dualshock-4-v2", new(token, -1, new List<string> { Parent }, OwnerCensus.Owner.Dead, null), holder: true, Parent);
         check("a leftover another program keeps open -> the create is refused before it makes a device, names it, deletes no record of it and gives its lease back",
               held.AtSetup == "never reached" && held.Thrown is HMResourceInUseException e && e.Message.Contains(Parent, StringComparison.OrdinalIgnoreCase)
               && held.Released && Kept(held.M.Nodes[Parent]) && held.M.Violations.Count == 0,
               $"setup {held.AtSetup}, {held.Thrown?.GetType().Name}, lease {(held.Released ? "given back" : "kept")}, the device {held.M.Nodes[Parent]}");
+
+        // A v1.12.0 program that started on the devices' index after the
+        // lease's census, whose own controller can have these IDs.
+        var was = OwnerCensus.LegacyOwnerRuns;
+        var asked = new List<string>();
+        (Machine M, string AtSetup, bool Released, Exception? Thrown) legacy;
+        OwnerCensus.LegacyOwnerRuns = (index, ids) => { asked.Add($"index {index} for {ids.Count} devices"); return true; };
+        try { legacy = Create("dualshock-4-v2", Left(companion, pad), holder: false, companion, pad); }
+        finally { OwnerCensus.LegacyOwnerRuns = was; }
+        check("a v1.12.0 program on the leftover's index when the create comes to remove it -> no removal is asked for, and the create is refused, names that release and gives its lease back",
+              legacy.AtSetup == "never reached" && legacy.M.Calls.Count == 0 && legacy.Released && asked.Count == 1
+              && legacy.Thrown is HMResourceInUseException l && l.Message.Contains("1.12.0", StringComparison.Ordinal),
+              $"asked about {string.Join(", ", asked)}; setup {legacy.AtSetup}, {legacy.Thrown?.GetType().Name}, lease {(legacy.Released ? "given back" : "kept")}; {Calls(legacy.M)}");
+
+        // A create that waited for another program's sweep takes the census
+        // again, and holds the identity's claim by then, a keyless one the
+        // index's too (OwnerCensus.TakeHolding). The sweep could not remove
+        // the closed program's device.
+        string identityClaim = MachineClaims.IdentityPipeName(token), indexClaim = MachineClaims.IndexPipeName(15);
+        string Read(params string[] ownClaims)
+        {
+            var dead = new[]
+            {
+                new MachineClaims.OwnerRecord("pnp-notify-check-closed", 0, null, 0, null, 0, Live: false, Self: false,
+                    new[] { new MachineClaims.ControllerEntry(token, 15, "umdf", "dualshock-4-v2", null) }),
+            };
+            MachineClaims.IsHeldHook = name => name == identityClaim || name == indexClaim;
+            try
+            {
+                var c = OwnerCensus.Build(new[] { own }, _ => null, dead, _ => false, () => Array.Empty<(int, int)>(), () => dead, ownClaims);
+                return $"{c.Devices.Single().Owner}, {(ControllerLease.LeftoverOf(c, token) == null ? "no leftover" : "a leftover")}";
+            }
+            finally { MachineClaims.IsHeldHook = null; }
+        }
+        string waited = Read(identityClaim, indexClaim);
+        check("the census a create takes again after its wait, with both claims its own -> the closed program's device the sweep could not remove is a leftover",
+              waited == "Dead, a leftover", waited);
+        string anothers = Read(), anothersIndex = Read(identityClaim);
+        check("control: the same claims held by another program, both or the index's alone -> the device is a running program's and no leftover",
+              anothers == "Live, no leftover" && anothersIndex == "Live, no leftover", $"both: {anothers}; the index's alone: {anothersIndex}");
     }
 
     /// <summary>HMContext.CreateUnderLease with its machine steps replaced,
@@ -1141,10 +1205,11 @@ internal static class HeldRemoval
     /// probe index that holds no machine claim and wrote no record,
     /// <paramref name="setup"/> for SetupController (given the callback that
     /// reports the registered parent) and <paramref name="teardown"/> for
-    /// TeardownController. Says whether the create gave its lease back. A
-    /// lease the create kept is disposed after.</summary>
+    /// TeardownController. Its profile is the catalog's
+    /// <paramref name="kind"/>. Says whether the create gave its lease back.
+    /// A lease the create kept is disposed after.</summary>
     static (bool Released, Exception? Thrown) CreateLease(Func<Action<string>?, string?> setup, Action<string?> teardown,
-                                                          OwnerCensus.DeviceGroup? leftover = null)
+                                                          OwnerCensus.DeviceGroup? leftover = null, string kind = "dualshock-4-v2")
     {
         var t = typeof(HMContext);
         var acquire = t.GetField("AcquireLease", AnyStatic)!;
@@ -1160,7 +1225,7 @@ internal static class HeldRemoval
             setupField.SetValue(null, (Func<int, ControllerProfile, DeviceIdentity?, Action<string>?, string?>)((i, p, identity, created) => setup(created)));
             teardownField.SetValue(null, (Action<int, string?>)((i, instanceId) => teardown(instanceId)));
             var context = (HMContext)RuntimeHelpers.GetUninitializedObject(typeof(HMContext));
-            try { var profile = Profile("dualshock-4-v2"); create.Invoke(context, new object?[] { 0, profile, profile, null, HMBackend.Umdf2 }); }
+            try { var profile = Profile(kind); create.Invoke(context, new object?[] { 0, profile, profile, null, HMBackend.Umdf2 }); }
             catch (TargetInvocationException e) { thrown = e.InnerException; }
         }
         finally

@@ -631,9 +631,16 @@ internal static class OwnerSweep
 
     /// <summary>Removes the devices a closed program left under the identity
     /// a create has just leased (<see cref="ControllerLease.Leftover"/>),
-    /// except the ones whose IDs are in <paramref name="own"/>, the IDs of
-    /// the devices the create makes: it takes those back itself, a prior life
-    /// at its registration gate and a companion by adopting it.
+    /// except the one under <paramref name="ownParent"/>, the ID the create
+    /// gives its own parent, null when it makes none on the driver. That one
+    /// goes at the registration gate, as the parent's prior life.
+    ///
+    /// <para>An XUSB companion goes here, though the create's own has the
+    /// same ID. The one left has the hardware IDs of the closed program's
+    /// profile, and its driver read that profile's answers when it started.
+    /// A restart changes no hardware ID, and Windows refuses one of a
+    /// companion that a program has open, as any program that polls XInput
+    /// does. So the create makes its own.</para>
     ///
     /// <para>The sweep before a program's first create removes every such
     /// device. A program killed after that sweep leaves one to a later create
@@ -646,20 +653,34 @@ internal static class OwnerSweep
     ///
     /// <para>The lease holds the identity's claim, so no program on this
     /// release has a controller under it, and no sweep removes these devices
-    /// meanwhile. When a program refuses the removal of a ROOT device, its
-    /// driver is asked to fail it, on the index the lease holds
-    /// alone.</para></summary>
+    /// meanwhile. A v1.12.0 program takes no claim. One that started on the
+    /// devices' index since the lease's census can have made its own under
+    /// the same IDs, so its owner pipe is read again first, as a sweep reads
+    /// it (<see cref="ReclaimGroup"/>). When a program refuses the removal of
+    /// a ROOT device, its driver is asked to fail it, on the index the lease
+    /// holds alone.</para></summary>
     /// <exception cref="HMResourceInUseException">Such a device is still
-    /// there after its removal, as when a program has it open. The create
-    /// has made nothing.</exception>
+    /// there after its removal, as when a program has it open, or a v1.12.0
+    /// program runs on its index now. The create has made nothing.</exception>
     /// <exception cref="InvalidOperationException">A software device's
     /// removal needs hmswd.exe, and it could not be staged or
     /// held.</exception>
-    internal static void RemoveLeftover(OwnerCensus.DeviceGroup leftover, int leasedIndex, IReadOnlyList<string> own)
+    internal static void RemoveLeftover(OwnerCensus.DeviceGroup leftover, int leasedIndex, string? ownParent)
     {
-        foreach (string id in leftover.InstanceIds
-            .Where(id => !own.Contains(id, StringComparer.OrdinalIgnoreCase))
-            .OrderBy(id => id.StartsWith(@"ROOT\", StringComparison.OrdinalIgnoreCase) ? 0 : 1))
+        var ids = leftover.InstanceIds
+            .Where(id => !string.Equals(id, ownParent, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(id => id.StartsWith(@"ROOT\", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+            .ToList();
+        if (ids.Count == 0) return;
+        if (OwnerCensus.LegacyOwnerRuns(leftover.ControllerIndex, leftover.InstanceIds))
+        {
+            DeviceOrchestrator.LogDiag($"    {string.Join(", ", ids)} stays, and this create is refused: a v1.12.0 program holds index {leftover.ControllerIndex} now");
+            throw new HMResourceInUseException(
+                $"Transport index {leftover.ControllerIndex}, which the device {ids[0]} of this controller's identity is on, was taken during this create " +
+                "by a running program built on HIDMaestro 1.12.0. Close that program first, or create this controller with another key.",
+                $"transport index {leftover.ControllerIndex}", null);
+        }
+        foreach (string id in ids)
         {
             bool failable = id.StartsWith(@"ROOT\", StringComparison.OrdinalIgnoreCase) && leftover.ControllerIndex == leasedIndex;
             DeviceOrchestrator.LogDiag($"    {id}, which a closed program left under this identity, goes before this create ({leftover.Owner}, index {leftover.ControllerIndex})");

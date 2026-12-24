@@ -121,10 +121,16 @@ internal sealed partial class OwnerCensus
     /// <summary>Read the records and the present devices. Costs a read of
     /// the Enum keys' names under ROOT and SWD, a presence check per
     /// HIDMaestro devnode, and a registry read per present one.</summary>
-    public static OwnerCensus Take()
+    public static OwnerCensus Take() => TakeHolding();
+
+    /// <summary><see cref="Take"/> for a create that has taken the claims
+    /// named <paramref name="ownClaims"/> and has no record entry yet. A held
+    /// claim shows a running program beside a device no live record names,
+    /// and the create's own shows none.</summary>
+    internal static OwnerCensus TakeHolding(params string[] ownClaims)
     {
         var census = Build(PresentOwnedDevnodes(), s_openDeviceParameters, MachineClaims.ReadAll(), LegacyProgramOn,
-            HolderReads(Registry.LocalMachine, RegistryLedger.Root, RegistryLedger.ProcessCreateTimes), MachineClaims.ReadAll);
+            HolderReads(Registry.LocalMachine, RegistryLedger.Root, RegistryLedger.ProcessCreateTimes), MachineClaims.ReadAll, ownClaims);
 
         var recordedPorts = new HashSet<int>();
         foreach (var r in census.Records)
@@ -145,11 +151,14 @@ internal sealed partial class OwnerCensus
     /// Parameters, the owner records, the test of whether a v1.12.0 program
     /// runs on a transport index (<see cref="LegacyProgramOn"/>), the ledger
     /// holders whose process runs (<see cref="RegistryLedger.LiveHolders"/>),
-    /// read before and after the records, and that read of the records. The coexistence probe's
-    /// OF13 hands it devnodes, keys, holders and records of its own.</summary>
+    /// read before and after the records, that read of the records, and the
+    /// claims the caller holds itself (<see cref="TakeHolding"/>). The
+    /// coexistence probe's OF13 hands it devnodes, keys, holders and records
+    /// of its own.</summary>
     internal static OwnerCensus Build(IEnumerable<string> presentIds, Func<string, RegistryKey?> openDeviceParameters,
         IEnumerable<MachineClaims.OwnerRecord> records, Func<int, bool> legacyProgramOn,
-        Func<IEnumerable<(int Pid, int Index)>> ledgerHolders, Func<IEnumerable<MachineClaims.OwnerRecord>> recordsNow)
+        Func<IEnumerable<(int Pid, int Index)>> ledgerHolders, Func<IEnumerable<MachineClaims.OwnerRecord>> recordsNow,
+        IReadOnlyCollection<string>? ownClaims = null)
     {
         var census = new OwnerCensus();
         census.Records.AddRange(records);
@@ -191,7 +200,7 @@ internal sealed partial class OwnerCensus
             if (rec is { Live: true }) owner = rec.Self ? Owner.Self : Owner.Live;
             else
             {
-                owner = WithoutLiveRecord(key, g.Index, dead: rec != null, () => g.Ids);
+                owner = WithoutLiveRecord(key, g.Index, dead: rec != null, () => g.Ids, ownClaims);
                 if (owner != Owner.Dead) rec = null;
             }
             if (g.Read != IndexRead.Read)
@@ -277,7 +286,7 @@ internal sealed partial class OwnerCensus
             if (r.Live) return r.Self ? Owner.Self : Owner.Live;
             dead = true;
         }
-        return WithoutLiveRecord(token ? name : "#", index, dead, members);
+        return WithoutLiveRecord(token ? name : "#", index, dead, members, ownClaims: null);
     }
 
     /// <summary>The present devnodes <see cref="Take"/> groups with this
@@ -304,24 +313,29 @@ internal sealed partial class OwnerCensus
     /// owner pipe, which every release from v1.12.0 holds for a live
     /// controller (<see cref="LegacyPipeLive"/>), or through this release's
     /// index or identity claim, which a create takes before its record
-    /// entry and a sweep holds while it removes the device. Otherwise the
-    /// dead record decides, and without one what a program before v2.0.0
-    /// leaves: the acknowledgement section its driver keeps after a v1.12.0
-    /// program ends.</summary>
-    private static Owner WithoutLiveRecord(string key, int index, bool dead, Func<IReadOnlyList<string>> members)
+    /// entry and a sweep holds while it removes the device. A claim in
+    /// <paramref name="ownClaims"/> is the caller's own and shows no other
+    /// program. Otherwise the dead record decides, and without one what a
+    /// program before v2.0.0 leaves: the acknowledgement section its driver
+    /// keeps after a v1.12.0 program ends.</summary>
+    private static Owner WithoutLiveRecord(string key, int index, bool dead, Func<IReadOnlyList<string>> members,
+        IReadOnlyCollection<string>? ownClaims)
     {
+        bool HeldByAnother(string claim) =>
+            ownClaims?.Contains(claim, StringComparer.OrdinalIgnoreCase) != true && MachineClaims.IsHeld(claim);
         if (index >= 0 && LegacyPipeLive(index, members)) return Owner.LiveLegacy;
-        if ((index >= 0 && MachineClaims.IsHeld(MachineClaims.IndexPipeName(index)))
-            || (!key.StartsWith('#') && MachineClaims.IsHeld(MachineClaims.IdentityPipeName(key))))
+        if ((index >= 0 && HeldByAnother(MachineClaims.IndexPipeName(index)))
+            || (!key.StartsWith('#') && HeldByAnother(MachineClaims.IdentityPipeName(key))))
             return Owner.Live;
         if (dead) return Owner.Dead;
         if (index >= 0 && SectionExists($@"Global\HIDMaestroInputAck{index}")) return Owner.DeadLegacy;
         return Owner.Unknown;
     }
 
-    /// <summary><see cref="LegacyPipeLive"/> for a group a sweep is about to
-    /// act on: whether a running v1.12.0 program holds the index now.</summary>
-    internal static bool LegacyOwnerRuns(int index, IReadOnlyList<string> instanceIds) =>
+    /// <summary><see cref="LegacyPipeLive"/> for a group a sweep or a create
+    /// is about to act on: whether a running v1.12.0 program holds the index
+    /// now. A check replaces it.</summary>
+    internal static Func<int, IReadOnlyList<string>, bool> LegacyOwnerRuns = (index, instanceIds) =>
         index >= 0 && LegacyPipeLive(index, () => instanceIds);
 
     /// <summary>Whether the v1.12.0 owner pipe of <paramref name="index"/>

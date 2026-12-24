@@ -783,10 +783,13 @@ public sealed class HMContext : IDisposable
     /// has a controller present, though that program gives the identity to
     /// its own controller on index N and its next create there replaces a
     /// device of that name. A device a closed program left does not refuse
-    /// its own key: the create takes that device back. One whose ID this
-    /// controller's devices do not use is removed first. When that fails,
-    /// as it can while a program has the device open, the create is
-    /// refused and the message names the device. A controller of a context
+    /// its own key: the create removes it and makes its own. It does the
+    /// same with a device of a program built on a HIDMaestro older than
+    /// 1.12.0, which gives no sign of whether it still runs. One that stays,
+    /// as it can while a program has it open, refuses the create, and the
+    /// message names it. A prior life of the controller's own device that
+    /// stays refuses the create with a plain
+    /// <see cref="InvalidOperationException"/>. A controller of a context
     /// this process dropped without disposing holds its key until the
     /// process exits.</exception>
     /// <exception cref="InvalidOperationException">This build lacks the
@@ -944,12 +947,12 @@ public sealed class HMContext : IDisposable
         bool keepLease = false;
         try
         {
-            // What a closed program left of this identity under other device
-            // IDs than this create's, before either backend makes a device
-            // and before the XInput slots are counted.
+            // What a closed program left of this identity, all but a prior
+            // life of this create's own parent, before either backend makes
+            // a device and before the XInput slots are counted.
             if (lease.Leftover is { } leftover)
                 Internal.OwnerSweep.RemoveLeftover(leftover, lease.TransportIndex,
-                    usbip ? Array.Empty<string>() : Internal.PresentationPlan.Of(profile.Inner).InstanceIds(lease.Identity.Token));
+                    usbip ? null : Internal.PresentationPlan.Of(profile.Inner).ParentId(lease.Identity.Token));
 
             // The USB/IP backend: a composite persona, whose audio
             // interfaces UMDF2 cannot present, any profile on a machine
@@ -1163,10 +1166,13 @@ public sealed class HMContext : IDisposable
     /// has a controller present, though that program gives the identity to
     /// its own controller on index N and its next create there replaces a
     /// device of that name. A device a closed program left does not refuse
-    /// its own key: the create takes that device back. One whose ID this
-    /// controller's devices do not use is removed first. When that fails,
-    /// as it can while a program has the device open, the create is
-    /// refused and the message names the device. A controller of a context
+    /// its own key: the create removes it and makes its own. It does the
+    /// same with a device of a program built on a HIDMaestro older than
+    /// 1.12.0, which gives no sign of whether it still runs. One that stays,
+    /// as it can while a program has it open, refuses the create, and the
+    /// message names it. A prior life of the controller's own device that
+    /// stays refuses the create with a plain
+    /// <see cref="InvalidOperationException"/>. A controller of a context
     /// this process dropped without disposing holds its key until the
     /// process exits.</exception>
     public HMController CreateControllerAt(int index, HMProfile profile, string? identityKey) =>

@@ -95,17 +95,14 @@ internal sealed class PresentationPlan
     /// click check (issue #81). False outside the probe.</summary>
     internal static bool MiceUnderRootForTest;
 
-    /// <summary>The instance IDs a create of this plan gives the devices of
-    /// the controller named <paramref name="token"/>: the HID-bearing
-    /// parent's, then the XUSB companion's, each where the plan has one. None
-    /// on the USB/IP backend, whose IDs Windows gives.</summary>
-    public IReadOnlyList<string> InstanceIds(string token)
-    {
-        var ids = new List<string>(2);
-        if (Enumerator != null) ids.Add($@"{(Path == CreatePath.Root ? "ROOT" : "SWD")}\{Enumerator}\{token}");
-        if (XusbCompanion) ids.Add($@"SWD\HIDMAESTRO\{token}");
-        return ids;
-    }
+    /// <summary>The instance ID a create of this plan gives the HID-bearing
+    /// parent of the controller named <paramref name="token"/>, or null on
+    /// the USB/IP backend, whose IDs Windows gives. An XUSB companion's ID is
+    /// <c>SWD\HIDMAESTRO\&lt;token&gt;</c> for every profile, so it does not
+    /// say which profile's hardware IDs and answers a present one
+    /// has.</summary>
+    public string? ParentId(string token) =>
+        Enumerator == null ? null : $@"{(Path == CreatePath.Root ? "ROOT" : "SWD")}\{Enumerator}\{token}";
 
     /// <summary>The plan for <paramref name="profile"/>, from its resolved
     /// <c>xinput</c> block. Throws <see cref="InvalidOperationException"/>

@@ -34,12 +34,14 @@ internal sealed class ControllerLease : IDisposable
     public int TransportIndex { get; }
     public DeviceIdentity Identity { get; }
 
-    /// <summary>The devices of this identity that a closed program left, as
-    /// the lease's census found them, or null. A create takes back the ones
-    /// under the IDs it makes itself and removes the others first
-    /// (<see cref="OwnerSweep.RemoveLeftover"/>). They are named here because
-    /// no later census can tell them: once this create's own entry lists the
-    /// identity, its devices read as this process's.</summary>
+    /// <summary>The devices of this identity that a closed program left, or
+    /// one older than v1.12.0 that cannot be known, as the lease's census
+    /// found them, or null. The create removes them before it makes its own
+    /// (<see cref="OwnerSweep.RemoveLeftover"/>), an XUSB companion among
+    /// them, all but a prior life of its own parent, which goes at the
+    /// registration gate. They are named here because no later census can
+    /// tell them: once this create's own entry lists the identity, its
+    /// devices read as this process's.</summary>
     internal OwnerCensus.DeviceGroup? Leftover { get; init; }
 
     private SafeFileHandle? _indexClaim;
@@ -185,7 +187,7 @@ internal sealed class ControllerLease : IDisposable
                             // program that started on n in the meantime, before
                             // its device appeared, holds n's owner pipe, and
                             // one anywhere raises the floor.
-                            census = OwnerCensus.Take();
+                            census = OwnerCensus.TakeHolding(identityName, MachineClaims.IndexPipeName(n));
                             floor = Math.Max(floor, Floor(census));
                             if ((n < floor && floor > floorAtStart)
                                 || MachineClaims.IsHeld(MachineClaims.LegacyOwnerPipeName(n))
@@ -339,13 +341,15 @@ internal sealed class ControllerLease : IDisposable
 
     /// <summary>Claim a keyed identity, or say who holds it. After a wait
     /// for a sweep, <paramref name="census"/> is taken again: the sweep has
-    /// changed what is present.</summary>
+    /// changed what is present. This create holds the claim by then, and the
+    /// census leaves it out, so a device the sweep could not remove reads as
+    /// the closed program's and not as a running one's.</summary>
     private static SafeFileHandle ClaimIdentity(DeviceIdentity identity, string key, ref OwnerCensus census)
     {
         string name = MachineClaims.IdentityPipeName(identity.Token);
         SafeFileHandle? claim = MachineClaims.TryClaim(name);
         if (claim == null && (claim = ClaimAfterSweep(identity.Token, name)) != null)
-            census = OwnerCensus.Take();
+            census = OwnerCensus.TakeHolding(name);
         if (claim == null)
         {
             var holder = MachineClaims.LiveHolderOf(identity.Token);

@@ -113,9 +113,9 @@ internal static partial class Program
         }
 
         Check("OF13: OwnerCensus.Build, reading ledger holders, DeviceParametersOpener and IndicesInUse exist",
-              record != null && build != null && build.GetParameters().Length == 6 && opener != null && inUse != null,
+              record != null && build != null && build.GetParameters().Length == 7 && opener != null && inUse != null,
               build == null ? "no Build" : $"Build takes {build.GetParameters().Length} parameters");
-        if (record == null || build == null || build.GetParameters().Length != 6 || opener == null || inUse == null) return;
+        if (record == null || build == null || build.GetParameters().Length != 7 || opener == null || inUse == null) return;
 
         const string root = @"Software\HIDMaestroCoexistOF13";
         const string enumPath = root + @"\Enum";
@@ -163,7 +163,7 @@ internal static partial class Program
             }
             object BuildWith(Array records, Func<int, bool> legacyOn, (int Pid, int Index)[] holders, Array? recordsAfter, params string[] ids) =>
                 build.Invoke(null, new[] { (object)ids, open, records, legacyOn,
-                    (Func<IEnumerable<(int Pid, int Index)>>)(() => holders), RecordsRead(recordsAfter ?? records) })!;
+                    (Func<IEnumerable<(int Pid, int Index)>>)(() => holders), RecordsRead(recordsAfter ?? records), null })!;
             // The same with the two reads as calls whose answers depend on
             // what was called before, as on a machine where another program
             // writes or deletes its record and holders between them.
@@ -176,7 +176,7 @@ internal static partial class Program
             }
             object BuildCalls(Func<(int Pid, int Index)[]> holders, Func<Array> recordsAfter, params string[] ids) =>
                 build.Invoke(null, new[] { (object)ids, open, noRecords, (Func<int, bool>)(_ => false),
-                    (Func<IEnumerable<(int Pid, int Index)>>)(() => holders()), RecordsCall(recordsAfter) })!;
+                    (Func<IEnumerable<(int Pid, int Index)>>)(() => holders()), RecordsCall(recordsAfter), null })!;
             object Build(Func<int, bool> legacyOn, params string[] ids) => BuildWith(noRecords, legacyOn, Array.Empty<(int, int)>(), null, ids);
             // One record of this release's, its owner live or not, listing a
             // controller on transport index 3, owned by process pid.
