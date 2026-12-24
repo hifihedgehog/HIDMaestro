@@ -76,7 +76,10 @@
 //      one program that has already cleaned up: the old devices go before
 //      the new ones are made. A wireless Xbox 360 pad made over a wired one
 //      reads as wireless in XInput, though both companions have one device
-//      ID.
+//      ID. Last, a killed program's Xbox Bluetooth pad that another program
+//      has open: a create of the same pad under its key makes the pad again,
+//      and the new one answers HID calls and XInput. "heldpad" runs that part
+//      alone.
 //   N. A running program's controller whose devices are not present yet
 //      holds an older driver: InstallDriver adds its own beside it and
 //      removes nothing, and once that program is gone finds it current.
@@ -301,6 +304,22 @@ internal static partial class Program
             Clean(startNext: false);
             return rc;
         }
+        if (args.Length > 0 && args[0] == "heldpad")
+        {
+            OemSnapshot.RestoreLeft();
+            Clean(startNext: false);
+            ReadMachineBackend();
+            Console.WriteLine();
+            if (NotOnThisBackend('M') is { } condition) Console.WriteLine($"  [SKIP] M4: {condition}");
+            else
+            {
+                try { SectionMHeldPad(); }
+                catch (Exception ex) { Check("M4 ran to the end", false, $"{ex.GetType().Name}: {ex.Message}"); }
+                Clean(startNext: false);
+            }
+            Console.WriteLine($"=== {s_total - s_failures}/{s_total} checks passed ===");
+            return s_failures == 0 ? 0 : 1;
+        }
         if (args.Length > 1 && args[0] == "phantomtimes")
         {
             Clean(startNext: false);
@@ -325,7 +344,7 @@ internal static partial class Program
             ('J', "a killed program's record and a running program's controller", SectionJ),
             ('K', "a keyless program started again after a crash", SectionK),
             ('L', "a killed program that only created composites", SectionL),
-            ('M', "a closed program's devices under a key another create takes", () => { SectionM(); SectionMOtherKinds(); }),
+            ('M', "a closed program's devices under a key another create takes", () => { SectionM(); SectionMOtherKinds(); SectionMHeldPad(); }),
             ('N', "an older driver and a create in flight", SectionN),
             ('O', "removing the packages while another program runs", SectionO),
             ('P', "a create after another program removed the driver", SectionP),
@@ -1443,6 +1462,120 @@ internal static partial class Program
         {
             using var k = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\{instanceId}");
             return k?.GetValue("UpperFilters") as string[] ?? Array.Empty<string>();
+        }
+    }
+
+    /// <summary>M4. A killed program's Xbox Series pad over Bluetooth, which
+    /// another program still has open, and a create of the same pad under the
+    /// same key in a program whose first cleanup has already run. The pad is
+    /// a software device with one device ID for both programs. Through 2.4.2
+    /// the create kept the pad it found and restarted it. Windows refuses
+    /// that while a program has the pad open and does not watch for its
+    /// removal, and the pad's HID calls then fail with
+    /// ERROR_DEVICE_NOT_CONNECTED (measured on a companion restart,
+    /// 2026-11-25). The create now closes the old pad, which no open handle
+    /// refuses, and makes its own.
+    ///
+    /// <para>The probe is the program that has the pad open: a HID handle
+    /// with a read pending and no removal watch, and XInput, polled. Its read
+    /// ends when the old pad goes. The new pad has to answer
+    /// HidD_GetAttributes, HidD_GetPreparsedData and XInput with the new
+    /// program's input. The control at the end asks Windows to restart the
+    /// new pad while the probe has it open in the same way, and Windows has
+    /// to refuse. What the pad answers after that is printed and not judged,
+    /// since it is Windows' own behavior. The dispose removes the pad while
+    /// the probe still has it open.</para></summary>
+    static void SectionMHeldPad()
+    {
+        const string profile = "xbox-series-xs-bt", key = "coexist-m4";
+        string token = IdentityToken(key);
+        using var nu = PeerProcess.Start("M4-new");
+        string first = nu.Send("create ds4 - coexist-m4-first");
+        if (!Ok(first)) { Check("M4: the program's first create, whose cleanup runs once", false, first); return; }
+        nu.Send("dispose");
+
+        string instance;
+        string? index;
+        HidCapture? held = null, own = null;
+        try
+        {
+            using (var dead = PeerProcess.Start("M4-killed"))
+            {
+                string r = dead.Send($"create profile {profile} {key}");
+                index = PeerProcess.Field(r, "transport");
+                instance = PeerProcess.Field(r, "instance") ?? "none";
+                if (!Ok(r) || instance == "none") { Check($"M4: {profile} in the program to be killed", false, r); return; }
+                string? path = PadHid(instance);
+                held = path == null ? null : HidCapture.Open(path);
+                dead.Send("stream 0 0.95 125 0");
+                string xinput = Slot();
+                Check("M4: control: the probe has the first program's pad open, and XInput reads its input", held != null && xinput.StartsWith("slot", StringComparison.Ordinal),
+                      $"{instance}, {path ?? "no HID interface"}, {xinput}");
+                if (held == null) return;
+                dead.Kill();
+            }
+            // Its input section keeps the last frame, so XInput can go on
+            // reading that until the pad goes.
+            Check("M4: the killed program's pad is still there, and the probe still has it open", Native.IsStarted(instance) && !held.Broken,
+                  $"{Native.StatusOf(instance)}, read error {held.ReadError}");
+
+            string cn = nu.Send($"create profile {profile} {key}");
+            var now = Native.PresentNamed(token);
+            Check("M4: a create of the same pad under its key succeeds on its index, with one device of the key",
+                  Ok(cn) && PeerProcess.Field(cn, "transport") == index && now.Count == 1 && string.Equals(now[0], instance, StringComparison.OrdinalIgnoreCase),
+                  $"index {index} before; {(now.Count == 0 ? "none" : string.Join(" + ", now))}; {cn}");
+            if (!Ok(cn)) return;
+            Check("M4: the old pad went, so the probe's read on it ended", WaitFor(() => held.Broken, ScaledMs(10_000)), $"read error {held.ReadError}");
+
+            string? newPath = PadHid(instance);
+            var ids = newPath == null ? null : Native.HidAttributes(newPath);
+            own = newPath == null ? null : HidCapture.Open(newPath);
+            Check("M4: the new pad's HID child is started and answers HidD_GetAttributes and HidD_GetPreparsedData",
+                  ids == ((ushort)0x045E, (ushort)0x0B13) && own != null && Native.Subtree(instance).All(Native.IsStarted),
+                  $"{newPath ?? "no HID interface"}, {(ids is { } i ? $"{i.Vid:X4}:{i.Pid:X4}" : "no attributes")}, {(own == null ? "no preparsed data" : "preparsed data")}, " +
+                  string.Join(" + ", Native.Subtree(instance).Select(id => $"{id} {Native.StatusOf(id)}")));
+            nu.Send("stream 0 0.95 125 0");
+            string reads = Slot();
+            Check("M4: XInput reads the new program's input through the new pad", reads.StartsWith("slot", StringComparison.Ordinal), reads);
+            if (own == null || newPath == null) return;
+
+            var clock = Stopwatch.StartNew();
+            bool restarted = Y.RestartDevice(instance);
+            Check("M4: control: with the probe having it open that way, Windows refuses to restart the new pad", !restarted, $"{(restarted ? "restarted" : "refused")} after {clock.ElapsedMilliseconds} ms");
+            Console.WriteLine($"    after that the pad {(Native.HidAttributes(newPath) == null ? "fails" : "answers")} HidD_GetAttributes, {Native.StatusOf(instance)}");
+
+            nu.Send("dispose");
+            var after = Native.PresentNamed(token);
+            Check("M4: the dispose removes the pad while the probe has it open", after.Count == 0, string.Join(" + ", after));
+        }
+        finally
+        {
+            held?.Dispose();
+            own?.Dispose();
+            ReleaseXInputHandles();
+        }
+
+        // The HID interface under the pad, waited for as long as an install
+        // of its child can take.
+        static string? PadHid(string parent)
+        {
+            string? path = null;
+            WaitFor(() => (path = Native.Subtree(parent).Skip(1).SelectMany(c => Native.InterfaceList(Native.HidGuid, c)).FirstOrDefault()) != null, ScaledMs(30_000));
+            return path;
+        }
+
+        // The XInput slot that carries a peer's stream, or why there is none.
+        static string Slot()
+        {
+            int slot = -1;
+            WaitFor(() =>
+            {
+                for (uint s = 0; s < 4; s++)
+                    if (Native.XInputGetState(s, out var st) == 0 && st.Gamepad.sThumbLX > 25000 && (st.Gamepad.wButtons & 0x1000) != 0)
+                    { slot = (int)s; return true; }
+                return false;
+            }, ScaledMs(30_000));
+            return slot >= 0 ? $"slot {slot}" : "no XInput slot carries it";
         }
     }
 

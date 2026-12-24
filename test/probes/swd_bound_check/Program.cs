@@ -229,6 +229,9 @@ internal static class Program
               $"success {k.Success}, id {k.InstanceId ?? "none"}, {kms} ms, {kruns.Count} helper run(s), gone {kgone}");
     }
 
+    const string GoesWithTheHelper =
+        "The device's lifetime is Handle, so the end of the helper's process closes the handle, which removes the device.";
+
     static void CaseB2()
     {
         var (hr, cause, ms, runs) = RemoveWith("SWDBOUND_BR", Script(Started, Created, Sleep(120_000), Exit(0)));
@@ -251,6 +254,13 @@ internal static class Program
         Check($"B2: a remove whose helper set the Handle lifetime and hangs in its close (issue #18) -> done once the {S(Close)} close bound passed, the helper stopped",
               khr == 0 && kcause == kexpected && kms >= Close && kruns.Count == 1 && kgone,
               $"0x{khr:X8}, {kms} ms, {kruns.Count} helper run(s), gone {kgone}, cause \"{kcause}\"");
+
+        // Between the two lines the lifetime is Handle already.
+        var (hhr, hcause, _, hruns) = RemoveWith("SWDBOUND_HR", Script(Started, Created, Enumerated, Handle, Sleep(120_000), Exit(0)));
+        string hexpected = $"hmswd.exe was still running, after setting the device's lifetime to Handle, when the SDK's bound of {S(oldRemoveBound)} ran out, " +
+                           $"and was stopped. {GoesWithTheHelper}";
+        Check($"B2: a remove whose helper set the Handle lifetime and never says it closes -> stopped at the {S(oldRemoveBound)} bound and done, since the end of its process closes the handle",
+              hhr == 0 && hcause == hexpected && hruns.Count == 1 && Gone(hruns[0]), $"0x{hhr:X8}, {hruns.Count} helper run(s), cause \"{hcause}\"");
     }
 
     static void CaseC()
@@ -295,6 +305,10 @@ internal static class Program
             ("exit 5, SwDeviceSetLifetime's HRESULT", Script(Started, Created, Enumerated, "err:ERR SwDeviceSetLifetime: 0x80070032", Closing(5), Exit(5)),
              unchecked((int)0x80070032),
              "SwDeviceSetLifetime failed (hmswd.exe exit code 5, \"ERR SwDeviceSetLifetime: 0x80070032\"). The device's lifetime is still ParentPresent, so it stays."),
+            ("a crash, 0xC0000005, before the Handle lifetime", Script(Started, Created, Exit(unchecked((int)0xC0000005))), E_FAIL,
+             "hmswd.exe exited with code 0xC0000005 (no output)."),
+            ("a crash, 0xC0000005, after it, which removes the device", Script(Started, Created, Enumerated, Handle, Exit(unchecked((int)0xC0000005))), 0,
+             $"hmswd.exe exited with code 0xC0000005 (no output). {GoesWithTheHelper}"),
         };
         for (int n = 0; n < removes.Length; n++)
         {

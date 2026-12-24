@@ -38,11 +38,19 @@ internal sealed class ControllerLease : IDisposable
     /// one older than v1.12.0 that cannot be known, as the lease's census
     /// found them, or null. The create removes them before it makes its own
     /// (<see cref="OwnerSweep.RemoveLeftover"/>), an XUSB companion among
-    /// them, all but a prior life of its own parent, which goes at the
-    /// registration gate. They are named here because no later census can
+    /// them, all but a prior life of its own parent under ROOT, which goes at
+    /// the registration gate. They are named here because no later census can
     /// tell them: once this create's own entry lists the identity, its
     /// devices read as this process's.</summary>
     internal OwnerCensus.DeviceGroup? Leftover { get; init; }
+
+    /// <summary>Set by a dispose, or a failed create, that kept this lease
+    /// because a device of its controller stayed in the tree
+    /// (<see cref="DeviceManager.RemovalsLeftHere"/>). The next create in
+    /// this process gives the lease back when that device has gone
+    /// (<see cref="ReleaseGone"/>), and a create of the same key asks one
+    /// that has not to go once more (<see cref="ReleaseStayed"/>).</summary>
+    internal bool DevicesStayed { get; set; }
 
     private SafeFileHandle? _indexClaim;
     private SafeFileHandle? _identityClaim;
@@ -82,6 +90,7 @@ internal sealed class ControllerLease : IDisposable
         try
         {
             OwnerCensus census = OwnerCensus.Take();
+            if (ReleaseGone(census)) census = OwnerCensus.Take();
             if (keyed)
             {
                 keyedIdentity = KeyedIdentity(identityKey!, slot, census);
@@ -372,13 +381,15 @@ internal sealed class ControllerLease : IDisposable
         SafeFileHandle? claim = MachineClaims.TryClaim(name);
         if (claim != null ? ReadsAsRunning(census, identity.Token) : (claim = ClaimAfterSweep(identity.Token, name)) != null)
             census = OwnerCensus.TakeHolding(name);
+        if (claim == null && ReleaseStayed(identity.Token, census) && (claim = MachineClaims.TryClaim(name)) != null)
             census = OwnerCensus.TakeHolding(name);
         if (claim == null)
         {
             var holder = MachineClaims.LiveHolderOf(identity.Token);
             string message = holder is { Self: true }
                 ? $"Identity key '{key}' is in use by a controller of this process. Dispose that controller first. " +
-                  "A controller whose context was dropped without Dispose keeps its key until this process exits: " +
+                  "A controller whose context was dropped without Dispose keeps its key until this process exits, and one whose device " +
+                  "stayed when it was disposed keeps it until a create finds that device gone: " +
                   "create this one with another key, or dispose the context before dropping it."
                 : $"Identity key '{key}' is in use by {(holder == null ? "a running program" : MachineClaims.Describe(holder))}. " +
                   "Dispose that controller first, or create this one with another key.";
@@ -404,6 +415,47 @@ internal sealed class ControllerLease : IDisposable
                 $"identity key '{key}'", null);
         }
         return claim;
+    }
+
+    /// <summary>Gives back every lease a dispose of this process kept
+    /// (<see cref="DevicesStayed"/>) whose identity has no present device any
+    /// more, so its transport index is free again, and with it the identity
+    /// of a keyless controller on that index. True when one went back:
+    /// <paramref name="census"/> read it as this process's.</summary>
+    internal static bool ReleaseGone(OwnerCensus census)
+    {
+        List<ControllerLease> gone;
+        lock (s_live)
+            gone = s_live.Where(l => l.DevicesStayed
+                && !census.Devices.Any(g => string.Equals(g.Key, l.Identity.Token, StringComparison.OrdinalIgnoreCase))).ToList();
+        foreach (var lease in gone)
+        {
+            DeviceOrchestrator.LogDiag($"    the device that kept {lease.Identity.Token} on transport index {lease.TransportIndex} after its dispose has gone, so its lease goes back");
+            lease.Dispose();
+        }
+        return gone.Count > 0;
+    }
+
+    /// <summary>Gives back the lease a dispose of this process kept for
+    /// <paramref name="token"/> (<see cref="DevicesStayed"/>), once the
+    /// devices that stayed are gone. They are removed here once more, under
+    /// the claims the lease holds, as the next program's sweep removes them
+    /// after this process has ended. False when no lease was kept, when a
+    /// v1.12.0 program, which takes no claim, runs on an index one of them
+    /// records, so the device there can be its own, or when a device is still
+    /// in the tree. The lease stays then.</summary>
+    internal static bool ReleaseStayed(string token, OwnerCensus census)
+    {
+        ControllerLease? kept;
+        lock (s_live)
+            kept = s_live.FirstOrDefault(l => l.DevicesStayed && string.Equals(l.Identity.Token, token, StringComparison.OrdinalIgnoreCase));
+        if (kept == null) return false;
+        var stayed = census.Devices.Find(g => string.Equals(g.Key, token, StringComparison.OrdinalIgnoreCase));
+        if (stayed?.LegacyHeldIndex() != null) return false;
+        if (stayed != null && !OwnerSweep.RemoveStayed(stayed, kept.TransportIndex)) return false;
+        DeviceOrchestrator.LogDiag($"    the device that kept {token} after its dispose is gone, so its lease goes back to this create");
+        kept.Dispose();
+        return true;
     }
 
     /// <summary>Whether <paramref name="group"/>'s program can be a v1.12.0

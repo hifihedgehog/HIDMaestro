@@ -1415,8 +1415,9 @@ public static partial class DeviceManager
     /// <item>The naming writes on a controller's own devnodes after its
     /// registration's hold (DeviceProperties). Its identity claim keeps
     /// other programs' removals off them.</item>
-    /// <item>RestartDevice's CM_Disable_DevNode and CM_Enable_DevNode, on a
-    /// controller's own devnodes in every other call the SDK makes. They
+    /// <item>RestartDevice's CM_Disable_DevNode and CM_Enable_DevNode, on the
+    /// devnodes of a controller being created: its ROOT parent, and an XUSB
+    /// companion whose interface has not come. They
     /// take the devnode's children out of the tree and bring them back, and
     /// create or delete no record. RestartDevice is public, and a program's
     /// own call of it takes no lock.</item>
@@ -1808,14 +1809,49 @@ public static partial class DeviceManager
     internal static long LockTakesRefusedHere => t_lockTakesRefused;
 
     /// <summary>Removals this thread made that left a device in the tree,
-    /// with its records, because a program refused the removal query and no
-    /// surprise removal took the device down (RemoveDevice). A dispose
+    /// with its records: a ROOT or HID device whose removal query a program
+    /// refused and no surprise removal took down (RemoveDevice), and a
+    /// software device still there at the end of a teardown
+    /// (<see cref="DeviceOrchestrator.SettleSoftwareDevices"/>). A dispose
     /// compares it before and after its teardown and keeps its lease, so the
     /// record names the device for the next sweep.</summary>
     [ThreadStatic] private static long t_removalsLeft;
 
     /// <inheritdoc cref="t_removalsLeft"/>
     internal static long RemovalsLeftHere => t_removalsLeft;
+
+    /// <summary>Counts a software device a teardown could not
+    /// remove.</summary>
+    internal static void CountRemovalLeft() => t_removalsLeft++;
+
+    /// <summary>The software device whose close last failed on this thread,
+    /// and why.</summary>
+    [ThreadStatic] private static (string Id, string Cause)? t_closeFailure;
+
+    /// <summary>Why this thread's last close of a software device left
+    /// <paramref name="instanceId"/> in place, or null when that close
+    /// started its removal or was another device's.</summary>
+    internal static string? CloseFailureOf(string instanceId) =>
+        t_closeFailure is { } f && string.Equals(f.Id, instanceId, StringComparison.OrdinalIgnoreCase) ? f.Cause : null;
+
+    /// <summary>The close that removes a software device
+    /// (<see cref="SwdDeviceFactory.Remove(string, out string)"/>). True once
+    /// its removal is under way or done. A failed close leaves the device
+    /// with no removal to wait for, so its test looks once, and its reason
+    /// is kept for the caller (<see cref="CloseFailureOf"/>).</summary>
+    static bool CloseSoftwareDevice(string instanceId, RemovalCalls? calls, out int hr)
+    {
+        t_closeFailure = null;
+        string cause;
+        if (calls?.Close is { } close)
+        {
+            hr = close(instanceId);
+            cause = $"Its close failed with 0x{hr:X8}.";
+        }
+        else hr = SwdDeviceFactory.Remove(instanceId, out cause);
+        if (hr != 0) t_closeFailure = (instanceId, cause);
+        return hr == 0;
+    }
 
     private static LockWaitBudget? s_exitLockBudget;
 
@@ -2554,7 +2590,10 @@ public static partial class DeviceManager
     /// again on a schedule from a background thread, and a sweep on a
     /// caller's thread leaves it without asking. A dispose, a create's
     /// removal of a prior life or rival and the full cleanup always ask, and
-    /// hand nothing to it.</summary>
+    /// hand nothing to it. A software device's close is refused by no
+    /// program. One that failed, as when hmswd.exe was stopped at its bound,
+    /// is held and made again the same way, under the lock, as every close
+    /// is.</summary>
     internal interface IRefusalMemory
     {
         /// <summary>True when this removal leaves the devnode and its records
@@ -2564,11 +2603,13 @@ public static partial class DeviceManager
         bool Leaves(string instanceId, string state);
 
         /// <summary>A program refused the devnode's removal, and its driver
-        /// did not fail it. <paramref name="state"/> is its state after the
-        /// refusal, null once it has left the tree.</summary>
+        /// did not fail it, or a software device's close left it in the tree.
+        /// <paramref name="state"/> is its state after that, null once it has
+        /// left the tree.</summary>
         void Refused(string instanceId, string? state);
 
-        /// <summary>The devnode and its record are gone.</summary>
+        /// <summary>The devnode is gone, and its record with it, except a
+        /// software device's, which its close keeps.</summary>
         void Removed(string instanceId);
 
         /// <summary>True for a retry's own removal, which asks outside the
@@ -2878,6 +2919,15 @@ public static partial class DeviceManager
         if (!isSwdParent && !Down(instanceId, calls)
             && !AskToGo(instanceId, parent, childIds, failDevice, refusals, calls, outsideLock: false))
             return KeepLeft(parent, out removed);
+        // A sweep leaves a software device whose close failed before to the
+        // retry too.
+        if (isSwdParent && !fast && refusals != null
+            && DevnodeState(instanceId, calls) is { } now && refusals.Leaves(instanceId, now))
+        {
+            DeviceOrchestrator.LogDiag($"      {instanceId} stays with its record: its close failed before, and the retry closes it again on its schedule");
+            parent.Begin();
+            return KeepLeft(parent, out removed);
+        }
 
         // For SWD parents that are PHANTOM-only (registry residue, no live
         // devnode), skip the hmswd.exe roundtrip: there's no live device
@@ -2913,7 +2963,7 @@ public static partial class DeviceManager
             // sweep below remains as belt-and-braces for survivors.
             var swFastSw = System.Diagnostics.Stopwatch.StartNew();
             int hrFast = 0;
-            closeOutcome = parent.Step(() => { hrFast = calls?.Close(instanceId) ?? SwdDeviceFactory.Remove(instanceId); return true; },
+            closeOutcome = parent.Step(() => CloseSoftwareDevice(instanceId, calls, out hrFast),
                                        uninstalls: false, parentBudget);
             DeviceOrchestrator.LogDiag(
                 $"      SwdDeviceFactory.Remove({instanceId}) hr=0x{hrFast:X8} " +
@@ -2958,8 +3008,10 @@ public static partial class DeviceManager
             // own while the cascade may still be removing it, and is held for
             // the parent's REMOVED instead (SubtreeChildren). When Windows
             // refused the close's registration, each survivor registers its
-            // own at its call, one at a time.
-            parentOutcome = parent.Step(() => { hr = calls?.Close(instanceId) ?? SwdDeviceFactory.Remove(instanceId); return true; },
+            // own at its call, one at a time. A close that failed started no
+            // removal, so it gets no budget. Through 2.4.2 it got the
+            // caller's, 120 s under the PnP lock for a device that stayed.
+            parentOutcome = parent.Step(() => CloseSoftwareDevice(instanceId, calls, out hr),
                                         uninstalls: false, timeoutMs);
             goneAfterDif = parentOutcome != RemovalOutcome.NotGone;
             DeviceOrchestrator.LogDiag($"      SwdDeviceFactory.Remove({instanceId}) hr=0x{hr:X8} confirmed_offline={goneAfterDif} after {swSw.ElapsedMilliseconds}ms");
@@ -3024,6 +3076,10 @@ public static partial class DeviceManager
             else if (parentOutcome == RemovalOutcome.Pending)
                 parentOutcome = RemovalOutcome.Removed;
             goneAfterDif = parentOutcome != RemovalOutcome.NotGone;
+            // Its record stays either way, so whether it is gone is told by
+            // the tree.
+            if (goneAfterDif) refusals?.Removed(instanceId);
+            else refusals?.Refused(instanceId, DevnodeState(instanceId, calls));
         }
         else
         {
@@ -3410,6 +3466,12 @@ public static partial class DeviceManager
 
     /// <summary>
     /// Restarts a device by disabling and re-enabling it. No process spawning.
+    /// False when it is not in the tree or Windows refused the disable, as it
+    /// does after about 5.5 s while a program has the device or its HID child
+    /// open. On the development laptop on 2026-11-25 such a refusal left a
+    /// HID child whose HID calls failed with ERROR_DEVICE_NOT_CONNECTED. So
+    /// an xinputhid pad or a mouse is never restarted. It is closed and made
+    /// again (DeviceOrchestrator.CreateSoftwareParent).
     /// </summary>
     public static bool RestartDevice(string instanceId)
     {
@@ -3419,12 +3481,15 @@ public static partial class DeviceManager
         // removal event follows it. Wait until the device has left the
         // started state, checked at once and every 2 ms, capped at 5 s. A
         // refused disable has nothing to wait for.
-        if (CM_Disable_DevNode(devInst, 0) == CR_SUCCESS)
+        uint disabled = CM_Disable_DevNode(devInst, 0);
+        if (disabled == CR_SUCCESS)
             WaitUntil(() => !IsStarted(instanceId), NeverSignaled, 5000, recheckMs: 2);
+        else
+            DeviceOrchestrator.LogDiag($"      {instanceId} was not restarted: Windows refused to disable it (CR {disabled})");
         // Re-locate (may have become phantom after disable)
         CM_Locate_DevNodeW(out devInst, instanceId, 1); // phantom flag
         CM_Enable_DevNode(devInst, 0);
-        return true;
+        return disabled == CR_SUCCESS;
     }
 
     /// <summary>

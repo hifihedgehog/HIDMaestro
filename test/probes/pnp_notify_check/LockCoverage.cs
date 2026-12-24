@@ -58,7 +58,7 @@ internal static class LockCoverage
     /// in the caller is not enough: the call must sit inside the hold.</summary>
     static readonly string[] HeldCalls = { "RestartDevice(" };
 
-    static readonly HashSet<string> UnderLockOnly = new() { "DifRemoveDevice", "DisableAndUninstall", "RemoveDeviceLocked", "AddWithInstall", "RemoveRecordLocked" };
+    static readonly HashSet<string> UnderLockOnly = new() { "DifRemoveDevice", "DisableAndUninstall", "RemoveDeviceLocked", "CloseSoftwareDevice", "AddWithInstall", "RemoveRecordLocked" };
 
     // A call passed as a delegate to a helper that runs it under the lock
     // it takes itself: RemovePhantom runs each phantom's uninstall, and
@@ -81,9 +81,9 @@ internal static class LockCoverage
         // RestartDevice's disable and enable.
         ("CM_Disable_DevNode(", "RestartDevice", "RestartDevice's CM_Disable_DevNode and CM_Enable_DevNode"),
         ("CM_Enable_DevNode(", "RestartDevice", "RestartDevice's CM_Disable_DevNode and CM_Enable_DevNode"),
-        // RestartDevice on a controller's own devnodes.
-        ("RestartDevice(", "CreateGamepadCompanion", "RestartDevice's CM_Disable_DevNode and CM_Enable_DevNode"),
-        ("RestartDevice(", "CreateXusbCompanion", "RestartDevice's CM_Disable_DevNode and CM_Enable_DevNode"),
+        // RestartDevice on a new controller's own ROOT parent. The XUSB
+        // companion's restart goes through DeviceOrchestrator.CompanionRestart,
+        // a field that names no call.
         ("RestartDevice(", "SetupControllerCore", "RestartDevice's CM_Disable_DevNode and CM_Enable_DevNode"),
         // The driver package removal.
         ("/uninstall /force", "DeletePackage", "/uninstall /force"),

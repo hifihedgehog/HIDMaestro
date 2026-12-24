@@ -495,8 +495,15 @@ internal static class SwdDeviceFactory
     /// was removed. Thrown before any wait, so a create that removes a rival
     /// or a stale companion fails at once with the reason, and a teardown
     /// logs it and goes on.</exception>
-    public static int Remove(string instanceId)
+    public static int Remove(string instanceId) => Remove(instanceId, out _);
+
+    /// <summary><see cref="Remove(string)"/>, with
+    /// <paramref name="cause"/> saying why the device stays when the answer
+    /// is not 0. Then no removal is under way, and nothing is gained by
+    /// waiting for one.</summary>
+    internal static int Remove(string instanceId, out string cause)
     {
+        cause = "Its ID is not a software device's.";
         if (instanceId == null) return E_INVALIDARG;
 
         // instanceId format: SWD\<enumerator>\<suffix>
@@ -520,6 +527,7 @@ internal static class SwdDeviceFactory
 
         using (var regKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(regPath))
         {
+            cause = "";
             if (regKey == null) return 0; // already gone: nothing to remove
             hwIds       = regKey.GetValue("HardwareID") as string[]    ?? Array.Empty<string>();
             compatIds   = regKey.GetValue("CompatibleIDs") as string[] ?? Array.Empty<string>();
@@ -532,10 +540,13 @@ internal static class SwdDeviceFactory
             if (string.IsNullOrWhiteSpace(description)) description = "HIDMaestro Device";
 
             if (cidStr == null || !Guid.TryParse(cidStr, out containerId))
-                return E_FAIL; // no container, can't reconnect
+            {
+                cause = "Its record has no container ID, so hmswd.exe cannot reconnect to it.";
+                return E_FAIL;
+            }
         }
 
-        return RemoveWith(enumerator, suffix, containerId, hwIds, compatIds, description, out _);
+        return RemoveWith(enumerator, suffix, containerId, hwIds, compatIds, description, out cause);
     }
 
     /// <summary>Run hmswd.exe's remove on the device the arguments name and
@@ -581,9 +592,13 @@ internal static class SwdDeviceFactory
     /// The exit codes are hmswd.c's: 1 refused arguments, 2 SwDeviceCreate's
     /// HRESULT, 3 its own wait for the reconnect's callback, 5
     /// SwDeviceSetLifetime's HRESULT. With 2, 3 and 5 the device's lifetime
-    /// is still ParentPresent, so it stays.</summary>
+    /// is still ParentPresent, so it stays. A helper that ended any other way
+    /// after STEP LIFETIME HANDLE, stopped or crashed, counts as removed: the
+    /// end of its process closes the handle, which removes the
+    /// device.</summary>
     internal static int RemoveAnswer(HelperRun run, int boundMs, out string cause)
     {
+        const string GoesWithTheHelper = "The device's lifetime is Handle, so the end of the helper's process closes the handle, which removes the device.";
         string closeNote = "";
         int code;
         switch (run.End)
@@ -592,15 +607,20 @@ internal static class SwdDeviceFactory
                 cause = $"hmswd.exe could not be run: {run.StartError}";
                 return run.StartHr;
             case HelperEnd.StoppedAtBound:
-                cause = $"hmswd.exe was still running, {Where(run.LastStep)}, when the SDK's bound of {Seconds(boundMs)} ran out, " +
-                        "and was stopped. The device's lifetime is still ParentPresent, so it stays.";
+                cause = $"hmswd.exe was still running, {Where(run.LastStep)}, when the SDK's bound of {Seconds(boundMs)} ran out, and was stopped. ";
+                if (run.LastStep == LifetimeHandleStep)
+                {
+                    cause += GoesWithTheHelper;
+                    return 0;
+                }
+                cause += "The device's lifetime is still ParentPresent, so it stays.";
                 return WaitTimeoutHr;
             case HelperEnd.StoppedInClose:
                 closeNote = $" Its SwDeviceClose had not returned after {Seconds(TimeoutScale.Apply(HelperCloseMs))}, and it was stopped.";
                 code = run.ClosingCode ?? E_FAIL;
                 if (code == 0)
                 {
-                    cause = closeNote.TrimStart() + " The device's lifetime is Handle, so the end of the helper's process closes the handle, which removes the device.";
+                    cause = closeNote.TrimStart() + " " + GoesWithTheHelper;
                     return 0;
                 }
                 break;
@@ -629,9 +649,18 @@ internal static class SwdDeviceFactory
                 return ParsedHr(err) ?? E_FAIL;
             default:
                 cause = $"hmswd.exe exited with code 0x{code:X8} ({Shown(err)}).{closeNote}";
+                if (run.LastStep is LifetimeHandleStep or "CLOSING 0")
+                {
+                    cause += " " + GoesWithTheHelper;
+                    return 0;
+                }
                 return E_FAIL;
         }
     }
+
+    /// <summary>The step a remove prints once the device's lifetime is
+    /// Handle (driver\hmswd\hmswd.c, "Steps").</summary>
+    private const string LifetimeHandleStep = "LIFETIME HANDLE";
 
     // ── helper extraction ────────────────────────────────────────────────
 

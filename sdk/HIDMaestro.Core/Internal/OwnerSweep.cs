@@ -608,8 +608,8 @@ internal static class OwnerSweep
     /// device failed by its driver through the remove event of the index
     /// that node is on (DeviceManager.RemoveDevice). An index is this
     /// removal's to fail when <paramref name="holds"/> says so: a sweep and
-    /// removal's to fail when <paramref name="holds"/> says so: a sweep and
-    /// the exit handler hold the claim of each.
+    /// the exit handler hold the claim of each, and the removal of a device a
+    /// dispose left that of its lease's index.
     /// A refusal that leaves the device goes to
     /// <paramref name="refusals"/>: a sweep's, which the retry asks again
     /// (<see cref="RefusalRetry"/>), or the exit's, null.</para></summary>
@@ -646,11 +646,20 @@ internal static class OwnerSweep
         return AllGone(removed);
     }
 
+    /// <summary>Removes again the devices a dispose of this process left on
+    /// <paramref name="index"/>, whose claims its kept lease holds
+    /// (<see cref="ControllerLease.ReleaseStayed"/>). True once they are
+    /// gone.</summary>
+    internal static bool RemoveStayed(OwnerCensus.DeviceGroup group, int index) =>
+        RemoveGroup(group, refusals: null, n => n == index);
+
     /// <summary>Removes the devices a closed program left under the identity
     /// a create has just leased (<see cref="ControllerLease.Leftover"/>),
-    /// except the one under <paramref name="ownParent"/>, the ID the create
-    /// gives its own parent, null when it makes none on the driver. That one
-    /// goes at the registration gate, as the parent's prior life.
+    /// except a ROOT device under <paramref name="ownParent"/>, the ID the
+    /// create gives its own parent, null when it makes none on the driver.
+    /// That one goes at the registration gate, as the parent's prior life. A
+    /// software device under that ID, an xinputhid pad's or a mouse's, goes
+    /// here, before the create counts the XInput slots in use.
     ///
     /// <para>An XUSB companion goes here, though the create's own has the
     /// same ID. The one left has the hardware IDs of the closed program's
@@ -678,14 +687,17 @@ internal static class OwnerSweep
     /// fail it, on the index the lease holds alone.</para></summary>
     /// <exception cref="HMResourceInUseException">Such a device is still
     /// there after its removal, as when a program has it open, or a v1.12.0
-    /// program runs on its index now. The create has made nothing.</exception>
+    /// program runs on its index now. The message says why when hmswd.exe
+    /// could not remove a software device. The create has made
+    /// nothing.</exception>
     /// <exception cref="InvalidOperationException">A software device's
     /// removal needs hmswd.exe, and it could not be staged or
     /// held.</exception>
     internal static void RemoveLeftover(OwnerCensus.DeviceGroup leftover, int leasedIndex, string? ownParent)
     {
         var ids = leftover.InstanceIds
-            .Where(id => !string.Equals(id, ownParent, StringComparison.OrdinalIgnoreCase))
+            .Where(id => !(id.StartsWith(@"ROOT\", StringComparison.OrdinalIgnoreCase)
+                           && string.Equals(id, ownParent, StringComparison.OrdinalIgnoreCase)))
             .OrderBy(id => id.StartsWith(@"ROOT\", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
             .ToList();
         if (ids.Count == 0) return;
@@ -709,13 +721,19 @@ internal static class OwnerSweep
             // whether the device is still there.
             if (!DeviceManager.InTree(id)) continue;
             DeviceOrchestrator.LogDiag($"      {id} survived removal; refusing to create beside it");
+            // No program refuses a software device's close, so one that
+            // stays was not closed, or Windows has not finished with it, as
+            // it can while a program has its HID child open.
+            string why = !id.StartsWith(@"SWD\", StringComparison.OrdinalIgnoreCase)
+                ? "The usual cause is a program that has it open: close that program, or create this controller with another key."
+                : DeviceManager.CloseFailureOf(id) is { } failure
+                    ? failure + " Create the controller again, or create it with another key."
+                    : "It was closed, and Windows had not finished removing it when the wait for that ended. " +
+                      "Close any program that has it open and create the controller again, or create it with another key.";
             string whose = leftover.Owner == OwnerCensus.Owner.Unknown
                 ? "which a program built on HIDMaestro 1.12.0 or older made under this controller's identity"
                 : "which a closed program left under this controller's identity";
-            throw new HMResourceInUseException(
-                $"The device {id}, {whose}, could not be removed. The usual cause is a program that has it open: " +
-                "close that program, or create this controller with another key.",
-                $"device {id}", null);
+            throw new HMResourceInUseException($"The device {id}, {whose}, could not be removed. {why}", $"device {id}", null);
         }
     }
 
@@ -1026,7 +1044,8 @@ internal static class OwnerSweep
         public Action<string> DeleteRecord = MachineClaims.DeleteRecord;
     }
 
-    /// <summary>A sweep's refused removals, asked again from a background
+    /// <summary>A sweep's refused removals, and its closes of software
+    /// devices that failed, asked again from a background
     /// thread: 5 s after the refusal, 30 s after that retry, 2 min after the
     /// next, then every 10 min (<see cref="ScheduleMs"/>), until the device
     /// is gone, its owner runs again or the process exits. A holder letting
@@ -1053,7 +1072,9 @@ internal static class OwnerSweep
     /// query, and the request that the driver fail the device, run outside
     /// the PnP lock under the group's claims (DeviceManager.AskOutsideLock),
     /// so no program's registration or removal waits for a holder that
-    /// refuses, and the records go under the lock once the device is down.
+    /// refuses, and the records go under the lock once the device is down. A
+    /// software device's close has no query and runs under the lock, as every
+    /// close does.
     /// The exit handler stops it before its own removals
     /// (<see cref="Stop"/>, <see cref="Join"/>).</para></summary>
     internal sealed class RefusalRetry : DeviceManager.IRefusalMemory
