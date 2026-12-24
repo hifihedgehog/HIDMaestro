@@ -2127,13 +2127,14 @@ ProcessSharedInput(_In_ PDEVICE_CONTEXT ctx)
      * the index, and no frame. v2.0.3 read it as one: SeenSeqNo became 0,
      * the cache took an all-zero report at SeqNo 0 (with LiveFeatureReport,
      * an empty answer), and a read parked got that report. This driver
-     * does all of it but the read: the polled reports and the SeqNos are
-     * v2.0.3's, so a program before 2.1.0 that starts next, counting from
-     * 0, has its first frame go out, a read that comes late parks instead
-     * of taking the last program's frame from the cache, and a polling
-     * caller no longer sees that program's last report, but no READ_REPORT
-     * completes with the all-zero one. A program before 2.1.0 stores 0 with
-     * its frame at every 2^31st frame, and that frame goes on. */
+     * does all of it but the read: the data lane's polled report and the
+     * SeqNos are v2.0.3's, so a program before 2.1.0 that starts next,
+     * counting from 0, has its first frame go out, a read that comes late
+     * parks instead of taking the last program's frame from the cache, and
+     * a polling caller no longer sees a report of that program's under any
+     * ID (LatestEnded), but no READ_REPORT completes with the all-zero one.
+     * A program before 2.1.0 stores 0 with its frame at every 2^31st frame,
+     * and that frame goes on. */
     BOOLEAN zeroed = seqNo == 0 && frame->DataSize == 0 && frame->ExtendedReportSize == 0;
     /* 2.1.0: a next program counting from 0 started since the last read
      * when, after a frame, the worker reads a zeroed section, a frame that
