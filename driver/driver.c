@@ -562,10 +562,10 @@ InputIdCached(_In_ PDEVICE_CONTEXT ctx, _In_ UCHAR id)
 }
 
 /* Room for the latest report of each input report ID, on a descriptor with
- * more than one. A report goes out at the length its descriptor declares,
- * and the data lane's report at InputReportByteLength under
- * FirstInputReportId, so that ID gets the larger of the two. The memory goes
- * with the device. */
+ * more than one: the length the descriptor declares for it. An SDK from
+ * before InputReportId can leave FirstInputReportId on an ID the descriptor
+ * declares no input report for, and that one gets the length the data lane's
+ * report goes out at. The memory goes with the device. */
 static NTSTATUS
 AllocateLatestReports(_In_ WDFDEVICE device, _In_ PDEVICE_CONTEXT ctx)
 {
@@ -577,10 +577,8 @@ AllocateLatestReports(_In_ WDFDEVICE device, _In_ PDEVICE_CONTEXT ctx)
     if (!ctx->UsesReportIds) return STATUS_SUCCESS;
     for (ULONG id = 1; id < 256; id++) {
         ULONG room = ctx->InputLengths[id];
-        if (id == ctx->FirstInputReportId) {
-            ULONG own = ctx->InputReportByteLength > 0 ? ctx->InputReportByteLength : 17;
-            if (own > room) room = own;
-        }
+        if (room == 0 && id == ctx->FirstInputReportId)
+            room = ctx->InputReportByteLength > 0 ? ctx->InputReportByteLength : 17;
         if (room > HIDMAESTRO_MAX_REPORT_SIZE) room = HIDMAESTRO_MAX_REPORT_SIZE;
         ctx->LatestOffset[id] = total;
         ctx->LatestRoom[id] = (USHORT)room;
@@ -595,17 +593,22 @@ AllocateLatestReports(_In_ WDFDEVICE device, _In_ PDEVICE_CONTEXT ctx)
     return status;
 }
 
-/* Keep a report as the latest of its ID. InputLock is held. */
+/* Keep a report as the latest of its ID, at its declared length. The data
+ * lane's report goes to a READ_REPORT padded to InputReportByteLength, and
+ * the caller of a GET_INPUT_REPORT can bring a buffer as long as the report
+ * it asks for. InputLock is held. */
 static VOID
 KeepLatestLocked(_Inout_ PDEVICE_CONTEXT ctx, _In_reads_(size) const UCHAR *report, _In_ ULONG size)
 {
-    if (ctx->LatestReports == NULL || size == 0 || size > ctx->LatestRoom[report[0]]) return;
+    if (ctx->LatestReports == NULL || size == 0) return;
+    if (size > ctx->LatestRoom[report[0]]) size = ctx->LatestRoom[report[0]];
     RtlCopyMemory(ctx->LatestReports + ctx->LatestOffset[report[0]], report, size);
     ctx->LatestSize[report[0]] = (USHORT)size;
 }
 
 /* The latest report of an input report ID, 0 on a descriptor without IDs, or
- * NULL when none has gone out. InputLock is held. */
+ * NULL when none has gone out or CachedInputReportIds leaves the ID out.
+ * InputLock is held. */
 static const UCHAR *
 LatestReportLocked(_In_ PDEVICE_CONTEXT ctx, _In_ UCHAR id, _Out_ ULONG *size)
 {
@@ -2276,6 +2279,9 @@ ProcessSharedInput(_In_ PDEVICE_CONTEXT ctx)
         RtlCopyMemory(ctx->InputReport, inputReport, inputSize);
         ctx->InputReportSize = inputSize;
         ctx->InputReportReady = TRUE;
+        /* A next program's first frame, or the section it zeroed, ends the
+         * last program's reports of every ID. */
+        if (zeroed || restart) RtlZeroMemory(ctx->LatestSize, sizeof(ctx->LatestSize));
         KeepLatestLocked(ctx, inputReport, inputSize);
         if (ctx->LiveFeatureReport != 0)
             KeepLiveFeatureLocked(ctx, frame);
@@ -3046,7 +3052,7 @@ EvtDeviceAdd(
     }
 
     /* v2.0.0: each input report's declared length, for the extended lane's
-     * bound. */
+     * bound and the room of the latest report of each ID. */
     BuildInputLengths(ctx);
     BuildPidCandidates(ctx);
     status = AllocateLatestReports(device, ctx);
@@ -3291,7 +3297,7 @@ EvtIoDeviceControl(
          * with stale cached data, HIDClass immediately re-issues, and we
          * burn a core per device hammering the kernel↔user mode bridge.
          * GET_INPUT_REPORT (a different IOCTL, polled diagnostic path) is
-         * unaffected: it still reads the cache directly.
+         * unaffected: it reads the latest report of its ID directly.
          *
          * 2.1.0: a report taken here completes under InputLock, as
          * DeliverParked completes its reads, so it reaches HID class before
@@ -3742,10 +3748,10 @@ EvtIoDeviceControl(
     case IOCTL_UMDF_HID_GET_INPUT_REPORT: {
         /*
          * HidD_GetInputReport: the latest report of the ID the caller asks
-         * for, at the length it went out at, and STATUS_NOT_SUPPORTED for
-         * one that has not gone out. Before v1.1.38 an ID with no report got
-         * 17 zeroed bytes, which dinput8 would parse against the length the
-         * descriptor declares.
+         * for, at the length the descriptor declares for it, and
+         * STATUS_NOT_SUPPORTED for one that has not gone out. Before v1.1.38
+         * an ID with no report got 17 zeroed bytes, which dinput8 would
+         * parse against the length the descriptor declares.
          *
          * The ID is byte 0 of the request's input buffer, as for
          * GET_FEATURE above (vhidmini2, umdf2/util.c,

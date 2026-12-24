@@ -136,8 +136,8 @@ typedef struct _HM_FEATURE_SLOT {
 } HM_FEATURE_SLOT;
 
 /* v2.0.0: CachedInputReportIds, REG_BINARY beside it: the input report IDs
- * whose frames the polled GET_INPUT_REPORT answers from. Empty caches every
- * frame, as every earlier driver did. */
+ * the polled GET_INPUT_REPORT answers, and it refuses every other. Empty
+ * answers each input report's ID. */
 #define HM_CACHED_INPUT_IDS_MAX     16
 
 /* v2.0.0: what the driver writes into DriverConfigError before it fails a
@@ -285,10 +285,10 @@ typedef struct _DEVICE_CONTEXT {
 
     /* The latest report of each input report ID, for GET_INPUT_REPORT
      * (AllocateLatestReports, KeepLatestLocked, LatestReportLocked): where
-     * each ID's begins in LatestReports, the room it has there and the
-     * length held, 0 until one goes out. NULL on a descriptor with one
-     * input report, whose latest is InputReport. The held lengths and bytes
-     * are under InputLock. */
+     * each ID's begins in LatestReports, the room it has there, which is
+     * its declared length, and the length held, 0 until one goes out. NULL
+     * on a descriptor with one input report, whose latest is InputReport.
+     * The held lengths and bytes are under InputLock. */
     UCHAR  *LatestReports;
     ULONG   LatestOffset[256];
     USHORT  LatestRoom[256];
