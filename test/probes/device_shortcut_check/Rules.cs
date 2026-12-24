@@ -335,6 +335,8 @@ internal static class Rules
         new("StreamPeriodRegisterSpec.*", "a period a host sets through a register, the DualShock 4 over Bluetooth's output report 0x11 interval"),
         new("RegisterSpec.*", "the protocol's registers (mechanism 3): the GameCube adapter's states, the Switch 2 Pro's, the Triton's imuMode"),
         new("CounterSpec.*", "the protocol's counters (mechanism 2): the Switch 2 Pro's report counter, the Switch Pro's timer byte"),
+        new("Orientation*Spec.*", "the orientation a device turns by its rates (protocol.orientation, OrientationForm.cs), for a report that carries the rotation as a quaternion: the Switch 2 Pro's report 0x09. The Switch 2 Joy-Cons' reports 0x07 and 0x08 and the Switch 2 GameCube controller's 0x0A carry the same 30-byte block, "
+            + "and SDL reads it from all four with one decoder (SDL_hidapi_switch2.c:1579-1674 at c6153337)"),
         new("MemorySpec.*", "a memory image a reply reads (mechanism 3): the Switch 2 Pro's flash, the Switch Pro's SPI image (driver.c:1393-1441 at 9bd6279)"),
         new("MemorySegmentSpec.*", "a memory image's segments, constant or a value source (mechanism 3 and 5): the Switch 2 Pro's serial, the Switch Pro's MAC"),
         new("StoreSpec.*", "a command byte stored into a register (mechanism 3): the Switch 2 Pro's report select, the Switch Pro's input mode (driver.c:1639-1703 at 9bd6279)"),
