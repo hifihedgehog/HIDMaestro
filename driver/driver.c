@@ -480,7 +480,8 @@ ExtendedFrameDeclared(_In_ PDEVICE_CONTEXT ctx, _In_reads_(size) const UCHAR *fr
  * extractor reads no page, this one's reads page 0x0F only), any enclosing
  * Logical Collection, and the report ID both with Push and Pop and without
  * (b4d29d9's ignores them). A descriptor this walk cannot follow to its end
- * makes every ID a candidate. */
+ * makes every ID a candidate. The walk also notes the PID usage page, as a
+ * Usage Page item or a four-byte usage, in PidPage. */
 static VOID
 BuildPidCandidates(_In_ PDEVICE_CONTEXT ctx)
 {
@@ -488,7 +489,7 @@ BuildPidCandidates(_In_ PDEVICE_CONTEXT ctx)
     UCHAR idStack[8];
     int depth = 0, idDepth = 0;
     UCHAR ridScoped = 0, ridFlat = 0;
-    BOOLEAN haveUsage = FALSE, complete = TRUE;
+    BOOLEAN haveUsage = FALSE, complete = TRUE, pidPage = FALSE;
     UCHAR firstUsage = 0;
     const UCHAR *d = ctx->ReportDescriptor;
     ULONG n = ctx->ReportDescriptorSize, i = 0;
@@ -532,19 +533,21 @@ BuildPidCandidates(_In_ PDEVICE_CONTEXT ctx)
             }
             haveUsage = FALSE;                      /* locals end at every main item */
         } else if (type == 1) {                     /* global */
-            if (tag == 8) { ridScoped = (UCHAR)val; ridFlat = (UCHAR)val; }
+            if (tag == 0 && val == 0x0F) pidPage = TRUE;
+            else if (tag == 8) { ridScoped = (UCHAR)val; ridFlat = (UCHAR)val; }
             else if (tag == 10) {                   /* Push */
                 if (idDepth == ARRAYSIZE(idStack)) { complete = FALSE; break; }
                 idStack[idDepth++] = ridScoped;
             } else if (tag == 11 && idDepth > 0) {  /* Pop */
                 ridScoped = idStack[--idDepth];
             }
-        } else if (type == 2 && tag == 0 && !haveUsage) {   /* the first Usage */
-            firstUsage = (UCHAR)val;
-            haveUsage = TRUE;
+        } else if (type == 2 && tag == 0) {         /* Usage, the first one kept */
+            if (sz == 4 && (val >> 16) == 0x0F) pidPage = TRUE;
+            if (!haveUsage) { firstUsage = (UCHAR)val; haveUsage = TRUE; }
         }
         i += 1 + sz;
     }
+    ctx->PidPage = pidPage;
     if (!complete)
         for (ULONG k = 0; k < 256; k++) ctx->PidCandidate[k] = TRUE;
 }
@@ -555,6 +558,65 @@ InputIdCached(_In_ PDEVICE_CONTEXT ctx, _In_ UCHAR id)
     for (ULONG i = 0; i < ctx->CachedInputIdCount; i++)
         if (ctx->CachedInputIds[i] == id) return TRUE;
     return FALSE;
+}
+
+/* Room for the latest report of each input report ID, on a descriptor with
+ * more than one. A report goes out at the length its descriptor declares,
+ * and the data lane's report at InputReportByteLength under
+ * FirstInputReportId, so that ID gets the larger of the two. The memory goes
+ * with the device. */
+static NTSTATUS
+AllocateLatestReports(_In_ WDFDEVICE device, _In_ PDEVICE_CONTEXT ctx)
+{
+    ULONG total = 0, reports = 0;
+    WDF_OBJECT_ATTRIBUTES attributes;
+    WDFMEMORY memory;
+    PVOID bytes;
+    NTSTATUS status;
+    if (!ctx->UsesReportIds) return STATUS_SUCCESS;
+    for (ULONG id = 1; id < 256; id++) {
+        ULONG room = ctx->InputLengths[id];
+        if (id == ctx->FirstInputReportId) {
+            ULONG own = ctx->InputReportByteLength > 0 ? ctx->InputReportByteLength : 17;
+            if (own > room) room = own;
+        }
+        if (room > HIDMAESTRO_MAX_REPORT_SIZE) room = HIDMAESTRO_MAX_REPORT_SIZE;
+        ctx->LatestOffset[id] = total;
+        ctx->LatestRoom[id] = (USHORT)room;
+        total += room;
+        if (room > 0) reports++;
+    }
+    if (reports < 2) return STATUS_SUCCESS;
+    WDF_OBJECT_ATTRIBUTES_INIT(&attributes);
+    attributes.ParentObject = device;
+    status = WdfMemoryCreate(&attributes, NonPagedPoolNx, 0, total, &memory, &bytes);
+    if (NT_SUCCESS(status)) ctx->LatestReports = (UCHAR *)bytes;
+    return status;
+}
+
+/* Keep a report as the latest of its ID. InputLock is held. */
+static VOID
+KeepLatestLocked(_Inout_ PDEVICE_CONTEXT ctx, _In_reads_(size) const UCHAR *report, _In_ ULONG size)
+{
+    if (ctx->LatestReports == NULL || size == 0 || size > ctx->LatestRoom[report[0]]) return;
+    RtlCopyMemory(ctx->LatestReports + ctx->LatestOffset[report[0]], report, size);
+    ctx->LatestSize[report[0]] = (USHORT)size;
+}
+
+/* The latest report of an input report ID, 0 on a descriptor without IDs, or
+ * NULL when none has gone out. InputLock is held. */
+static const UCHAR *
+LatestReportLocked(_In_ PDEVICE_CONTEXT ctx, _In_ UCHAR id, _Out_ ULONG *size)
+{
+    *size = 0;
+    if (ctx->CachedInputIdCount > 0 && !InputIdCached(ctx, id)) return NULL;
+    if (ctx->LatestReports != NULL) {
+        *size = ctx->LatestSize[id];
+        return *size > 0 ? ctx->LatestReports + ctx->LatestOffset[id] : NULL;
+    }
+    if (!ctx->InputReportReady || (ctx->UsesReportIds && ctx->InputReport[0] != id)) return NULL;
+    *size = ctx->InputReportSize;
+    return ctx->InputReport;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1533,8 +1595,8 @@ OwnerGone(_In_ PDEVICE_CONTEXT ctx)
     if (ctx->InputReportPending) ctx->InputPublishCount++;
     dropped = pending && !keep;
     /* Polled reads (IOCTL_UMDF_HID_GET_INPUT_REPORT) see the released
-     * state too: the release frame for the cached report's ID replaces it,
-     * a frame put ahead of them aside. */
+     * state too: each release frame replaces the latest report of its ID, a
+     * frame put ahead of them aside. */
     for (ULONG i = first; i < ctx->ReleaseCount; i++) {
         if (ctx->ReleaseSizes[i] == ctx->InputReportSize
             && (ctx->FirstInputReportId == 0 || ctx->ReleaseFrames[i][0] == ctx->InputReport[0])) {
@@ -1542,13 +1604,8 @@ OwnerGone(_In_ PDEVICE_CONTEXT ctx)
             break;
         }
     }
-    for (ULONG i = first; i < ctx->ReleaseCount && ctx->CachedInputIdCount > 0 && ctx->PolledReportReady; i++) {
-        if (ctx->ReleaseSizes[i] == ctx->PolledReportSize
-            && (ctx->FirstInputReportId == 0 || ctx->ReleaseFrames[i][0] == ctx->PolledReport[0])) {
-            RtlCopyMemory(ctx->PolledReport, ctx->ReleaseFrames[i], ctx->ReleaseSizes[i]);
-            break;
-        }
-    }
+    for (ULONG i = first; i < ctx->ReleaseCount; i++)
+        KeepLatestLocked(ctx, ctx->ReleaseFrames[i], ctx->ReleaseSizes[i]);
     BOOLEAN waiting = ReportWaitingLocked(ctx);
     ReleaseSRWLockExclusive(&ctx->InputLock);
     if (dropped) ForgetSeen(ctx);
@@ -2218,12 +2275,7 @@ ProcessSharedInput(_In_ PDEVICE_CONTEXT ctx)
         RtlCopyMemory(ctx->InputReport, inputReport, inputSize);
         ctx->InputReportSize = inputSize;
         ctx->InputReportReady = TRUE;
-        if (ctx->CachedInputIdCount > 0
-            && InputIdCached(ctx, ctx->UsesReportIds ? inputReport[0] : (UCHAR)0)) {
-            RtlCopyMemory(ctx->PolledReport, inputReport, inputSize);
-            ctx->PolledReportSize = inputSize;
-            ctx->PolledReportReady = TRUE;
-        }
+        KeepLatestLocked(ctx, inputReport, inputSize);
         if (ctx->LiveFeatureReport != 0)
             KeepLiveFeatureLocked(ctx, frame);
         /* Publish the seqno LAST, under the same lock IOCTL_HID_READ_REPORT
@@ -2996,6 +3048,8 @@ EvtDeviceAdd(
      * bound. */
     BuildInputLengths(ctx);
     BuildPidCandidates(ctx);
+    status = AllocateLatestReports(device, ctx);
+    if (!NT_SUCCESS(status)) return status;
 
     /* v2.0.0: this driver's half of the version section at add, then the
      * controller's v2.0.0 values under the contract. A value it cannot
@@ -3686,31 +3740,35 @@ EvtIoDeviceControl(
 
     case IOCTL_UMDF_HID_GET_INPUT_REPORT: {
         /*
-         * v1.1.38: vJoy returns STATUS_NOT_SUPPORTED for this IOCTL
-         * unconditionally (vJoy-Brunner/driver/sys/hid.c:244). HIDMaestro
-         * pre-1.1.38 returned 17 zeroed bytes via a default-size fallback,
-         * which dinput8 would parse against descriptor-declared report
-         * lengths (e.g. PID State at 3 bytes) and AV when the lengths
-         * disagreed. Strong AV candidate per the v1.1.38 audit.
+         * HidD_GetInputReport: the latest report of the ID the caller asks
+         * for, at the length it went out at, and STATUS_NOT_SUPPORTED for
+         * one that has not gone out. Before v1.1.38 an ID with no report got
+         * 17 zeroed bytes, which dinput8 would parse against the length the
+         * descriptor declares.
          *
-         * Fix: if the caller asks for a specific report ID we know about
-         * (PID State 0x14), return correctly-sized bytes from shared
-         * state. For everything else, return STATUS_NOT_SUPPORTED to
-         * mirror vJoy. dinput8 falls back to other paths (or accepts
-         * the device as unread-state) on NOT_SUPPORTED.
+         * The ID is byte 0 of the request's input buffer, as for
+         * GET_FEATURE above (vhidmini2, umdf2/util.c,
+         * RequestGetHidXferPacket_ToReadFromDevice). The output buffer comes
+         * zeroed. v1.1.38 to v2.4.2 read the ID there, took every request
+         * for report 0 and answered it with the last report of any ID.
          */
-        PVOID  inBuf;
-        size_t inBufSize;
+        PVOID  outBuf, idBuf;
+        size_t outSize, idSize;
 
-        status = WdfRequestRetrieveOutputBuffer(Request, 1, &inBuf, &inBufSize);
+        status = WdfRequestRetrieveOutputBuffer(Request, 1, &outBuf, &outSize);
         if (!NT_SUCCESS(status)) break;
 
-        if (inBufSize < 1) {
+        if (outSize < 1) {
             status = STATUS_BUFFER_TOO_SMALL;
             break;
         }
 
-        UCHAR inReportId = ((UCHAR *)inBuf)[0];
+        UCHAR reportId = 0;
+        if (ctx->UsesReportIds) {
+            if (NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, 1, &idBuf, &idSize)) && idSize >= 1)
+                reportId = ((const UCHAR *)idBuf)[0];
+            if (reportId == 0) reportId = ((const UCHAR *)outBuf)[0];
+        }
 
         /* PID State Report (Input direction in the canonical descriptor
          * vJoy hidReportDescSingle.h:752 declares 0x14 with embedded
@@ -3721,47 +3779,39 @@ EvtIoDeviceControl(
          * Open shared section first; otherwise the very first IOCTL read
          * before any other handler ran would miss the override.
          * v2.0.0: an ID no PID report can arrive on goes straight to the
-         * input cache below (BuildPidCandidates). */
-        if (ctx->PidCandidate[inReportId])
+         * latest reports below (BuildPidCandidates). So does every ID of a
+         * descriptor without the PID page: the Thrustmaster wheels, the
+         * DualShock 4 over Bluetooth and the HORIPAD Steam declare an input
+         * report 0x14 of their own. */
+        if (ctx->PidPage && ctx->PidCandidate[reportId]) {
+            UCHAR stateRid = HIDMAESTRO_PID_STATE_REPORT_ID;
             (void)EnsurePidStateMapping(ctx);
-        UCHAR stateRid = HIDMAESTRO_PID_STATE_REPORT_ID;
-        if (ctx->PidCandidate[inReportId] && ctx->PidStateMemPtr != NULL) {
-            volatile HIDMAESTRO_SHARED_PID_STATE *sec =
-                (volatile HIDMAESTRO_SHARED_PID_STATE *)ctx->PidStateMemPtr;
-            if (sec->StateReportId) stateRid = sec->StateReportId;
-        }
-        if (inReportId == stateRid) {
-            HIDMAESTRO_SHARED_PID_STATE pid = {0};
-            BOOLEAN haveState = ReadPidState(ctx, &pid);
-            if (inBufSize < 3) { status = STATUS_BUFFER_TOO_SMALL; break; }
-            ((UCHAR *)inBuf)[0] = inReportId;
-            ((UCHAR *)inBuf)[1] = haveState ? pid.State_EffectBlockIndex : 0;
-            ((UCHAR *)inBuf)[2] = haveState ? pid.State_Flags : 0;
-            WdfRequestSetInformation(Request, 3);
-            status = STATUS_SUCCESS;
-            break;
-        }
-
-        /* Standard input report (Report ID 1 or no-RID descriptors): return
-         * the latest cached input frame the SDK published. v2.0.0: with a
-         * cached-ID list, the latest frame of a listed report. */
-        AcquireSRWLockExclusive(&ctx->InputLock);
-        {
-            BOOLEAN listed = ctx->CachedInputIdCount > 0;
-            BOOLEAN ready = listed ? ctx->PolledReportReady : ctx->InputReportReady;
-            if (ready && (inReportId == 0x01 || inReportId == 0x00))
-            {
-                status = RequestCopyFromBuffer(Request,
-                    listed ? ctx->PolledReport : ctx->InputReport,
-                    listed ? ctx->PolledReportSize : ctx->InputReportSize);
-                ReleaseSRWLockExclusive(&ctx->InputLock);
+            if (ctx->PidStateMemPtr != NULL) {
+                volatile HIDMAESTRO_SHARED_PID_STATE *sec =
+                    (volatile HIDMAESTRO_SHARED_PID_STATE *)ctx->PidStateMemPtr;
+                if (sec->StateReportId) stateRid = sec->StateReportId;
+            }
+            if (reportId == stateRid) {
+                HIDMAESTRO_SHARED_PID_STATE pid = {0};
+                BOOLEAN haveState = ReadPidState(ctx, &pid);
+                if (outSize < 3) { status = STATUS_BUFFER_TOO_SMALL; break; }
+                ((UCHAR *)outBuf)[0] = reportId;
+                ((UCHAR *)outBuf)[1] = haveState ? pid.State_EffectBlockIndex : 0;
+                ((UCHAR *)outBuf)[2] = haveState ? pid.State_Flags : 0;
+                WdfRequestSetInformation(Request, 3);
+                status = STATUS_SUCCESS;
                 break;
             }
         }
-        ReleaseSRWLockExclusive(&ctx->InputLock);
 
-        /* Anything else: vJoy parity: STATUS_NOT_SUPPORTED. */
-        status = STATUS_NOT_SUPPORTED;
+        AcquireSRWLockExclusive(&ctx->InputLock);
+        {
+            ULONG size;
+            const UCHAR *latest = LatestReportLocked(ctx, reportId, &size);
+            status = latest == NULL ? STATUS_NOT_SUPPORTED
+                                    : RequestCopyFromBuffer(Request, (PVOID)latest, size);
+        }
+        ReleaseSRWLockExclusive(&ctx->InputLock);
         break;
     }
 

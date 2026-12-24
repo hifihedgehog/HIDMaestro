@@ -247,8 +247,11 @@ typedef struct _DEVICE_CONTEXT {
      * and each report of a Logical Collection whose usage an SDK's
      * PidReportIdExtractor reads as a PID report. Built at add
      * (BuildPidCandidates). A request on any other ID takes no part of the
-     * PID block, so it never needs the PID state section. */
+     * PID block, so it never needs the PID state section. PidPage: the
+     * descriptor names the PID usage page, so an input report on the State
+     * report's ID is that report and not one of the device's own. */
     BOOLEAN PidCandidate[256];
+    BOOLEAN PidPage;
 
     /* v2.0.0: the version contract held at add (decision (c)): the version
      * section of the index the identity entry names speaks protocol 4 and
@@ -274,13 +277,21 @@ typedef struct _DEVICE_CONTEXT {
     UCHAR   FeaturePage[HM_FEATURE_MAX_ENTRIES];
 
     /* v2.0.0: CachedInputReportIds, read under the contract. With a list,
-     * the polled GET_INPUT_REPORT answers from PolledReport, which keeps
-     * only frames of the listed IDs. Under InputLock. */
+     * GET_INPUT_REPORT answers the listed IDs alone, so a reply a protocol
+     * host sends is never the polled report. */
     ULONG   CachedInputIdCount;
     UCHAR   CachedInputIds[HM_CACHED_INPUT_IDS_MAX];
-    UCHAR   PolledReport[HIDMAESTRO_MAX_REPORT_SIZE];
-    ULONG   PolledReportSize;
-    BOOLEAN PolledReportReady;
+
+    /* The latest report of each input report ID, for GET_INPUT_REPORT
+     * (AllocateLatestReports, KeepLatestLocked, LatestReportLocked): where
+     * each ID's begins in LatestReports, the room it has there and the
+     * length held, 0 until one goes out. NULL on a descriptor with one
+     * input report, whose latest is InputReport. The held lengths and bytes
+     * are under InputLock. */
+    UCHAR  *LatestReports;
+    ULONG   LatestOffset[256];
+    USHORT  LatestRoom[256];
+    USHORT  LatestSize[256];
 
     /* The frame the worker read last, which a frame read must differ from
      * to go out: its SeqNo, and from 2.1.0 its data, the data lane's and
