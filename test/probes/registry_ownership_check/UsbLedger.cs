@@ -190,6 +190,18 @@ internal static partial class Program
         return new MachineView(sb.ToString(), records);
     }
 
+    /// <summary>The records right below each usbip-win2 root hub, the ones
+    /// the host controller's since-boot test reads
+    /// (HostControllerUsedSinceBoot). What is further down goes with its
+    /// device and keeps no reading: Logitech's lighting service adds a
+    /// USB\VID_046D&amp;PID_xxxx&amp;LAMPARRAY child to a virtual Logitech
+    /// keyboard, and taken for the record that stays, it left with the
+    /// keyboard's (2026-12-24).</summary>
+    static List<string> HubChildren(UsbRecords.Tree tree) =>
+        UsbRecords.AllDeviceIds().Where(IsUsbipRootHub)
+                  .SelectMany(h => tree.Subtree(h).Skip(1).Where(r => string.Equals(UsbRecords.ParentOf(r), h, StringComparison.OrdinalIgnoreCase)))
+                  .ToList();
+
     static bool IsUsbipRootHub(string id) =>
         id.StartsWith(@"USB\ROOT_HUB", StringComparison.OrdinalIgnoreCase)
         && UsbRecords.ParentOf(id) is { } p && p.StartsWith(@"ROOT\USB\", StringComparison.OrdinalIgnoreCase);
@@ -324,7 +336,7 @@ internal static partial class Program
         // The removal itself runs on this record only while another record
         // of a device that arrived since Windows started stays below the host
         // controller, so its test reads the same after.
-        var hubKids = UsbRecords.AllDeviceIds().Where(IsUsbipRootHub).SelectMany(h => UsbRecords.Tree.Read().Subtree(h).Skip(1)).ToList();
+        var hubKids = HubChildren(UsbRecords.Tree.Read());
         string? witness = hubKids.FirstOrDefault(r => !subtree.Contains(r, StringComparer.OrdinalIgnoreCase)
                                                       && !UsbRecords.Present(r) && UsbRecords.ArrivedSinceBoot(r));
         if (witness == null)
@@ -918,7 +930,7 @@ internal static partial class Program
         // here and the removal changes the device tree. A read per record took
         // 114 s on the PCG02 GLE with 319 records in the ledger.
         var tree = UsbRecords.Tree.Read();
-        var hubKids = UsbRecords.AllDeviceIds().Where(IsUsbipRootHub).SelectMany(h => tree.Subtree(h).Skip(1)).ToList();
+        var hubKids = HubChildren(tree);
         string? witness = hubKids.FirstOrDefault(r => UsbRecords.IsUsbInstance(r) && !ledgered.Contains(r)
                                                       && !UsbRecords.Present(r) && UsbRecords.ArrivedSinceBoot(r));
         // A machine whose history left no such record gets one from this
