@@ -12,9 +12,11 @@
 //                  under it read through the HID class: HidD_GetAttributes,
 //                  HidP_GetCaps, the button and value caps of every report
 //                  type, and the three strings. Where both backends run, the
-//                  parsed fields and the product string must match. Whether
-//                  the HID interface opened the moment the create returned is
-//                  recorded for each.
+//                  parsed fields and the product string must match. A
+//                  backend that shows fewer collections than the other is
+//                  created again and read once it has as many, or after 10 s
+//                  with what it has. Whether the HID interface opened the
+//                  moment the create returned is recorded for each.
 //   long           Reports over 64 bytes (a profile with dualsense-bt's
 //                  descriptor, joycon-l, apple-magic-keyboard-a1644) on
 //                  USB/IP at the derived speed
@@ -203,7 +205,10 @@ internal static partial class Program
             ? (c.Presented.Inner.ReportsOnGipInterface ? HIDMaestro.Internal.Usbip.GipFunction.HidChildProduct : null)
             : c.Presented.Inner.HidProductString;
 
-    static Snapshot Take(HMContext ctx, HMProfile p, HMBackend backend, string key)
+    /// <summary>One create of the profile on the backend, read at its return
+    /// and then until <paramref name="want"/> collections open, for up to
+    /// 10 s.</summary>
+    static Snapshot Take(HMContext ctx, HMProfile p, HMBackend backend, string key, int want = 1)
     {
         var sw = Stopwatch.StartNew();
         HMController c;
@@ -228,11 +233,16 @@ internal static partial class Program
             var collections = first;
             var errors = firstErrors;
             long readyMs = openAtReturn ? createMs : -1;
-            while (!openAtReturn && sw.ElapsedMilliseconds < createMs + 10000)
+            bool all = openAtReturn && first.Count >= want;
+            while (!all && sw.ElapsedMilliseconds < createMs + 10000)
             {
                 Thread.Sleep(50);
+                // Counted without an open first: a handle on a collection
+                // stands in the way of the restart this waits for.
+                if (want > 1 && Hid.Descendants(parent).Sum(d => Hid.Interfaces(d).Count) < want) continue;
                 collections = Hid.Read(parent, out errors);
-                if (collections.Count > 0 && errors.Count == 0) { readyMs = sw.ElapsedMilliseconds; break; }
+                all = collections.Count >= want && errors.Count == 0;
+                if (all) readyMs = sw.ElapsedMilliseconds;
             }
             return new(c.Backend, parent, openAtReturn, createMs, readyMs, collections, errors, Hid.Status(parent), null,
                        OutputOf(c, p, collections), AttributesOf(c, p), ProductOf(c), HidInterfacesOf(c), firstLook);
@@ -389,6 +399,30 @@ internal static partial class Program
                 if (problems.Count > 0) bad.Add(p.Id);
                 continue;
             }
+            int own = p.Inner.PresentsBluetoothHid
+                ? HIDMaestro.Internal.Usbip.UsbDescriptorSet.TopLevelCollections(p.Inner.BluetoothHidForm().GetDescriptorBytes()!)
+                  - HIDMaestro.Internal.Usbip.UsbDescriptorSet.TopLevelCollections(p.Inner.GetDescriptorBytes()!)
+                : 0;
+            // A driver package that names a collection's hardware ID is
+            // installed on that collection each time the device is made, and
+            // the install restarts it. Logitech's logitechble.inf names the
+            // second collection of the MX Anywhere 3S and the MX Master 3S
+            // over Bluetooth LE, and on a PC that holds the package a look at
+            // the create's return can fall into that restart. The backends
+            // are compared by what the device becomes, so the one with fewer
+            // collections gets a second create and the time to show as many
+            // as the other.
+            string again = "";
+            if (accepts && own == 0 && u is { Failure: null } && s is { Failure: null } && u.Collections.Count != s.Collections.Count)
+            {
+                bool umdf2 = u.Collections.Count < s.Collections.Count;
+                Snapshot had = umdf2 ? u : s;
+                int want = Math.Max(u.Collections.Count, s.Collections.Count);
+                Snapshot now = Take(ctx, p, had.Backend, key, want);
+                again = $"  {had.Backend} read {had.Collections.Count} of {want} collections after its first create, and {now.Collections.Count} within {now.ReadyMs} ms of the second";
+                now = now with { OpenAtReturn = had.OpenAtReturn && now.OpenAtReturn };
+                if (umdf2) u = now; else s = now;
+            }
             Up(u, ref umdf2Up);
             Up(s, ref usbipUp);
             if (accepts && s is { OpenAtReturn: true }) openAtReturn++;
@@ -421,10 +455,6 @@ internal static partial class Program
             {
                 var uk = u.Collections.Select(c => c.FieldsKey).ToList();
                 var sk = s.Collections.Select(c => c.FieldsKey).ToList();
-                int own = p.Inner.PresentsBluetoothHid
-                    ? HIDMaestro.Internal.Usbip.UsbDescriptorSet.TopLevelCollections(p.Inner.BluetoothHidForm().GetDescriptorBytes()!)
-                      - HIDMaestro.Internal.Usbip.UsbDescriptorSet.TopLevelCollections(p.Inner.GetDescriptorBytes()!)
-                    : 0;
                 var beyond = new List<Collection>(s.Collections);
                 bool shared = u.Collections.All(c => beyond.Remove(beyond.FirstOrDefault(d => d.FieldsKey == c.FieldsKey && (s.Product != null || d.Product == c.Product))!));
                 bool ownMore = own > 0 && shared && beyond.Count > 0 && beyond.Count <= own;
@@ -446,7 +476,7 @@ internal static partial class Program
             string line = problems.Count == 0 ? (accepts ? "ok" : $"ok, Code 10 as Windows' parser predicts ({verdict})") : string.Join(" | ", problems);
             Console.WriteLine($"  {p.Id,-44} {line}" +
                 (s != null ? $"  usbip {s.CreateMs} ms{(s.OpenAtReturn ? "" : $", ready {s.ReadyMs} ms")}" : "") +
-                (u != null ? $"  umdf2 {u.CreateMs} ms" : "") +
+                (u != null ? $"  umdf2 {u.CreateMs} ms" : "") + again +
                 (s != null && accepts && !s.OpenAtReturn ? $"\n      first look on USB/IP: {s.FirstLook}" : ""));
             if (problems.Count > 0) bad.Add(p.Id);
             log?.WriteLine(JsonSerializer.Serialize(new Dictionary<string, object?>
