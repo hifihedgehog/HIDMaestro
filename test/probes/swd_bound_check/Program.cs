@@ -43,6 +43,13 @@
 //      driven with a stand-in pnputil: one that outlasts the old 30 s and
 //      ends inside the bound is let finish, one that outruns the bound is
 //      stopped and the site throws.
+//   F. The removal of HIDMaestro's packages beside a cleanup of removed
+//      devices' records, with a stand-in pnputil. A delete that ends with
+//      ERROR_INVALID_DATA, as one does when a record goes during it, is run
+//      again, up to three times, and another failure is not. The removal
+//      starts its delete once this process's own cleanup has ended, waits
+//      no longer than its bound for one that goes on, and does not wait for
+//      a cleanup that is itself waiting for a create.
 //
 // Usage: SwdBoundCheck [scale]
 //   scale  case A's timeout scale, 1 when not given (a 20 s helper)
@@ -80,6 +87,7 @@ internal static class Program
         // The stand-in, run by SwdDeviceFactory in hmswd.exe's place.
         if (args.Length > 0 && (args[0] == "create" || args[0] == "remove")) return StandIn(args);
         if (args.Length > 0 && args[0] == "/add-driver") return PnputilStandIn();
+        if (args.Length > 0 && args[0] == "/delete-driver") return PnputilDeleteStandIn();
         if (args.Length == 2 && args[0] == "case") return Case(args[1]);
 
         double scale = 1;
@@ -90,7 +98,7 @@ internal static class Program
             Console.WriteLine("usage: SwdBoundCheck [scale], a scale from 0.1 to 100");
             return 1;
         }
-        var cases = new (string Name, double Scale)[] { ("A", scale), ("B1", 0.1), ("B2", 0.1), ("C", 1), ("D", 1), ("E", 0.1) };
+        var cases = new (string Name, double Scale)[] { ("A", scale), ("B1", 0.1), ("B2", 0.1), ("C", 1), ("D", 1), ("E", 0.1), ("F", 1) };
         var running = new List<(string Name, Process P, System.Threading.Tasks.Task<string> Out, System.Threading.Tasks.Task<string> Err)>();
         foreach (var (name, s) in cases)
         {
@@ -144,6 +152,7 @@ internal static class Program
             case "C": CaseC(); break;
             case "D": CaseD(); break;
             case "E": CaseE(); break;
+            case "F": CaseF(); break;
             default: Console.WriteLine($"  no case {name}"); return 1;
         }
         Console.Out.Flush();
@@ -404,6 +413,135 @@ internal static class Program
         }
         try { Directory.Delete(dir, true); } catch { }
     }
+
+    const string PnpCodesVar = "SWDBOUND_PNP_CODES";
+
+    /// <summary>pnputil's part for case F: notes the time of its run and
+    /// exits with the next of the codes in its environment, the last one for
+    /// every run past them.</summary>
+    static int PnputilDeleteStandIn()
+    {
+        string runs = Environment.GetEnvironmentVariable(RunsVar)!;
+        File.AppendAllText(runs, Stopwatch.GetTimestamp().ToString(CultureInfo.InvariantCulture) + "\n");
+        int run = File.ReadAllLines(runs).Length;
+        string[] codes = Environment.GetEnvironmentVariable(PnpCodesVar)!.Split(',');
+        int code = int.Parse(codes[Math.Min(run, codes.Length) - 1], CultureInfo.InvariantCulture);
+        if (code != 0) Console.WriteLine($"stand-in: run {run} ends with {code}");
+        return code;
+    }
+
+    /// <summary>The package removal beside a cleanup of removed devices'
+    /// records. The cleanup runs its real path on the thread
+    /// OwnerSweep.StartPhantomCleanupOnce starts, and only the phantom, the
+    /// PnP lock and Windows' answer about the phantom stand in.</summary>
+    static void CaseF()
+    {
+        DriverBuilder.PnputilExeForTest = Environment.ProcessPath;
+        string runs = Path.Combine(Path.GetTempPath(), $"swd_bound_check-F-{Environment.ProcessId}.txt");
+        Environment.SetEnvironmentVariable(RunsVar, runs);
+        long[] Ran() => File.Exists(runs) ? Array.ConvertAll(File.ReadAllLines(runs), l => long.Parse(l, CultureInfo.InvariantCulture)) : Array.Empty<long>();
+
+        foreach (var (codes, removed, count, what) in new[]
+        {
+            ("13,0", true, 2, "a record gone during the first delete -> run again, and the package is gone"),
+            ("13,13,0", true, 3, "during the first two -> gone with the third"),
+            ("13", false, 3, "during each -> given up after three, with pnputil's text"),
+            ("5,0", false, 1, "a failure of another kind -> not run again"),
+        })
+        {
+            File.Delete(runs);
+            Environment.SetEnvironmentVariable(PnpCodesVar, codes);
+            bool done = PnputilHelper.DeletePackage("oem41.inf", out string error);
+            Check($"F: {what}", done == removed && Ran().Length == count && (done || error.Contains($"run {count} ends with", StringComparison.Ordinal)),
+                  $"returned {done} after {Ran().Length} run(s), \"{error}\"");
+        }
+        Environment.SetEnvironmentVariable(PnpCodesVar, "0");
+
+        var started = typeof(OwnerSweep).GetField("s_phantomCleanupStarted", BindingFlags.NonPublic | BindingFlags.Static)!;
+        DeviceManager.PnpLockHook = () => new NoLock();
+        DeviceManager.RemovalLocate = _ => false;
+        long uninstalled = 0;
+        void StartCleanup(Action uninstall)
+        {
+            Interlocked.Exchange(ref uninstalled, 0);
+            // A name older than identity tokens, for which the cleanup takes no claim.
+            DeviceManager.PhantomSource = () => new (string, Func<bool>)[]
+            {
+                (@"ROOT\HIDMAESTRO\7E57", () => { uninstall(); Interlocked.Exchange(ref uninstalled, Stopwatch.GetTimestamp()); return true; }),
+            };
+            started.SetValue(null, 0);
+            OwnerSweep.StartPhantomCleanupOnce();
+        }
+
+        // One package in the first listing, none in the one after the delete.
+        void Remove()
+        {
+            int listings = 0;
+            PnputilHelper.RemoveAllHidMaestroPackages(() => Interlocked.Increment(ref listings) == 1
+                ? new List<PnputilHelper.DriverRecord> { new("oem41.inf", "hidmaestro.inf", "HIDMaestro", "01/01/2026 1.0.0.0") }
+                : new List<PnputilHelper.DriverRecord>());
+        }
+        File.Delete(runs);
+        // Longer than the cleanup's own budget for its waits, 5 s, which
+        // counts none of the time its uninstalls take.
+        int uninstallMs = TimeoutScale.Apply(OwnerSweep.UninstallWaitBudgetMs) + 500;
+        StartCleanup(() => Thread.Sleep(uninstallMs));
+        string? thrown = Thrown(Remove);
+        long[] ran = Ran();
+        long gone = Interlocked.Read(ref uninstalled);
+        Check($"F: a cleanup in an uninstall of {uninstallMs} ms -> the delete starts once the record is gone",
+              thrown == null && ran.Length == 1 && gone > 0 && ran[0] > gone,
+              $"{ran.Length} run(s), {(ran.Length == 1 && gone > 0 ? (ran[0] - gone) * 1000 / Stopwatch.Frequency : -1)} ms after the uninstall, thrown \"{thrown}\"");
+
+        using (var letGo = new ManualResetEventSlim())
+        {
+            StartCleanup(() => letGo.Wait(60_000));
+            var sw = Stopwatch.StartNew();
+            bool ended = OwnerSweep.WaitPhantomCleanup(400);
+            long ms = sw.ElapsedMilliseconds;
+            bool still = Interlocked.Read(ref uninstalled) == 0;
+            letGo.Set();
+            Check("F: a cleanup that goes on past the wait's bound -> the wait ends at the bound and says so",
+                  !ended && still && ms >= 400, $"answered {ended} after {ms} ms");
+            Check("F: control: once that cleanup ends, the wait answers at once that none runs", OwnerSweep.WaitPhantomCleanup(60_000), "");
+        }
+
+        // A create in flight holds the gate the cleanup needs. The wait has no
+        // bound here that could end it, so only its rule can.
+        OwnerSweep.CreateGate.EnterReadLock();
+        bool? answer = null;
+        var waiter = new Thread(() => answer = OwnerSweep.WaitPhantomCleanup(int.MaxValue)) { IsBackground = true };
+        try
+        {
+            StartCleanup(() => { });
+            waiter.Start();
+            waiter.Join(30_000);
+            Check("F: a cleanup waiting for a create of this process -> not waited for",
+                  answer == false && Interlocked.Read(ref uninstalled) == 0, $"answered {answer?.ToString() ?? "nothing"}");
+        }
+        finally { OwnerSweep.CreateGate.ExitReadLock(); }
+        Check("F: control: the create over, the cleanup ends and the wait answers that none runs",
+              OwnerSweep.WaitPhantomCleanup(60_000) && Interlocked.Read(ref uninstalled) != 0, "");
+
+        // The full removal holds the gate itself, and the cleanup waits
+        // behind it. A wait that went on to its bound would take 60 s.
+        OwnerSweep.CreateGate.EnterWriteLock();
+        try
+        {
+            StartCleanup(() => { });
+            var sw = Stopwatch.StartNew();
+            bool safe = OwnerSweep.WaitPhantomCleanup(60_000);
+            long ms = sw.ElapsedMilliseconds;
+            Check("F: a cleanup waiting for the gate the caller holds -> not waited for, and it deletes no record meanwhile",
+                  safe && ms < 30_000 && Interlocked.Read(ref uninstalled) == 0, $"answered {safe} after {ms} ms");
+        }
+        finally { OwnerSweep.CreateGate.ExitWriteLock(); }
+        Check("F: control: the gate let go, the cleanup runs to its end",
+              OwnerSweep.WaitPhantomCleanup(60_000) && Interlocked.Read(ref uninstalled) != 0, "");
+        try { File.Delete(runs); } catch { }
+    }
+
+    sealed class NoLock : IDisposable { public void Dispose() { } }
 
     static string? Thrown(Action call)
     {

@@ -759,6 +759,13 @@ internal static class OwnerSweep
     /// exit that joins the cleanup outlasts it (<see cref="ExitWaitMs"/>).</summary>
     internal const int UninstallWaitBudgetMs = ExitWaitMs / 2;
 
+    /// <summary>How long a driver package removal waits for the phantom
+    /// cleanup (<see cref="WaitPhantomCleanup"/>). The cleanup's uninstalls,
+    /// one for each record, take time of their own beside the
+    /// <see cref="UninstallWaitBudgetMs"/> it spends waiting for
+    /// them.</summary>
+    internal const int PackageRemovalWaitMs = 60_000;
+
     /// <summary>What the last cleanup run of this process did, for the
     /// probe that times the first create behind it. Null before one ends.</summary>
     internal static UninstallWait.Report? LastPhantomCleanup { get; private set; }
@@ -894,6 +901,33 @@ internal static class OwnerSweep
             ? "    exit: the phantom cleanup still holds the gate in an uninstall at the end of the exit's budget, so the record and every device stay for the next sweep"
             : "    exit: the phantom cleanup is still waiting for a create of this process at the end of the exit's budget, so the record and every device stay for the next sweep");
         return false;
+    }
+
+    /// <summary>Wait at most <paramref name="timeoutMs"/> for the phantom
+    /// cleanup of this process to end, before a step that Windows fails when
+    /// a device's record goes during it. A cleanup that is itself waiting for
+    /// a create of this process is not waited for, since that create can be
+    /// waiting for a lock the caller holds. True when the caller has nothing
+    /// to fear from one: none of this process runs or waits to run, or the
+    /// caller itself keeps it from running.</summary>
+    internal static bool WaitPhantomCleanup(int timeoutMs)
+    {
+        // The full removal holds the gate for writing, and a cleanup that has
+        // not ended waits behind it and deletes no record meanwhile.
+        if (CreateGate.IsWriteLockHeld) return true;
+        Thread? t = Volatile.Read(ref s_phantomCleanup);
+        if (t == null || t == Thread.CurrentThread) return true;
+        var sw = Stopwatch.StartNew();
+        while (!t.Join(20))
+        {
+            bool behindCreate = !s_cleanupHasGate && CreateGate.CurrentReadCount > 0;
+            if (!behindCreate && sw.ElapsedMilliseconds < timeoutMs) continue;
+            DeviceOrchestrator.LogDiag(behindCreate
+                ? "    the phantom cleanup waits for a create of this process, so the package removal does not wait for it"
+                : $"    the phantom cleanup had not ended after {timeoutMs} ms, so the package removal goes on beside it");
+            return false;
+        }
+        return true;
     }
 
     /// <summary>The waits of one cleanup run, within one budget of

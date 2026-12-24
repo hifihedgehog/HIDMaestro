@@ -2814,13 +2814,15 @@ function Scenario-Json-Parity {
 # remove wait for the helper by the steps it prints, up to the SDK's bound to
 # reach its close and 8 s for the close, run it once, and name why they
 # failed, with the HRESULT, and that the deploy's pnputil adds get Windows'
-# device installation time-out and fail when stopped. Its slow helper runs
-# at scale 0.25, 5 s.
+# device installation time-out and fail when stopped. It shows as well that
+# the removal of HIDMaestro's packages waits for this process's cleanup of
+# removed devices' records, and runs a delete again when a record went during
+# it. Its slow helper runs at scale 0.25, 5 s.
 function Scenario-Pnp-Notify {
     Invoke-Probe -Dir 'pnp_notify_check' -Exe 'PnpNotifyCheck.exe' -Arguments 'offline' -Tag 'offline' `
                  -Message 'the removal test or the registration gate answered before a removal was complete (see probe stdout)'
     Invoke-Probe -Dir 'swd_bound_check' -Exe 'SwdBoundCheck.exe' -Arguments '0.25' `
-                 -Message 'a software device create or remove stopped hmswd.exe before the SDK''s bounds, ran it more than once, or misstated why it failed, or a stopped pnputil add passed (see probe stdout)'
+                 -Message 'a software device create or remove stopped hmswd.exe before the SDK''s bounds, ran it more than once, or misstated why it failed, a stopped pnputil add passed, or a package delete ran into the cleanup of removed devices (see probe stdout)'
     Invoke-Probe -Dir 'pnp_notify_check' -Exe 'PnpNotifyCheck.exe' `
                  -Message 'PnP notifications stopped reaching the SDK''s waits (see probe stdout)' -SkipCodes 2
 }

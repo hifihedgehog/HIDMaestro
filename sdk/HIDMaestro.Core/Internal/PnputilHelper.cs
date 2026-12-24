@@ -401,9 +401,10 @@ internal static partial class PnputilHelper
         return ok;
     }
 
-    /// <summary>Removes one driver package by published name with retry on
-    /// "in use" failures. Returns true on success. <paramref name="error"/>
-    /// is set to pnputil's combined stdout+stderr on failure.
+    /// <summary>Removes one driver package by published name, run again on
+    /// the failures <see cref="DeleteMayRetry"/> names. Returns true on
+    /// success. <paramref name="error"/> is set to pnputil's combined
+    /// stdout+stderr on failure.
     ///
     /// Uses <c>/uninstall /force</c>: <c>/uninstall</c> tells pnputil to
     /// uninstall the driver from any devices still bound (including stale
@@ -422,12 +423,10 @@ internal static partial class PnputilHelper
                 return true;
 
             error = output.Trim();
-            // Driver-in-use is racy with device removal: give the PnP stack a
-            // moment to release before retrying. Doesn't matter if the wait is
-            // wasted; this only runs during cleanup.
-            if (output.Contains("in use", StringComparison.OrdinalIgnoreCase) ||
-                output.Contains("currently being used", StringComparison.OrdinalIgnoreCase) ||
-                output.Contains("presently installed", StringComparison.OrdinalIgnoreCase))
+            // Both failures end by themselves, so give the PnP stack a moment
+            // before the next run. Doesn't matter if the wait is wasted; this
+            // only runs during cleanup.
+            if (DeleteMayRetry(rc, output))
             {
                 Thread.Sleep(TimeoutScale.Apply(500));
                 continue;
@@ -437,6 +436,21 @@ internal static partial class PnputilHelper
         }
         return false;
     }
+
+    /// <summary>Whether a failed <see cref="DeletePackage"/> is run again: a
+    /// package in use, since the use can be a device on its way out, and a
+    /// delete that ended with ERROR_INVALID_DATA. /uninstall writes into the
+    /// record of every device that has the package, removed devices'
+    /// included. When another cleanup deletes one of those records meanwhile,
+    /// Windows answers that error and pnputil leaves the package in the
+    /// store. That cleanup can be this process's own, which
+    /// <see cref="RemoveAllHidMaestroPackages(Func{List{DriverRecord}})"/>
+    /// waits for first, or another program's.</summary>
+    internal static bool DeleteMayRetry(int exitCode, string output) =>
+        exitCode == ERROR_INVALID_DATA
+        || output.Contains("in use", StringComparison.OrdinalIgnoreCase)
+        || output.Contains("currently being used", StringComparison.OrdinalIgnoreCase)
+        || output.Contains("presently installed", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Add a package to the driver store without installing it on
     /// any device, waiting as long as Windows gives a device installation
@@ -479,6 +493,11 @@ internal static partial class PnputilHelper
         // delete and nothing to verify. The unconditional re-enumeration
         // below cost 200-500 ms per empty cleanup.
         if (cleanup.Count == 0) return;
+
+        // The cleanup of removed devices' records that this process may have
+        // started a moment ago (InstallDriver starts it before the deploy)
+        // must not delete a record pnputil is writing into (DeleteMayRetry).
+        OwnerSweep.WaitPhantomCleanup(TimeoutScale.Apply(OwnerSweep.PackageRemovalWaitMs));
 
         var failures = new List<(string Published, string Error)>();
         foreach (var pkg in cleanup)
@@ -524,6 +543,7 @@ internal static partial class PnputilHelper
     // winerror.h.
     private const int ERROR_FILE_NOT_FOUND = 2;
     private const int ERROR_PATH_NOT_FOUND = 3;
+    private const int ERROR_INVALID_DATA = 13;
     private const int ERROR_INSUFFICIENT_BUFFER = 122;
     private const int ERROR_NOT_FOUND = 1168;
 
