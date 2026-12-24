@@ -260,6 +260,20 @@ internal static class Strict
             new("i-no-usb-configuration.json", Catalog("nintendo/switch2-pro-composite.json", "user-no-usb-configuration",
                 o => o.Remove("usbConfiguration")), "user-no-usb-configuration",
                 "Refused", "$.usbConfiguration", "is required for this protocol"),
+            // The orientation a device keeps (protocol.orientation): a key it
+            // does not define, and a value it does not take.
+            new("i-orientation-key.json", Catalog("nintendo/switch2-pro-composite.json", "user-orientation-key",
+                o => o["protocol"]!["orientation"]!["sise"] = 16), "user-orientation-key",
+                "Refused", "$.protocol.orientation.sise", "sise"),
+            new("i-orientation-rate.json", Catalog("nintendo/switch2-pro-composite.json", "user-orientation-rate",
+                o => o["protocol"]!["orientation"]!["countsPerDegree"] = 0), "user-orientation-rate",
+                "Refused", "$.protocol.orientation.countsPerDegree", "a number above 0"),
+            // A copy of the composite whose own input report does not read the
+            // orientation block. 2.4.2 took such a copy, so it still loads
+            // with the orientation left in its protocol.
+            new("j-orientation-unread.json", Catalog("nintendo/switch2-pro-composite.json", "user-orientation-unread",
+                o => o["inputReports"] = JsonNode.Parse("[{\"name\":\"mine\",\"reportId\":\"0x09\",\"size\":64,\"send\":\"clock\",\"program\":[{\"const\":{\"0\":\"09\"}},{\"copy\":\"0-1\",\"to\":3}]}]")),
+                null, null, null, null),
             // The same group with its key spelled through an escape, which
             // the reader decodes, in a file with no other escape: the load
             // still reads the group.
@@ -372,7 +386,13 @@ internal static class Strict
                     && Api.Prop(d.Inner, "SourceFile") is string f && Path.GetFileName(f) == "e-dup-1.json");
             c.Check("nothing in the models folder is read as a profile", !loaded.Contains("user-in-models")
                     && !issues.Any(i => i.File.Contains("k-in-models", StringComparison.Ordinal)));
-            c.Check("LoadProfilesFromDirectory counts the three profiles it added", added == 3, $"{added}");
+            c.Run("user-orientation-unread keeps no orientation, and its layout reads the state block alone", () =>
+            {
+                var m = ctx.GetProfile("user-orientation-unread")!.Inner.GetOrCompileModel();
+                return (m.Orientation == null && m.Layouts.Length == 1 && m.Layouts[0].Program.Spec.StateSize == m.StateSize,
+                        $"orientation {(m.Orientation == null ? "none" : "kept")}, {m.Layouts[0].Program.Spec.StateSize} state bytes of {m.StateSize}");
+            });
+            c.Check("LoadProfilesFromDirectory counts the four profiles it added", added == 4, $"{added}");
             // A directory loaded again: its own model files and identity
             // entries are not repeats of themselves, and a repeat across
             // loads is listed once. At f00f0482 the second load refused the
@@ -605,6 +625,13 @@ internal static class Strict
             o["inputReports"]![0]!["program"]![0]!.AsObject()["const"]!.AsObject()["x"] = "01";
             return o.ToJsonString();
         }, "$.inputReports[0].program[0].const.x");
+        Add("an orientation's component past its block", "switch2-pro-controller-composite", _ =>
+        {
+            var o = JsonNode.Parse(File.ReadAllText(Path.Combine(Program.RepoRoot(), "profiles", "nintendo", "switch2-pro-composite.json")))!.AsObject();
+            o["id"] = "user-path";
+            o["protocol"]!["orientation"]!["others"]![2]![0] = 104;
+            return o.ToJsonString();
+        }, "$.protocol.orientation.others[2]");
         Add("an axisCenters key holding a dot", "amazon-luna-usb", o =>
         {
             o["axisCenters"]!.AsObject()["X.Y"] = 127;

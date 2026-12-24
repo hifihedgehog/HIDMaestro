@@ -18,6 +18,7 @@ using System.Linq;
 using System.Text.Json;
 using HIDMaestro;
 using HIDMaestro.Internal;
+using HIDMaestro.Internal.Programs;
 
 internal static class Builder
 {
@@ -261,6 +262,20 @@ internal static class Builder
                 {
                     var copy = new HMProfileBuilder().FromProfile(P(sw2)).Id(sw2 + "-copy").Build();
                     return (copy.BuildsItsOwnReports && copy.Inner.StateBlock != null && copy.Inner.Protocol != null, Groups(copy));
+                }
+                catch (Exception e) { return (false, $"{e.GetType().Name}: {e.Message}"); }
+            });
+            c.Run($"a FromProfile copy of {sw2} keeps the orientation its report 0x09 carries, and binds the same generated kernels", () =>
+            {
+                try
+                {
+                    var copy = new HMProfileBuilder().FromProfile(P(sw2)).Id(sw2 + "-turned").Build();
+                    CompiledModel own = P(sw2).Inner.GetOrCompileModel(), made = copy.Inner.GetOrCompileModel();
+                    static string Run(BitRun r) => $"{r.At}+{r.Bits}";
+                    static string Text(HMProfile p) => p.Inner.GetOrCompileModel().Orientation is not { } o ? "none"
+                        : $"while {p.Inner.Protocol!.Orientation!.While}, rates at {string.Join(' ', o.RateAt)} of {string.Join(' ', o.RadiansPerCount)}, {o.SamplesPerSecond} samples a second from {string.Join(' ', o.Initial)}, {o.Size} bytes, bits {Run(o.Sample)} {Run(o.Step)} {Run(o.Largest)} {string.Join(' ', o.Others.Select(Run))}";
+                    bool runs = ProgramBinder.BindLayouts(made)!.Generated && made.LayoutSet!.Key == own.LayoutSet!.Key;
+                    return (own.Orientation != null && Text(copy) == Text(P(sw2)) && runs, $"{Text(copy)}, the same set {runs}");
                 }
                 catch (Exception e) { return (false, $"{e.GetType().Name}: {e.Message}"); }
             });
