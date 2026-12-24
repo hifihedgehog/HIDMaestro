@@ -140,10 +140,20 @@ internal static partial class Program
                 opened = controller.Contains("Steam controller device opened", StringComparison.Ordinal)
                       && log.Skip(17).Any(p => p.Length >= 9 && (picked == 0x09 ? p[0] == 0x09 && p[3] == 0x07 : p[0] == 0x0C && p[3] == 0x04));
             }
-            console = SteamDeviceLog.Read(consoleLog, consoleBase);
-
-            string added = console.Split('\n').FirstOrDefault(l => l.Contains("Added HIDAPI device", StringComparison.Ordinal)
-                                                               && l.Contains("PID 0x2069", StringComparison.OrdinalIgnoreCase)) ?? "";
+            // Steam flushes its console log apart from its controller log. On
+            // 2026-12-24 the line for a pad it had already opened was not in
+            // the file yet, and stood in it seconds later with the time of
+            // the open. So the line is waited for, up to 15 s.
+            string added = "";
+            for (int i = 0; i < 150 && added.Length == 0; i++)
+            {
+                if (i > 0) Thread.Sleep(100);
+                console = SteamDeviceLog.Read(consoleLog, consoleBase);
+                // Whole lines alone: the last one may still be half written.
+                added = console[..(console.LastIndexOf('\n') + 1)].Split('\n')
+                    .FirstOrDefault(l => l.Contains("Added HIDAPI device", StringComparison.Ordinal)
+                                      && l.Contains("PID 0x2069", StringComparison.OrdinalIgnoreCase)) ?? "";
+            }
             Check("Steam's SDL adds the persona as 'Nintendo Switch Pro Controller' on its Switch 2 driver",
                   added.Contains("'Nintendo Switch Pro Controller'", StringComparison.Ordinal)
                   && added.Contains("VID 0x057e", StringComparison.OrdinalIgnoreCase)
