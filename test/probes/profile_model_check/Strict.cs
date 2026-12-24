@@ -274,6 +274,18 @@ internal static class Strict
             new("j-orientation-unread.json", Catalog("nintendo/switch2-pro-composite.json", "user-orientation-unread",
                 o => o["inputReports"] = JsonNode.Parse("[{\"name\":\"mine\",\"reportId\":\"0x09\",\"size\":64,\"send\":\"clock\",\"program\":[{\"const\":{\"0\":\"09\"}},{\"copy\":\"0-1\",\"to\":3}]}]")),
                 null, null, null, null),
+            // The same with a state block, a clock and registers of its own,
+            // none of which the orientation left behind fits. 2.4.2 took it
+            // too.
+            new("j-orientation-unfit.json", Catalog("nintendo/switch2-pro-composite.json", "user-orientation-unfit", o =>
+                {
+                    o["stateBlock"] = JsonNode.Parse("{\"size\":4,\"fields\":[{\"byte\":0,\"type\":\"button-mask\",\"buttons\":[\"A\",\"B\"]}]}");
+                    o["inputReports"] = JsonNode.Parse("[{\"name\":\"mine\",\"reportId\":\"0x09\",\"size\":64,\"send\":\"clock\",\"program\":[{\"const\":{\"0\":\"09\"}},{\"copy\":\"0-1\",\"to\":3}]}]");
+                    o["protocol"]!["state"] = JsonNode.Parse("[{\"name\":\"reportsOn\"}]");
+                    o["protocol"]!["input"]!["clock"]!["periodMs"] = 1;
+                    o["protocol"]!["commands"]!["rules"] = JsonNode.Parse("[{\"match\":\"03 .. .. 0D\",\"set\":{\"reportsOn\":1},\"reply\":[{\"hex\":\"01000000\"}]}]");
+                }),
+                null, null, null, null),
             // The same group with its key spelled through an escape, which
             // the reader decodes, in a file with no other escape: the load
             // still reads the group.
@@ -386,13 +398,15 @@ internal static class Strict
                     && Api.Prop(d.Inner, "SourceFile") is string f && Path.GetFileName(f) == "e-dup-1.json");
             c.Check("nothing in the models folder is read as a profile", !loaded.Contains("user-in-models")
                     && !issues.Any(i => i.File.Contains("k-in-models", StringComparison.Ordinal)));
-            c.Run("user-orientation-unread keeps no orientation, and its layout reads the state block alone", () =>
-            {
-                var m = ctx.GetProfile("user-orientation-unread")!.Inner.GetOrCompileModel();
-                return (m.Orientation == null && m.Layouts.Length == 1 && m.Layouts[0].Program.Spec.StateSize == m.StateSize,
-                        $"orientation {(m.Orientation == null ? "none" : "kept")}, {m.Layouts[0].Program.Spec.StateSize} state bytes of {m.StateSize}");
-            });
-            c.Check("LoadProfilesFromDirectory counts the four profiles it added", added == 4, $"{added}");
+            foreach (var id in new[] { "user-orientation-unread", "user-orientation-unfit" })
+                c.Run($"{id} keeps no orientation, and its layout reads the state block alone", () =>
+                {
+                    if (ctx.GetProfile(id) is not { } own) return (false, "it is not loaded");
+                    var m = own.Inner.GetOrCompileModel();
+                    return (m.Orientation == null && m.Layouts.Length == 1 && m.Layouts[0].Program.Spec.StateSize == m.StateSize,
+                            $"orientation {(m.Orientation == null ? "none" : "kept")}, {m.Layouts[0].Program.Spec.StateSize} state bytes of {m.StateSize}");
+                });
+            c.Check("LoadProfilesFromDirectory counts the five profiles it added", added == 5, $"{added}");
             // A directory loaded again: its own model files and identity
             // entries are not repeats of themselves, and a repeat across
             // loads is listed once. At f00f0482 the second load refused the

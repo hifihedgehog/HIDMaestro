@@ -53,6 +53,28 @@ internal static class OrientationChecks
                 root.Remove("stateBlock");
                 root.Remove("inputReports");
             }), null);
+
+            // The same copy with a state block, a clock or registers of its
+            // own, which the orientation it leaves behind does not fit.
+            void Own(string what, int state, Action<JsonNode> edit) => Null(p.Id, "with a report of its own and " + what, Edited(text, root =>
+            {
+                root["stateBlock"] = JsonNode.Parse($$"""{ "size": {{state}}, "fields": [ { "byte": 0, "type": "button-mask", "buttons": [ "A", "B" ] } ] }""");
+                root["inputReports"] = JsonNode.Parse("""[ { "name": "mine", "reportId": "0x09", "size": 64, "program": [ { "const": { "0": "09" } }, { "copy": "0-1", "to": 3 } ] } ]""");
+                edit(root["protocol"]!);
+            }), null);
+            Own("a state block that ends before the rates", 12, _ => { });
+            Own("a state block the orientation block does not fit behind", 250, _ => { });
+            Own("a clock faster than the sensor", m.StateSize, protocol => protocol["input"]!["clock"]!["periodMs"] = 1);
+            Own("a clock whose reports carry more samples than the step holds", m.StateSize, protocol =>
+            {
+                protocol["input"]!["clock"]!["periodMs"] = 100;
+                protocol["orientation"]!["step"]![1] = 4;
+            });
+            Own("registers without the one it waits for", m.StateSize, protocol =>
+            {
+                protocol["state"] = JsonNode.Parse("""[ { "name": "reportsOn" } ]""");
+                protocol["commands"]!["rules"] = JsonNode.Parse("""[ { "match": "..", "reply": [] } ]""");
+            });
         }
         if (profiles == 0) Checks.Fail("no catalog profile keeps an orientation, so this check reads nothing");
         return Checks.Failures - before;

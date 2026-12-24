@@ -55,7 +55,7 @@ internal static partial class RuleChecks
         yield return O("a block with no size", $"{Or}.size", Remove($"{Or}.size"));
         yield return O("a block of 0 bytes", $"{Or}.size", Set($"{Or}.size", "0"));
         yield return O("a block of 33 bytes", $"{Or}.size", Set($"{Or}.size", "33"));
-        yield return O("a block past the 256 bytes a program reads", $"{Or}.size", Set("$.stateBlock.size", "250"));
+        yield return O("a block past the 256 bytes a program reads", $"{Or}.size", All(Set("$.stateBlock.size", "250"), Set(Block, "\"250-265\"")));
         yield return O("a run of one number", $"{Or}.sample", Set($"{Or}.sample", "[0]"));
         yield return O("a run of 0 bits", $"{Or}.sample", Set($"{Or}.sample", "[0,0]"));
         yield return O("a run of 33 bits", $"{Or}.step", Set($"{Or}.step", "[70,33]"));

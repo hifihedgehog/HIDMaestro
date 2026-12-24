@@ -239,7 +239,8 @@ public sealed class MemorySegmentSpec
 /// how many came since the last report, and the quaternion: the index of its
 /// largest component, and the three that follow it in the order x, y, z, w,
 /// each divided by the largest. A device keeps no orientation that none of
-/// its layouts reads.</summary>
+/// its layouts reads, and one left in such a profile need not fit its state
+/// block, clock or registers.</summary>
 public sealed class OrientationSpec
 {
     /// <summary>When the device keeps an orientation. While the condition
