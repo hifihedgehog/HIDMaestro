@@ -1,5 +1,5 @@
-// hid_poll_test.cpp — try multiple HID class read paths against a device
-//   1) HidD_GetInputReport (polled, returns cached current state)
+// hid_poll_test.cpp: tries several HID class read paths on a device
+//   1) HidD_GetInputReport (polled, the latest report of each input report ID)
 //   2) ReadFile blocking with sync handle (no overlapped)
 //   3) ReadFile overlapped (already tested elsewhere)
 //
@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
+#include <set>
 #include <string>
 
 #pragma comment(lib, "hid.lib")
@@ -100,7 +101,7 @@ int main(int argc, char** argv)
     }
     printf("\n");
 
-    // Test 2: HidD_GetInputReport (polled cached state)
+    // Test 2: HidD_GetInputReport (polled latest reports)
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                            OPEN_EXISTING, 0, nullptr);
@@ -114,13 +115,25 @@ int main(int argc, char** argv)
     HidP_GetCaps(pp, &caps);
     printf("InputReportByteLength = %u\n", caps.InputReportByteLength);
 
-    // Try GET_INPUT_REPORT with report ID 0
-    {
+    // GET_INPUT_REPORT for each input report the descriptor declares: ID 0
+    // on a device without report IDs. A report that has not been sent yet
+    // can be refused.
+    std::set<UCHAR> ids;
+    USHORT n = caps.NumberInputButtonCaps;
+    std::vector<HIDP_BUTTON_CAPS> buttons(n);
+    if (n > 0 && HidP_GetButtonCaps(HidP_Input, buttons.data(), &n, pp) == HIDP_STATUS_SUCCESS)
+        for (USHORT i = 0; i < n; i++) ids.insert(buttons[i].ReportID);
+    n = caps.NumberInputValueCaps;
+    std::vector<HIDP_VALUE_CAPS> values(n);
+    if (n > 0 && HidP_GetValueCaps(HidP_Input, values.data(), &n, pp) == HIDP_STATUS_SUCCESS)
+        for (USHORT i = 0; i < n; i++) ids.insert(values[i].ReportID);
+    for (UCHAR id : ids) {
         std::vector<BYTE> buf(caps.InputReportByteLength, 0);
+        buf[0] = id;
         BOOL ok = HidD_GetInputReport(h, buf.data(), (ULONG)buf.size());
-        printf("HidD_GetInputReport (id=0): %s err=%lu\n",
-               ok ? "OK" : "FAIL", ok ? 0 : GetLastError());
-        if (ok) DumpBytes("  cached state", buf.data(), (ULONG)buf.size());
+        printf("HidD_GetInputReport (id=0x%02X): %s err=%lu\n",
+               id, ok ? "OK" : "FAIL", ok ? 0 : GetLastError());
+        if (ok) DumpBytes("  latest report", buf.data(), (ULONG)buf.size());
     }
 
     HidD_FreePreparsedData(pp);
