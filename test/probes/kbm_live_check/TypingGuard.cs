@@ -14,8 +14,10 @@
 //   - The control: a mouse made under ROOT, in the computer's own container,
 //     as every release through 2.4.2 made it. Where it loses its clicks after
 //     K, the guard is at work on this PC and the click checks above prove the
-//     fix. A PC that loses none says so. UMDF2 driver only: on USB/IP every
-//     device has its own container.
+//     fix. A PC that loses none says so. Anyone typing on the PC sets the
+//     guard off too, so a try of the control's free clicks with a key press
+//     in it is made again. UMDF2 driver only: on USB/IP every device has its
+//     own container.
 //   - One identity turns from a mouse into a game controller and back, as a
 //     program's slot does: every life's device is of its own kind, and the
 //     one before it is gone. UMDF2 driver only.
@@ -78,10 +80,12 @@ internal static class TypingGuard
         {
             using var old = ctx.CreateController(mouseProfile, "kbm-live-guard-control");
             bool local = InLocalMachineContainer(old.InstanceId!);
-            int free = Clicks(hooks, keyboard, old, Before.Nothing, out _);
+            int free = FreeClicks(hooks, old, out int tries, out int whole);
             int typed = Clicks(hooks, keyboard, old, Before.K, out _);
-            check("the control mouse is in the computer's own container and clicks with no key before it", local && free == Repeats,
-                  $"{old.InstanceId}, {free} of {Repeats} clicks");
+            check("the control mouse is in the computer's own container and clicks with no key before it", local && free == whole,
+                  $"{old.InstanceId}, {free} of {whole} clicks in {tries} tries");
+            if (whole < Repeats)
+                Console.WriteLine($"  [INFO] control: someone typed in {tries - whole} of {tries} tries, so {whole} of {Repeats} free clicks were measured");
             Console.WriteLine(typed == 0
                 ? $"  [INFO] control: a mouse in the computer's own container lost {Repeats} of {Repeats} clicks after K, so the guard is at work on this PC"
                 : $"  [INFO] control: a mouse in the computer's own container kept {typed} of {Repeats} clicks after K, so the click checks prove nothing on this PC");
@@ -201,6 +205,38 @@ internal static class TypingGuard
         return arrived;
     }
 
+    /// <summary>How many left clicks of the control came through with no key
+    /// before them. The guard takes a click after anyone's key press, so a
+    /// try with one in it says nothing and is made again, 20 tries at
+    /// most.</summary>
+    /// <param name="whole">The tries no one typed in, <see cref="Repeats"/>
+    /// of them unless the typing never stopped.</param>
+    static int FreeClicks(Hooks hooks, HMController mouse, out int tries, out int whole)
+    {
+        int arrived = 0;
+        whole = 0;
+        for (tries = 0; tries < 20 && whole < Repeats; tries++)
+        {
+            int before = hooks.Presses;
+            Thread.Sleep(GuardOverMs);
+            hooks.Arm();
+            bool came;
+            try
+            {
+                mouse.SubmitMouse(new HMMouseState { Buttons = HMMouseButtons.Left });
+                Thread.Sleep(30);
+                mouse.SubmitMouse(default);
+                came = WaitFor(() => hooks.Downs > 0 && hooks.Ups > 0, 2000);
+                Thread.Sleep(100);
+            }
+            finally { hooks.Disarm(); }
+            if (hooks.Presses != before) continue;
+            whole++;
+            if (came) arrived++;
+        }
+        return arrived;
+    }
+
     static bool WaitFor(Func<bool> done, int timeoutMs)
     {
         double scale = double.TryParse(Environment.GetEnvironmentVariable("HIDMAESTRO_TIMEOUT_SCALE"),
@@ -220,7 +256,7 @@ internal static class TypingGuard
     sealed class Hooks : IDisposable
     {
         volatile bool _armed;
-        volatile int _downs, _ups, _keyDowns, _keyUps;
+        volatile int _downs, _ups, _keyDowns, _keyUps, _presses;
         readonly Thread _thread;
         readonly ManualResetEventSlim _ready = new();
         uint _threadId;
@@ -231,6 +267,9 @@ internal static class TypingGuard
         internal int Ups => _ups;
         internal int KeyDowns => _keyDowns;
         internal int KeyUps => _keyUps;
+        /// <summary>Every key press on this PC since the hooks began, armed
+        /// or not, whoever typed it.</summary>
+        internal int Presses => _presses;
         internal bool Installed => _mouse != IntPtr.Zero && _keyboard != IntPtr.Zero;
         internal int Error { get; private set; }
 
@@ -274,10 +313,11 @@ internal static class TypingGuard
         {
             // KBDLLHOOKSTRUCT: vkCode, scanCode, flags (0x10 injected, 0x80 a
             // release), time.
-            if (code >= 0 && _armed)
+            if (code >= 0)
             {
                 int vk = Marshal.ReadInt32(lParam), flags = Marshal.ReadInt32(lParam, 8);
-                if ((vk == 'K' || vk == 0x20) && (flags & 0x10) == 0)
+                if ((flags & 0x80) == 0) _presses++;
+                if (_armed && (vk == 'K' || vk == 0x20) && (flags & 0x10) == 0)
                 {
                     if ((flags & 0x80) == 0) _keyDowns++; else _keyUps++;
                     return 1;
