@@ -41,11 +41,7 @@ internal static class Orientation
         /// second and an acceleration in g, both in SDL's axes.</summary>
         public Pad Set(double x, double y, double z, double ax = 0, double ay = 1, double az = 0)
         {
-            var b = new byte[24];
-            void Word(int at, double v) => BitConverter.TryWriteBytes(b.AsSpan(at), (short)Math.Clamp(Math.Round(v), short.MinValue, short.MaxValue));
-            Word(12, ax * 4096); Word(14, -az * 4096); Word(16, ay * 4096);
-            Word(18, x * CountsPerDegree); Word(20, -z * CountsPerDegree); Word(22, y * CountsPerDegree);
-            E.SetStateBlock(b);
+            E.SetStateBlock(State(x, y, z, ax, ay, az));
             return this;
         }
 
@@ -62,6 +58,15 @@ internal static class Orientation
         }
 
         public void Run(int reports) { for (int i = 0; i < reports; i++) _runner.Visit(_build); }
+    }
+
+    static byte[] State(double x, double y, double z, double ax = 0, double ay = 1, double az = 0)
+    {
+        var b = new byte[24];
+        void Word(int at, double v) => BitConverter.TryWriteBytes(b.AsSpan(at), (short)Math.Clamp(Math.Round(v), short.MinValue, short.MaxValue));
+        Word(12, ax * 4096); Word(14, -az * 4096); Word(16, ay * 4096);
+        Word(18, x * CountsPerDegree); Word(20, -z * CountsPerDegree); Word(22, y * CountsPerDegree);
+        return b;
     }
 
     static byte[] Block(byte[] report) => report[16..46];
@@ -234,6 +239,42 @@ internal static class Orientation
         pad.E.ResetPort();
         fresh = new Pad().Set(200, 50, -75).Motion();
         Check("a port reset starts them over too", Block(pad.Motion().Next()).SequenceEqual(Block(fresh.Next())));
+        // The switch itself starts them over, so no report has to go out
+        // while motion is off.
+        const string Off = "0C 91 00 05 00 04 00 00 04 00 00 00", On = "0C 91 00 04 00 04 00 00 04 00 00 00";
+        const string Select5 = "03 91 00 0A 00 04 00 00 05 00 00 00", Select9 = "03 91 00 0A 00 04 00 00 09 00 00 00";
+        var start = Block(new Pad().Set(200, 50, -75).Motion().Next());
+        pad = new Pad().Set(200, 50, -75).Motion();
+        pad.Run(40);
+        var again = Block(pad.Send(Off).Send(On).Next());
+        Check("motion switched off and on between two reports starts them over", again.SequenceEqual(start), $"{Checks.Hex(again.AsSpan(0, 16))}, from the start {Checks.Hex(start.AsSpan(0, 16))}");
+        pad.Run(40);
+        pad.Send(Select5).Run(3);
+        pad.Send(Off).Run(3);
+        pad.Send(On).Run(3);
+        again = Block(pad.Send(Select9).Next());
+        Check("so does motion switched off and on while the host reads report 0x05", again.SequenceEqual(start), Checks.Hex(again.AsSpan(0, 16)));
+        pad.Run(40);
+        var on = Block(pad.Peek());
+        again = Block(pad.Send(On).Send("0C 91 00 05 00 04 00 00 02 00 00 00").Next());
+        Check("motion switched on while it is on, and another feature switched off, leave them alone", again.SequenceEqual(on) && !on.SequenceEqual(start), Checks.Hex(again.AsSpan(0, 16)));
+        var timed = JsonNode.Parse(Device.Catalog("switch2-pro-controller-composite"))!.AsObject();
+        var protocol = timed["protocol"]!.AsObject();
+        protocol["replies"] = JsonNode.Parse("""{ "channel": "input", "pending": 8 }""");
+        protocol["commands"]!["rules"] = JsonNode.Parse("""
+        [
+          { "match": "03 .. .. 0D", "set": { "reportsOn": 1 } },
+          { "match": "0C .. .. 02", "minLength": 9, "store": { "featureMask": { "byte": 8 } } },
+          { "match": "0C .. .. 04", "minLength": 9, "or": { "featureEnabled": { "byte": 8, "mask": "featureMask" } } },
+          { "match": "09 .. .. 07", "minLength": 9, "store": { "playerLeds": { "byte": 8 } } }
+        ]
+        """);
+        protocol["timers"] = JsonNode.Parse("""[ { "name": "off", "while": "playerLeds==0x0F", "firstMs": 0, "periods": [ { "periodMs": 1000 } ], "set": { "featureEnabled": 0 } } ]""");
+        pad = new Pad(timed.ToJsonString()).Set(200, 50, -75).Motion();
+        pad.Run(40);
+        pad.Send("09 91 00 07 00 04 00 00 0F 00 00 00").E.RunTimers(Stopwatch.GetTimestamp());
+        again = Block(pad.Send("0C 91 00 04 00 04 00 00 27 00 00 00").Next());
+        Check("a timer that switches motion off between two reports starts them over", again.SequenceEqual(start), Checks.Hex(again.AsSpan(0, 16)));
 
         Console.WriteLine("-- the block's form against a real pad's blocks");
         var form = pad.Model.Orientation!;

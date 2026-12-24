@@ -544,6 +544,7 @@ internal sealed unsafe class ProtocolEngine
                 ri = next;
             }
             if (!before.SequenceEqual(_regs.AsSpan(0, before.Length))) effect |= Effect.StateChanged;
+            RestartOrientationLocked();
 
             if (HaltedLocked())
             {
@@ -747,6 +748,7 @@ internal sealed unsafe class ProtocolEngine
                 }
                 if (nowTicks < _timerDue[i]) continue;
                 foreach (var (reg, value) in t.Sets) _regs[reg] = value;
+                RestartOrientationLocked();
                 if (t.Reply != null && _replyCount < _p.PendingReplies && !WaitingFromLocked(i)
                     && EnqueueLocked(null, t.Reply, ReadOnlySpan<byte>.Empty, prefix: false, origin: i)) queued = true;
                 // The next point, past now: each step's count in turn, the
@@ -1213,7 +1215,6 @@ internal sealed unsafe class ProtocolEngine
         var block = _state.AsSpan(_m.StateSize, form.Size);
         if (form.While != null && !form.While.Holds(_regs))
         {
-            StartOrientationLocked();
             block.Clear();
             return;
         }
@@ -1234,6 +1235,14 @@ internal sealed unsafe class ProtocolEngine
         if (_orientation == null) return;
         _orientation.Initial.CopyTo(_oriented, 0);
         _orientedReports = 0;
+    }
+
+    /// <summary>After a command or a timer wrote the registers: a device
+    /// they leave without an orientation starts it over now, whether or not
+    /// a report goes out before they bring it back.</summary>
+    private void RestartOrientationLocked()
+    {
+        if (_orientation?.While is { } kept && !kept.Holds(_regs)) StartOrientationLocked();
     }
 
     /// <summary>A layout sent: every report counter advances, and each frame
