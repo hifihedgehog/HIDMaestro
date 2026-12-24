@@ -4,8 +4,8 @@
 //
 // The protocol host runs in the SDK. The driver keeps no device code: it
 // sends each frame the SDK writes, acknowledges it on HID class's next read,
-// keeps the polled input report for the IDs CachedInputReportIds lists, and
-// for a profile with LiveFeatureReport serves report 0's GET_FEATURE from a
+// answers GET_INPUT_REPORT for the IDs CachedInputReportIds lists, and for
+// a profile with LiveFeatureReport serves report 0's GET_FEATURE from a
 // store the SDK's data lane fills. Every case runs on the tree's driver,
 // which must pass it, and on 9bd6279's, which fails it, each failure shown:
 //   - a v1 program's switch-pro and dualshock-3-full, with no version
@@ -15,9 +15,10 @@
 //     GET_FEATURE refused, and output reports published as written
 //   - under the contract, the configuration the tree's SDK writes for
 //     switch-pro: no thread but the worker, the SDK's 0x30, 0x21 and 0x3F
-//     frames sent whole, each acknowledged on the next read, and the polled
-//     input report of IDs 0 and 1 the last 0x30 frame after a 0x21 reply,
-//     where an empty CachedInputReportIds would give the reply (the control)
+//     frames sent whole, each acknowledged on the next read, and
+//     GET_INPUT_REPORT of 0x30 the last 0x30 frame after a 0x21 reply, of
+//     0x3F the last 0x3F frame once one went out, and of 0x21 refused, where
+//     an empty CachedInputReportIds answers it with the reply (the control)
 //   - under the contract, dualshock-3-full: the extended lane's 12-byte
 //     input report sent, and report 0's GET_FEATURE the data lane's 49 bytes,
 //     at every buffer length, the latest frame's
@@ -139,8 +140,9 @@ internal static class HostContract
             $"version tag-own\ndevice {device} 0 driver\nthreads\n" +
             $"read 362\nwrite {Hex(Subcommand02)}\ncall 1\n" +
             $"frame - {Hex(Full30)}\ncall 2\nread 362\nframe - {Hex(Reply21)}\ncall 3\n" +
-            "read 362\ngetinput 00 64 00\ngetinput 01 64 01\ngetinput 30 64 30\ncall 4\n" +
-            $"frame - {Hex(Simple3F)}\ncall 5\nremove\n";
+            // As Windows asks: the ID in the input buffer, the output buffer zeroed.
+            "read 362\ngetinput 30 64 -\ngetinput 21 64 -\ngetinput 3F 64 -\ngetinput 01 64 -\ncall 4\n" +
+            $"frame - {Hex(Simple3F)}\ncall 5\ngetinput 3F 64 -\ngetinput 30 64 -\nremove\n";
         s.Append("stream v2-switch\n").Append(SwitchContract("sw-v2"));
         s.Append("stream v2-switch-nolist\n").Append(SwitchContract("sw-v2-nolist"));
         s.Append("stream v2-ds3\nversion tag-own\ndevice ds-v2 0 driver\nthreads\n")
@@ -268,17 +270,23 @@ internal static class HostContract
             bool ok = reads.Count == 1 && Info(reads[0]) == 49 && Body(reads[0])[..49].SequenceEqual(Reply21) && acks.Contains(4u);
             return (ok, $"{string.Join(" ", reads.Select(Show))}, acks {string.Join(" ", acks)}");
         });
-        Add("contract switch-pro: after the 0x21 reply the polled input report of IDs 0 and 1 is the last 0x30 frame, and 0x30 is refused", () =>
+        static bool Holds(byte[] x, byte[] report) =>
+            Status(x) == 0 && Info(x) == report.Length && Body(x)[..report.Length].SequenceEqual(report);
+        Add("contract switch-pro: after the 0x21 reply GET_INPUT_REPORT of 0x30 is the last 0x30 frame, and 0x21, which the list leaves out, 0x3F, not sent yet, and 0x01 are refused", () =>
         {
             var g = Of(Segment(s2, 3), "getinput");
-            bool ok = g.Count == 3 && Status(g[0]) == 0 && Body(g[0])[..49].SequenceEqual(Full30)
-                   && Status(g[1]) == 0 && Body(g[1])[..49].SequenceEqual(Full30) && Status(g[2]) == NotSupported;
-            return (ok, string.Join(" ", g.Select(Show)));
+            return (g.Count == 4 && Holds(g[0], Full30) && g.Skip(1).All(x => Status(x) == NotSupported), string.Join(" ", g.Select(Show)));
         });
-        Add("contract switch-pro: the control, with CachedInputReportIds empty the polled report is the reply", () =>
+        Add("contract switch-pro: the control, with CachedInputReportIds empty 0x21 is answered with the reply", () =>
         {
             var g = Of(Segment(r["v2-switch-nolist"], 3), "getinput");
-            return (g.Count == 3 && Status(g[0]) == 0 && Body(g[0])[0] == 0x21, string.Join(" ", g.Select(Show)));
+            return (g.Count == 4 && Holds(g[0], Full30) && Holds(g[1], Reply21) && g.Skip(2).All(x => Status(x) == NotSupported),
+                    string.Join(" ", g.Select(Show)));
+        });
+        Add("contract switch-pro: once a 0x3F frame went out GET_INPUT_REPORT of 0x3F is that frame, and 0x30 still the last 0x30 frame", () =>
+        {
+            var g = Of(Segment(s2, 5), "getinput");
+            return (g.Count == 2 && Holds(g[0], Simple3F) && Holds(g[1], Full30), string.Join(" ", g.Select(Show)));
         });
         Add("contract switch-pro: a 0x3F frame goes out at its 12 bytes", () =>
         {
