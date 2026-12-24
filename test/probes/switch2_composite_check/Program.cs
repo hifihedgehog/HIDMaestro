@@ -10,7 +10,8 @@
 //     (switch2_controller_research captures/usb/rumble-procon-gccon.pcapng,
 //     "frame N" below), for both descriptors and every reply it shows
 //   * that repository's commands.md, hid_reports.md and memory_layout.md
-//   * SDL's SDL_hidapi_switch2.c, the client the persona has to satisfy
+//   * SDL's SDL_hidapi_switch2.c, the client the persona has to satisfy. It
+//     read report 0x05 through November 2026 and has read 0x09 since
 //   * the Microsoft OS 1.0 tables two device-side emulators serve
 //
 // Part A plays usbip-win2's role over loopback TCP against the in-process
@@ -27,6 +28,8 @@
 // and `--steam-explore` prints a Steam session without asserting anything.
 // C and the SDL half of D skip without the sibling
 // SDL3-build/build-unfiltered build, and E skips without a Steam install.
+// `--sdl <folder>` runs C and D with another SDL build, SDL3.dll and
+// libusb-1.0.dll in that folder.
 
 using System;
 using System.Buffers.Binary;
@@ -118,6 +121,8 @@ internal static partial class Program
         }
 
         bool offline = args.Contains("--offline");
+        int sdl = Array.IndexOf(args, "--sdl");
+        if (sdl >= 0 && sdl + 1 < args.Length) s_sdlFolder = args[sdl + 1];
         using var ctx = new HMContext();
         ctx.LoadDefaultProfiles();
 
@@ -912,9 +917,34 @@ internal static partial class Program
         Check("back on 0x09 with no feature, byte 12 is 0x30 (frame 9811)",
               w.ReadReports(3, 500) is { Count: 3 } p30 && p30.All(r => r.Data[0] == 0x09 && r.Data[12] == 0x30));
         Command(Cmd(0x0C, 0x02, 0x27, 0, 0, 0));
-        Command(Cmd(0x0C, 0x04, 0x27, 0, 0, 0));
-        Check("with feature 0x20 enabled, byte 12 is 0x38 (frame 9818) and byte 15 stays 0",
-              w.ReadReports(3, 500) is { Count: 3 } p38 && p38.All(r => r.Data[0] == 0x09 && r.Data[12] == 0x38 && r.Data[15] == 0));
+        Command(Cmd(0x0C, 0x04, 0x23, 0, 0, 0));
+        Check("with feature 0x20 enabled and 0x04 not, byte 12 is 0x38 (frame 9818) and bytes 15 to 45 stay 0",
+              w.ReadReports(3, 500) is { Count: 3 } p38 && p38.All(r => r.Data[0] == 0x09 && r.Data[12] == 0x38 && r.Data.AsSpan(15, 31).ToArray().All(b => b == 0)));
+
+        // The capture's pad sends report 0x09 with 30 bytes of motion while
+        // feature 0x04 is on, its gyro as an orientation. SDL and Steam read
+        // it since November 2026.
+        Command(Cmd(0x0C, 0x04, 0x04, 0, 0, 0));
+        foreach (var (label, state, want) in new (string, HMGamepadState, (float, float, float, float, float, float))[]
+                 {
+                     ("1 g on Y and 100 deg/s on X", new() { AccelGY = 1.0f, GyroDpsX = 100f }, (0, 9.80665f, 0, 1.74533f, 0, 0)),
+                     ("1 g on X and minus 100 deg/s on Y", new() { AccelGX = 1.0f, GyroDpsY = -100f }, (9.80665f, 0, 0, 0, -1.74533f, 0)),
+                     ("1 g on Z and 100 deg/s on Z", new() { AccelGZ = 1.0f, GyroDpsZ = 100f }, (0, 0, 9.80665f, 0, 0, 1.74533f)),
+                 })
+        {
+            Submit(state);
+            Thread.Sleep(12);
+            w.ReadReports(3, 500);
+            var turning = w.ReadReports(25, 1000).Select(r => r.Data).ToList();
+            var got = Switch2View.StandardMotion(turning);
+            Check($"report 0x09 with feature 0x04 enabled: SDL reads {label}",
+                  turning.Count == 25 && turning.All(r => r[15] == 30 && r[19] == 0x0C && r[12] == 0x38) && got is { } g
+                  && Near(g.Ax, want.Item1) && Near(g.Ay, want.Item2) && Near(g.Az, want.Item3)
+                  && Near(g.Gx, want.Item4) && Near(g.Gy, want.Item5) && Near(g.Gz, want.Item6),
+                  got is { } v ? $"({v.Ax:F3}, {v.Ay:F3}, {v.Az:F3}) m/s/s, ({v.Gx:F4}, {v.Gy:F4}, {v.Gz:F4}) rad/s" : turning.Count > 0 ? X(turning[^1].AsSpan(0, 46)) : "no reports");
+            Check("and its sample numbers step 3 or 4 a report, each on from the last", Switch2View.SamplesFollow(turning));
+        }
+        Submit(new HMGamepadState { AccelGY = 1.0f });
 
         // ── Stop and start again ────────────────────────────────────────
         Console.WriteLine("\n-- A13 stop, start, reset --");

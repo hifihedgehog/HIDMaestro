@@ -50,6 +50,13 @@ internal sealed unsafe class ProtocolEngine
     // A device that builds its reports: its state block, pinned, with the
     // slack every read's 32-bit load needs, and its layouts.
     private readonly byte[] _state;
+    // The orientation of a device that keeps one, x, y, z, w, as the last
+    // report that carried it left it, and how many reports have. Its block
+    // follows the state block in _state.
+    private readonly OrientationForm? _orientation;
+    private readonly double[] _oriented = new double[4];
+    private long _orientedReports;
+    private readonly long _reportPeriodUs;
     private readonly LayoutRunner? _runner;
     private readonly byte[] _peek;
     // Per layout sent on change: the bytes it last sent, and whether it has
@@ -179,7 +186,9 @@ internal sealed unsafe class ProtocolEngine
         _logBuf = new byte[protocol.LogCapacity][];
         _logLen = new int[protocol.LogCapacity];
 
-        _state = GC.AllocateArray<byte>(Math.Max(1, _m.StateSize) + ProgramForm.Slack + 1, pinned: true);
+        _orientation = _m.Orientation;
+        _reportPeriodUs = (long)Math.Round(protocol.ClockPeriodMs * 1000);
+        _state = GC.AllocateArray<byte>(Math.Max(1, _m.StateSize + (_orientation?.Size ?? 0)) + ProgramForm.Slack + 1, pinned: true);
         _runner = runner;
         // The reports built off the clock: a command's emitted report, read
         // from the command, and a live feature report, read from the state
@@ -282,6 +291,7 @@ internal sealed unsafe class ProtocolEngine
             if (!portReset || !table.KeepOnPortReset[i]) _regs[i] = table.Initial[i];
         Array.Clear(_counters);
         _m.CounterInitial.CopyTo(_counters, 0);
+        StartOrientationLocked();
         _inputOpen = _p.InputWhile == null || _p.InputWhile.Holds(_regs);
         // Every stream selects afresh and every timer's schedule starts
         // again from its condition. The constructor runs this before the
@@ -1128,6 +1138,7 @@ internal sealed unsafe class ProtocolEngine
         // sends.
         if (!commit && send != SendRule.Change) return form.Size;
         UpdateClockCountersLocked();
+        if (form.ReadsOrientation) OrientLocked(commit);
         fixed (byte* d = dst)
         fixed (byte* s = _state)
         fixed (uint* r = _regs, c = _counters)
@@ -1184,11 +1195,45 @@ internal sealed unsafe class ProtocolEngine
     private void BuildLayoutLocked(int layout, byte[] pinnedDst, bool count)
     {
         UpdateClockCountersLocked();
+        if (_m.Layouts[layout].ReadsOrientation) OrientLocked(count);
         fixed (byte* d = pinnedDst)
         fixed (byte* s = _state)
         fixed (uint* r = _regs, c = _counters)
             _runner!.Run(layout, s, d, r, c);
         if (count) CountLocked(layout);
+    }
+
+    /// <summary>Writes the orientation block of the report about to be built:
+    /// the orientation turned by the state block's rates over the samples
+    /// since the last report. With <paramref name="commit"/> the report is
+    /// sent, and the next one turns on from it.</summary>
+    private void OrientLocked(bool commit)
+    {
+        var form = _orientation!;
+        var block = _state.AsSpan(_m.StateSize, form.Size);
+        if (form.While != null && !form.While.Holds(_regs))
+        {
+            StartOrientationLocked();
+            block.Clear();
+            return;
+        }
+        long before = form.SamplesAt(_orientedReports, _reportPeriodUs), now = form.SamplesAt(_orientedReports + 1, _reportPeriodUs);
+        Span<double> q = stackalloc double[4];
+        _oriented.CopyTo(q);
+        form.Turn(q, _state, now - before);
+        form.Write(q, now - 1, now - before, block);
+        if (!commit) return;
+        q.CopyTo(_oriented);
+        _orientedReports++;
+    }
+
+    /// <summary>The orientation before the first sample, with no report
+    /// sent.</summary>
+    private void StartOrientationLocked()
+    {
+        if (_orientation == null) return;
+        _orientation.Initial.CopyTo(_oriented, 0);
+        _orientedReports = 0;
     }
 
     /// <summary>A layout sent: every report counter advances, and each frame

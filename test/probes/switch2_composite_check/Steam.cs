@@ -5,6 +5,12 @@
 // running Steam client and reads back what Steam did: Steam's own logs, and
 // every command it sent down the bulk pipe.
 //
+// Clients before the one built on December 21, 2026 put the pad on report
+// 0x05, counted 100 reports to choose their sensor constants and then sent
+// one more enable. That client puts it on report 0x09, whose motion needs no
+// such choice, and stops after the player LED. Steam updates itself when it
+// starts, so this part takes either.
+//
 // Nothing but gravity is submitted. No button, no stick: a Steam desktop
 // layout bound to the pad cannot reach the desktop.
 //
@@ -119,18 +125,20 @@ internal static partial class Program
             var device = a.Pad.UsbipHandle!.Device;
             var s2 = Switch2View.Of(device);
 
-            // Steam opens the pad, starts it, counts 100 reports to choose
-            // its sensor constants and then sends one more enable. That last
-            // command is the proof it read the stream.
+            // Steam opens the pad and starts it. Its last command is the
+            // enable that follows its 100 reports on report 0x05, and the
+            // player LED on report 0x09.
             string controller = "", console = "";
             bool opened = false;
+            byte picked = 0;
             for (int i = 0; i < 900 && !opened; i++)
             {
                 Thread.Sleep(100);
                 controller = SteamDeviceLog.Read(controllerLog, controllerBase);
                 var log = s2.SnapshotBulkLog();
+                picked = log.LastOrDefault(p => p.Length >= 9 && p[0] == 0x03 && p[3] == 0x0A)?[8] ?? 0;
                 opened = controller.Contains("Steam controller device opened", StringComparison.Ordinal)
-                      && log.Count >= 19 && log.Skip(17).Any(p => p.Length >= 9 && p[0] == 0x0C && p[3] == 0x04);
+                      && log.Skip(17).Any(p => p.Length >= 9 && (picked == 0x09 ? p[0] == 0x09 && p[3] == 0x07 : p[0] == 0x0C && p[3] == 0x04));
             }
             console = SteamDeviceLog.Read(consoleLog, consoleBase);
 
@@ -157,12 +165,22 @@ internal static partial class Program
             Check("every command Steam sent is one the persona's table names or SDL sends",
                   timed.All(e => e.Payload.Length >= 8 && KnownCommand(e.Payload)),
                   string.Join(" ", timed.Where(e => e.Payload.Length < 8 || !KnownCommand(e.Payload)).Select(e => X(e.Payload))));
-            Check("Steam set its player LED and, after counting 100 reports, sent one more enable",
-                  timed.Skip(17).Any(e => e.Payload[0] == 0x09 && e.Payload[3] == 0x07)
-                  && timed.Skip(17).Any(e => e.Payload[0] == 0x0C && e.Payload[3] == 0x04));
-            Check("the pad is on report 0x05 with the IMU feature enabled",
-                  s2.ReportsOn && s2.SelectedReport == 0x05 && (s2.FeatureEnabled & 0x04) != 0,
+            bool led = timed.Skip(17).Any(e => e.Payload[0] == 0x09 && e.Payload[3] == 0x07);
+            if (picked == 0x09)
+                Check("Steam set its player LED", led);
+            else
+                Check("Steam set its player LED and, after counting 100 reports, sent one more enable",
+                      led && timed.Skip(17).Any(e => e.Payload[0] == 0x0C && e.Payload[3] == 0x04));
+            Check("the pad is on the report Steam selected, 0x05 or 0x09, with the IMU feature enabled",
+                  s2.ReportsOn && picked is 0x05 or 0x09 && s2.SelectedReport == picked && (s2.FeatureEnabled & 0x04) != 0,
                   $"report 0x{s2.SelectedReport:X2}, mask 0x{s2.FeatureMask:X2}, enabled 0x{s2.FeatureEnabled:X2}");
+            // Gravity on Y is 4096 counts in report 0x05 and 0x10000000 in
+            // the 30 bytes of motion of 0x09.
+            var streamed = s2.NextReport(picked);
+            Check("that report carries the pad's motion",
+                  streamed.Length == 64 && streamed[0] == picked
+                  && (picked == 0x09 ? streamed[15] == 30 && BitConverter.ToInt32(streamed, 16 + 0x18) == 0x10000000 : BitConverter.ToInt16(streamed, 0x35) == 4096),
+                  X(streamed));
 
             // Hold it and watch for Steam dropping it.
             // Each second of the hold is counted. Steam dropping the pad leaves

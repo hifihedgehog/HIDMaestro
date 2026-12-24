@@ -14,6 +14,8 @@
   <ItemGroup>
     <!-- Steam's log read per device, and whether Steam holds it open. -->
     <Compile Include="..\probe_common\SteamDeviceLog.cs" Link="SteamDeviceLog.cs" />
+    <!-- Report 0x09's motion block, read as SDL reads it. -->
+    <Compile Include="..\probe_common\SdlStandardMotion.cs" Link="SdlStandardMotion.cs" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\probe_common\SdkConsumers.cs" Link="SdkConsumers.cs" />

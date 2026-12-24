@@ -499,7 +499,7 @@ internal static partial class Program
             Check("one report every 4 ms while the consumer submits every 8 ms, not one every 8", mean > 3.96 && mean < 6.0, $"mean {mean:F4} ms over {spanMs:F0} ms");
         }
 
-        Console.WriteLine("\n-- B4 report 0x05 and motion, from SubmitState to ReadFile --");
+        Console.WriteLine("\n-- B4 reports 0x05 and 0x09 with motion, from SubmitState to ReadFile --");
         var selected = bulk.Command(Cmd(0x03, 0x0A, 0x05, 0, 0, 0));
         Check("03/0A with 0x05 is answered", selected.SequenceEqual(Reply(0x03, 0x0A)), X(selected));
         hid.Flush(40);   // reports Windows had already queued
@@ -532,6 +532,20 @@ internal static partial class Program
             Check("a submitted AccelGY of 1.0 and 100 deg/s on X arrive as 4096 and 1643", ay == 4096 && gx == 1643, $"{ay}/{gx}");
             Check("a submitted B and D-pad up arrive as 0x04 in byte 5 and 0x02 in byte 7", d[5] == 0x04 && d[6] == 0 && d[7] == 0x02 && d[8] == 0, X(d.AsSpan(5, 4)));
         }
+        // The same state in report 0x09, whose motion SDL and Steam read
+        // since November 2026.
+        bulk.Command(Cmd(0x03, 0x0A, 0x09, 0, 0, 0));
+        hid.Flush(60);
+        var turning = hid.Take(120, 3000).Select(r => r.Data).ToList();
+        var motion = Switch2View.StandardMotion(turning);
+        Check("on report 0x09 with 0x27 enabled, every one of 120 reports carries its 30 bytes of motion",
+              turning.Count == 120 && turning.All(r => r[0] == 0x09 && r[15] == 30 && r[19] == 0x0C), $"{turning.Count}{(turning.Count > 0 ? ", " + X(turning[^1].AsSpan(0, 46)) : "")}");
+        Check("each one's samples follow the last one's, 800 a second", Switch2View.SamplesFollow(turning));
+        Check("SDL's arithmetic reads the submitted 1 g on Y and 100 deg/s on X from it, within 1 percent",
+              motion is { } mo && Math.Abs(mo.Ax) < 0.02 && Math.Abs(mo.Ay - 9.80665) < 0.02 && Math.Abs(mo.Az) < 0.02
+              && Math.Abs(mo.Gx - 1.74533) < 0.0175 && Math.Abs(mo.Gy) < 0.005 && Math.Abs(mo.Gz) < 0.005,
+              motion is { } mv ? $"({mv.Ax:F3}, {mv.Ay:F3}, {mv.Az:F3}) m/s/s, ({mv.Gx:F4}, {mv.Gy:F4}, {mv.Gz:F4}) rad/s" : "none");
+        bulk.Command(Cmd(0x03, 0x0A, 0x05, 0, 0, 0));
         bulk.Command(Cmd(0x0C, 0x03, 0, 0, 0, 0));
         hid.Flush(40);
         var cleared = hid.Take(40, 2000);

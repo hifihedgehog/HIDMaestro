@@ -14,4 +14,8 @@
   <ItemGroup>
     <ProjectReference Include="..\..\..\sdk\HIDMaestro.Core\HIDMaestro.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- Report 0x09's motion block, read as SDL reads it. -->
+    <Compile Include="..\probe_common\SdlStandardMotion.cs" Link="SdlStandardMotion.cs" />
+  </ItemGroup>
 </Project>

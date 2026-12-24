@@ -6,7 +6,9 @@
 // shipped hides every HIDMaestro device from itself, so this needs the
 // sibling SDL3-build/build-unfiltered/Release build: the same source with
 // that one filter switched off. Parts C and the SDL half of D skip when it
-// is absent.
+// is absent. `--sdl <folder>` names another build. SDL put the pad on report
+// 0x05 through November 2026 and puts it on 0x09 since, so part C takes
+// either and holds each to its own timestamps.
 
 using System;
 using System.Collections.Generic;
@@ -63,6 +65,9 @@ internal static partial class Program
     static string Str(IntPtr p) => Marshal.PtrToStringUTF8(p) ?? "";
 
     static bool s_sdlTried, s_sdlReady;
+    /// <summary>The folder `--sdl` names, or null for the sibling
+    /// build.</summary>
+    static string? s_sdlFolder;
 
     /// <summary>Load the unfiltered fork build and start SDL, once.</summary>
     static bool EnsureSdl()
@@ -71,12 +76,13 @@ internal static partial class Program
         s_sdlTried = true;
 
         string repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", ".."));
-        string dir = Path.GetFullPath(Path.Combine(repoRoot, "..", "SDL3-build", "build-unfiltered", "Release"));
+        string dir = Path.GetFullPath(s_sdlFolder ?? Path.Combine(repoRoot, "..", "SDL3-build", "build-unfiltered", "Release"));
         string dll = Path.Combine(dir, "SDL3.dll");
         string libusb = Path.Combine(dir, "libusb-1.0.dll");
         if (!File.Exists(dll) || !File.Exists(libusb))
         {
-            Console.WriteLine("  [SKIP] no SDL3-build/build-unfiltered/Release with SDL3.dll and libusb-1.0.dll beside the repo.");
+            Console.WriteLine(s_sdlFolder != null ? $"  [SKIP] no SDL3.dll with libusb-1.0.dll in {dir}."
+                : "  [SKIP] no SDL3-build/build-unfiltered/Release with SDL3.dll and libusb-1.0.dll beside the repo.");
             Console.WriteLine("         It is the PadForge fork's SDL built with libusb and its HIDMaestro filter off.");
             return false;
         }
@@ -254,9 +260,12 @@ internal static partial class Program
                 Check("every command was answered at once: the 17-command start took well under one 100 ms wait each",
                       startMs < 600, $"{startMs:F0} ms");
             }
-            Check("SDL selected report 0x05, set mask 0x27 and started the pad",
-                  s2.SelectedReport == 0x05 && s2.FeatureMask == 0x27 && s2.ReportsOn,
+            byte picked = log.LastOrDefault(e => e.Payload.Length >= 9 && e.Payload[0] == 0x03 && e.Payload[3] == 0x0A).Payload?[8] ?? 0;
+            Check("SDL selected a report with motion, 0x05 or 0x09, set mask 0x27 and started the pad",
+                  picked is 0x05 or 0x09 && s2.SelectedReport == picked && s2.FeatureMask == 0x27 && s2.ReportsOn,
                   $"report 0x{s2.SelectedReport:X2}, mask 0x{s2.FeatureMask:X2}, enabled 0x{s2.FeatureEnabled:X2}");
+            // Report 0x09 numbers its samples, so SDL calibrates nothing.
+            bool numbered = picked == 0x09;
 
             // ── Motion ──────────────────────────────────────────────────
             Console.WriteLine("\n-- C1 motion --");
@@ -273,8 +282,10 @@ internal static partial class Program
             // Atom can be, leaves SDL on the second path, and SDL keeps it
             // until it finds the pad again. So SDL's gamepad subsystem starts
             // again, up to twice, before the checks below judge the clock. A
-            // persona that sends the wrong units fails all three times.
-            for (int attempt = 1; attempt < 3; attempt++)
+            // persona that sends the wrong units fails all three times. An SDL
+            // on report 0x09 reads the pad's sample numbers and measures
+            // nothing.
+            for (int attempt = 1; attempt < 3 && !numbered; attempt++)
             {
                 // SDL sends motion only after its 105-report calibration,
                 // about 420 ms of reports.
@@ -338,9 +349,15 @@ internal static partial class Program
             var stamps = SensorTimestamps(SDL_GetGamepadID(gp), SENSOR_GYRO, 1500);
             var steps = new List<long>();
             for (int i = 1; i < stamps.Count; i++) steps.Add((long)(stamps[i] - stamps[i - 1]));
-            Check("SDL's sensor timestamps step by 4,000,000 ns",
-                  steps.Count >= 200 && steps.All(s => s == 4_000_000),
-                  $"{steps.Count} steps, {string.Join(", ", steps.GroupBy(s => s).OrderByDescending(g => g.Count()).Take(4).Select(g => $"{g.Key} x{g.Count()}"))}");
+            string stepped = $"{steps.Count} steps, {string.Join(", ", steps.GroupBy(s => s).OrderByDescending(g => g.Count()).Take(4).Select(g => $"{g.Key} x{g.Count()}"))}";
+            if (numbered)
+                // 800 samples a second at 250 reports: three to a report and
+                // four to every fifth, 1.25 ms each.
+                Check("SDL's sensor timestamps step by the pad's samples, 3,750,000 or 5,000,000 ns and 20,000,000 in every five",
+                      steps.Count >= 200 && steps.All(s => s is 3_750_000 or 5_000_000)
+                      && Enumerable.Range(0, steps.Count - 4).All(i => steps.Skip(i).Take(5).Sum() == 20_000_000), stepped);
+            else
+                Check("SDL's sensor timestamps step by 4,000,000 ns", steps.Count >= 200 && steps.All(s => s == 4_000_000), stepped);
 
             // ── Controls ────────────────────────────────────────────────
             Console.WriteLine("\n-- C2 controls --");

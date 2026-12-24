@@ -35,6 +35,12 @@ public sealed class ProtocolSpec
     [JsonPropertyName("counters")]
     public List<CounterSpec>? Counters { get; set; }
 
+    /// <summary>The orientation the device keeps from its state block's
+    /// rotation rates, for a report that carries the device's rotation as a
+    /// quaternion. Absent for a device whose reports carry none.</summary>
+    [JsonPropertyName("orientation")]
+    public OrientationSpec? Orientation { get; set; }
+
     /// <summary>The endpoint the device reports on, and when.</summary>
     [JsonPropertyName("input")]
     public ProtocolInputSpec? Input { get; set; }
@@ -222,6 +228,77 @@ public sealed class MemorySegmentSpec
     /// <summary>Added to a numeric value before it is written.</summary>
     [JsonPropertyName("add")]
     public int? Add { get; set; }
+}
+
+/// <summary>The orientation of a device whose reports carry its rotation as a
+/// unit quaternion x, y, z, w. For each report its clock sends, the device
+/// turns the orientation by the state block's three rates over the sensor
+/// samples since the last one. Then it writes a block of <see cref="Size"/>
+/// bytes, which a layout sent on the clock reads at the offsets after the
+/// state block's last byte. The block holds the number of the newest sample,
+/// how many came since the last report, and the quaternion: the index of its
+/// largest component, and the three that follow it in the order x, y, z, w,
+/// each divided by the largest. A device keeps no orientation that none of
+/// its layouts reads.</summary>
+public sealed class OrientationSpec
+{
+    /// <summary>When the device keeps an orientation. While the condition
+    /// does not hold, the block is zeros, the orientation stands at
+    /// <see cref="Initial"/> and no sample counts. Absent is always.</summary>
+    [JsonPropertyName("while")]
+    public ConditionText? While { get; set; }
+
+    /// <summary>The rates about x, y and z, three words of the state
+    /// block.</summary>
+    [JsonPropertyName("rates")]
+    public List<OrientationRateSpec>? Rates { get; set; }
+
+    /// <summary>Counts of a rate for one degree a second.</summary>
+    [JsonPropertyName("countsPerDegree")]
+    public double? CountsPerDegree { get; set; }
+
+    /// <summary>The samples the device's sensor takes a second, at least one
+    /// a report.</summary>
+    [JsonPropertyName("samplesPerSecond")]
+    public int? SamplesPerSecond { get; set; }
+
+    /// <summary>The orientation before the first sample, x, y, z, w. Absent
+    /// is 0, 0, 0, 1.</summary>
+    [JsonPropertyName("initial")]
+    public List<double>? Initial { get; set; }
+
+    [JsonPropertyName("size")]
+    public int? Size { get; set; }
+
+    /// <summary>[bit, bits] of the newest sample's number, counted from
+    /// 0.</summary>
+    [JsonPropertyName("sample")]
+    public List<int>? Sample { get; set; }
+
+    /// <summary>[bit, bits] of the samples since the last report.</summary>
+    [JsonPropertyName("step")]
+    public List<int>? Step { get; set; }
+
+    /// <summary>[bit, bits] of the largest component's index, 0 for x to 3
+    /// for w.</summary>
+    [JsonPropertyName("largest")]
+    public List<int>? Largest { get; set; }
+
+    /// <summary>[bit, bits] of each component after the largest, unsigned: 0
+    /// is -1 and all ones is 1.</summary>
+    [JsonPropertyName("others")]
+    public List<List<int>>? Others { get; set; }
+}
+
+/// <summary>One rotation rate in the state block: a signed 16-bit
+/// little-endian word at a byte offset.</summary>
+public sealed class OrientationRateSpec
+{
+    [JsonPropertyName("word")]
+    public int? Word { get; set; }
+
+    [JsonPropertyName("negate")]
+    public bool? Negate { get; set; }
 }
 
 /// <summary>A counter: a slot of up to 32 bits that advances on an event.</summary>
