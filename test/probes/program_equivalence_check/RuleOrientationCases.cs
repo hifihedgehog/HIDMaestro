@@ -40,6 +40,11 @@ internal static partial class RuleChecks
         yield return O("a sensor of 0 samples a second", $"{Or}.samplesPerSecond", Set($"{Or}.samplesPerSecond", "0"));
         yield return O("a sensor of 100,001 samples a second", $"{Or}.samplesPerSecond", Set($"{Or}.samplesPerSecond", "100001"));
         yield return O("a sensor slower than the reports", $"{Or}.samplesPerSecond", Set($"{Or}.samplesPerSecond", "249"));
+        // The device counts by the clock's period in whole microseconds: 312
+        // here, 0.9984 of a sample, where 0.3125 ms is one exactly.
+        yield return O("a sensor slower than the reports by the clock's rounding", $"{Or}.samplesPerSecond",
+            All(Set("$.protocol.input.clock.periodMs", "0.3125"), Set($"{Or}.samplesPerSecond", "3200")));
+        yield return O("a step too narrow for a report's samples", $"{Or}.step", Set($"{Or}.step", "[12,2]"));
 
         // The orientation it starts at.
         yield return O("a start of three components", $"{Or}.initial", Set($"{Or}.initial", "[1,0,0]"));

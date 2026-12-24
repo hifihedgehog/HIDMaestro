@@ -352,8 +352,16 @@ internal static class ModelCompiler
         }
         int samples = o.SamplesPerSecond ?? throw new FormException(path + ".samplesPerSecond", "an orientation needs its sensor's rate");
         if (samples < 1 || samples > 100_000) throw new FormException(path + ".samplesPerSecond", $"{samples} is outside 1 to 100000");
-        if (g.Protocol.Input?.Clock?.PeriodMs is double ms && samples * ms < 1000)
-            throw new FormException(path + ".samplesPerSecond", $"{samples} a second is less than one sample for each report, which the clock sends every {ms.ToString(I)} ms");
+        // The device counts samples by the clock's period in whole
+        // microseconds, so the samples of one report are checked by it too.
+        long most = 0;
+        if (g.Protocol.Input?.Clock?.PeriodMs is double ms)
+        {
+            double each = samples * Math.Round(ms * 1000) / 1_000_000;
+            if (each < 1)
+                throw new FormException(path + ".samplesPerSecond", $"{samples} a second is less than one sample for each report, which the clock sends every {ms.ToString(I)} ms");
+            most = (long)Math.Ceiling(each);
+        }
 
         var initial = new double[] { 0, 0, 0, 1 };
         if (o.Initial != null)
@@ -382,12 +390,15 @@ internal static class ModelCompiler
             return new BitRun(bit, bits);
         }
         if (o.Others is not { Count: 3 } others) throw new FormException(path + ".others", "three components follow the largest");
+        BitRun step = o.Step == null ? default : Run(o.Step, path + ".step", 1, 32);
+        if (o.Step != null && most >> step.Bits != 0)
+            throw new FormException(path + ".step", $"{step.Bits} bits do not hold the {most} samples a report carries");
         return new OrientationForm
         {
             While = o.While == null ? null : ConditionParser.Parse(o.While, regs, path + ".while"),
             RateAt = at, RadiansPerCount = radians, SamplesPerSecond = samples, Initial = initial, Size = size,
             Sample = o.Sample == null ? default : Run(o.Sample, path + ".sample", 1, 32),
-            Step = o.Step == null ? default : Run(o.Step, path + ".step", 1, 32),
+            Step = step,
             Largest = Run(o.Largest, path + ".largest", 2, 8),
             Others = new[] { Run(others[0], path + ".others[0]", 2, 32), Run(others[1], path + ".others[1]", 2, 32), Run(others[2], path + ".others[2]", 2, 32) },
         };
