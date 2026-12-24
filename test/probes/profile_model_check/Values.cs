@@ -136,6 +136,15 @@ internal static class Values
             o["valueSources"]!["steamUpdater"]!["roots"] = new JsonArray();
             return o;
         }, "$.valueSources.steamUpdater.roots", "root");
+        // Path.Combine takes a rooted path in place of the folder, and
+        // Windows looks for a share at the computer it names.
+        foreach (string rooted in new[] { @"\\server\share", @"C:\Steam", @"\Steam" })
+            Add($"a known folder with the path {rooted}", () =>
+            {
+                var o = Triton();
+                o["valueSources"]!["steamUpdater"]!["roots"]![2]!["path"] = rooted;
+                return o;
+            }, "$.valueSources.steamUpdater.roots[2].path", "not a path under");
         // A source's name is written into the path as System.Text.Json
         // writes a key. At f00f0482 a dot split it into two segments.
         Add("a keyedHexFile with no root, its name holding a dot", () =>
@@ -406,6 +415,15 @@ internal static class Values
                 File.SetLastWriteTimeUtc(file, t);
                 string? b = ValueSources.ReadPath(file);
                 return (a == "TRITON_FW_TS:0000000A" && b == "TRITON_FW_TS:0000000B", $"{a} {b}");
+            });
+            c.Run("a file of 1 MB is read, and a longer one counts as absent", () =>
+            {
+                const string line = "TRITON_FW_TS:0000000A\n";
+                File.WriteAllText(file, line.PadRight((int)ValueSources.MaxFileBytes));
+                string? a = ValueSources.ReadPath(file);
+                File.AppendAllText(file, " ");
+                string? b = ValueSources.ReadPath(file);
+                return (a?.Length == ValueSources.MaxFileBytes && b == null, $"{a?.Length} {b?.Length}");
             });
         }
         finally

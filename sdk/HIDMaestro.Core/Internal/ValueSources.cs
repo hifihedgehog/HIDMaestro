@@ -68,6 +68,11 @@ internal static class ValueSources
                         throw new ProfileDefectException($"{at}.roots[{i}]", "a registry root needs a key under HKCU or HKLM and a value name.");
                     if (known && !Enum.TryParse<Environment.SpecialFolder>(r.KnownFolder, out _))
                         throw new ProfileDefectException($"{at}.roots[{i}].knownFolder", $"\"{r.KnownFolder}\" is not a known folder.");
+                    // Path.Combine takes a rooted path in place of the folder,
+                    // and Windows signs the user in at another computer to look
+                    // for a \\server\share.
+                    if (known && r.Path != null && System.IO.Path.IsPathRooted(r.Path))
+                        throw new ProfileDefectException($"{at}.roots[{i}].path", $"\"{r.Path}\" is not a path under the known folder.");
                 }
                 if (string.IsNullOrWhiteSpace(s.Path) || System.IO.Path.IsPathRooted(s.Path))
                     throw new ProfileDefectException(at + ".path", "a keyedHexFile source needs the file's path under its root.");
@@ -345,8 +350,13 @@ internal static class ValueSources
         return file == null ? null : ReadPath(file);
     }
 
+    /// <summary>The longest file read. A KEY:HEX file has a few lines, and a
+    /// profile can name any file of the PC.</summary>
+    internal const long MaxFileBytes = 1024 * 1024;
+
     /// <summary>One file's text through the cache. Null when the file is
-    /// absent or cannot be read.</summary>
+    /// absent, longer than <see cref="MaxFileBytes"/> or cannot be
+    /// read.</summary>
     internal static string? ReadPath(string file)
     {
         try
@@ -355,6 +365,7 @@ internal static class ValueSources
             if (!info.Exists) return null;
             DateTime written = info.LastWriteTimeUtc;
             long length = info.Length;
+            if (length > MaxFileBytes) return null;
             lock (s_cache)
                 if (s_cache.TryGetValue(file, out var hit) && hit.Written == written && hit.Length == length) return hit.Text;
             string text = File.ReadAllText(file);

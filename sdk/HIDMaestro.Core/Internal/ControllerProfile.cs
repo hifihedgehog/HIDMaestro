@@ -2161,7 +2161,8 @@ public sealed class ValueSourceSpec
     [JsonPropertyName("roots")]
     public List<ValueRootSpec>? Roots { get; set; }
 
-    /// <summary>The file, relative to the root found.</summary>
+    /// <summary>The file, relative to the root found. One longer than
+    /// 1 MB counts as absent.</summary>
     [JsonPropertyName("path")]
     public string? Path { get; set; }
 }
@@ -2183,6 +2184,8 @@ public sealed class ValueRootSpec
     [JsonPropertyName("knownFolder")]
     public string? KnownFolder { get; set; }
 
+    /// <summary>The folder under <see cref="KnownFolder"/>. A rooted path
+    /// is refused at load.</summary>
     [JsonPropertyName("path")]
     public string? Path { get; set; }
 }
