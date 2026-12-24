@@ -405,7 +405,7 @@ internal static partial class Program
             case 'E': return $"the install policy between SDK versions decides which HIDMaestro driver package each program runs on, and {Driver}";
             case 'F': return $"two programs deploy HIDMaestro's driver package at once, and {Driver}";
             case 'I': return $"a deploy stages HIDMaestro's driver payload and hmswd.exe, and {Driver}";
-            case 'M': return $"a create takes over a v1.11.0 program's XUSB companion on HIDMaestro's driver, and {Driver}";
+            case 'M': return $"a create replaces a v1.11.0 program's XUSB companion on HIDMaestro's driver, and {Driver}";
             case 'N': case 'O': case 'P': case 'Q': case 'S': case 'T':
                 return $"the section installs, removes or upgrades HIDMaestro's driver packages, and {Driver}";
             case 'R': return $"a deploy keeps the driver staging a running program's record names, and {Driver}";
@@ -1280,9 +1280,9 @@ internal static partial class Program
 
     /// <summary>A program before v1.12.0 leaves no sign of whether it still
     /// runs, so no sweep removes what a killed one left. A create that asks
-    /// for the same identity key takes it over. With index 0 held, as a
-    /// running program's claim holds it, the create lands on index 1, and
-    /// the companion it takes over was started on index 0.</summary>
+    /// for the same identity key removes it and makes its own. With index 0
+    /// held, as a running program's claim holds it, the create lands on
+    /// index 1, and the companion it removed was started on index 0.</summary>
     static void SectionM()
     {
         if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "legacy", "v1.11.0", "CoexistPeer.exe")))
@@ -1330,7 +1330,7 @@ internal static partial class Program
                     { slot = (int)s; return true; }
                 return false;
             }, 10_000);
-            Check("M: XInput reads the new program's input through the companion it took over", reads,
+            Check("M: XInput reads the new program's input through its own companion", reads,
                   reads ? $"slot {slot}" : "no XInput slot carries it");
         }
     }
