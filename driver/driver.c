@@ -479,9 +479,10 @@ ExtendedFrameDeclared(_In_ PDEVICE_CONTEXT ctx, _In_reads_(size) const UCHAR *fr
  * here loosely enough to hold every SDK's reading: any page (b4d29d9's
  * extractor reads no page, this one's reads page 0x0F only), any enclosing
  * Logical Collection, and the report ID both with Push and Pop and without
- * (b4d29d9's ignores them). A descriptor this walk cannot follow to its end
- * makes every ID a candidate. The walk also notes the PID usage page, as a
- * Usage Page item or a four-byte usage, in PidPage. */
+ * (b4d29d9's ignores them). The walk also notes the PID usage page, as a
+ * Usage Page item or a four-byte usage, in PidPage. A descriptor this walk
+ * cannot follow to its end makes every ID a candidate and sets PidPage, for
+ * the page can stand past the point where the walk stopped. */
 static VOID
 BuildPidCandidates(_In_ PDEVICE_CONTEXT ctx)
 {
@@ -547,7 +548,7 @@ BuildPidCandidates(_In_ PDEVICE_CONTEXT ctx)
         }
         i += 1 + sz;
     }
-    ctx->PidPage = pidPage;
+    ctx->PidPage = pidPage || !complete;
     if (!complete)
         for (ULONG k = 0; k < 256; k++) ctx->PidCandidate[k] = TRUE;
 }

@@ -248,8 +248,9 @@ typedef struct _DEVICE_CONTEXT {
      * PidReportIdExtractor reads as a PID report. Built at add
      * (BuildPidCandidates). A request on any other ID takes no part of the
      * PID block, so it never needs the PID state section. PidPage: the
-     * descriptor names the PID usage page, so an input report on the State
-     * report's ID is that report and not one of the device's own. */
+     * descriptor names the PID usage page, or the walk could not follow it
+     * to its end, so an input report asked for on the State report's ID is
+     * that report and not one of the device's own. */
     BOOLEAN PidCandidate[256];
     BOOLEAN PidPage;
 
