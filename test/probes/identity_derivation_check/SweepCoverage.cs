@@ -36,6 +36,10 @@ internal static class SweepCoverage
                   DeviceOrchestrator.SweepsDeviceParameters(e, out _), "");
             check($"sweeps: the HID orphan phase walks HID\\{e.ToUpperInvariant()}",
                   DeviceOrchestrator.SweepsOrphanChildren(e.ToUpperInvariant()), "");
+            // A real mouse's HID child carries the same segment.
+            if (path == PresentationPlan.CreatePath.OwnContainer)
+                check($"sweeps: {e}'s Device Parameters need the HardwareID proof",
+                      DeviceOrchestrator.SweepsDeviceParameters(e, out bool alone) && !alone, "");
         }
         check("sweeps: HIDClass's Device Parameters need the HardwareID proof",
               DeviceOrchestrator.SweepsDeviceParameters("HIDCLASS", out bool exclusive) && !exclusive, "");

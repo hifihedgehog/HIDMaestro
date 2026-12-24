@@ -460,14 +460,16 @@ internal sealed class Case5Driver : IOracleCase
     /// profile that presents an XUSB companion and ROOT\HIDClass otherwise
     /// (PresentationPlan.Of from v2.0.0, where at 9bd6279 Microsoft's vendor
     /// ID chose the first)
-    /// (DeviceNodeCreator.cs:89-133). Instance IDs compare without regard
+    /// (DeviceNodeCreator.cs:89-133). From v2.4.3 a mouse's is
+    /// SWD\VID_vvvv&amp;PID_pppp, or SWD\ with its Bluetooth segment
+    /// (issue #81). Instance IDs compare without regard
     /// to case, and the ROOT enumerator is given in capitals.</summary>
     internal static string DevnodePrefix(ControllerProfile p)
     {
         // v2.0.0: the SDK's presentation plan picks the enumerator
         // (PresentationPlan.Of), from the profile's xinput block.
         var plan = PresentationPlan.Of(p);
-        if (plan.Path == PresentationPlan.CreatePath.XinputhidGamepad) return $@"SWD\{plan.Enumerator}";
+        if (plan.Path is PresentationPlan.CreatePath.XinputhidGamepad or PresentationPlan.CreatePath.OwnContainer) return $@"SWD\{plan.Enumerator}";
         return $@"ROOT\{plan.Enumerator!.ToUpperInvariant()}";
     }
 

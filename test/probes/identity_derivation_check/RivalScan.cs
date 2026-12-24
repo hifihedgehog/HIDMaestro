@@ -238,7 +238,20 @@ internal static class RivalScan
             ("HIDClass", true), ("HIDCLASS", true), ("VID_045E&PID_028E&IG_00", true), ("vid_0e6f&pid_0213&ig_00", true),
             ("VID_045E&PID_028E&XI_00", false), ("VID_045E&PID_028E&IG_01", false), ("VID_045E&PID_28E&IG_00", false),
             ("VID_045G&PID_028E&IG_00", false), ("HID_IG_00", false), ("HIDMAESTRO", false), ("USB", false), ("SYSTEM", false),
+            ("VID_046D&PID_C08B", false),
         })
             check($"rival: IsRootParentEnumerator({e}) is {want}", PresentationPlan.IsRootParentEnumerator(e) == want, "");
+
+        // And SWD parents: an xinputhid pad's, and a mouse's (issue #81),
+        // VID_vvvv&PID_pppp or its Bluetooth segment.
+        foreach (var (e, want) in new[]
+        {
+            ("HIDMAESTRO_VID_045E_PID_0B13&IG_00", true),
+            ("VID_046D&PID_C08B", true), ("vid_046d&pid_c08b", true),
+            ("{00001124-0000-1000-8000-00805f9b34fb}_VID&0002045e_PID&077c", true),
+            ("VID_046D&PID_C08B&MI_00", false), ("VID_046D&PID_C08B&IG_00", false), ("VID_046D&PID_C08", false),
+            ("VID_046G&PID_C08B", false), ("VID_046D&PID_C08G", false), ("VID_046D_PID_C08B", false), ("HIDClass", false), ("MMDEVAPI", false),
+        })
+            check($"rival: IsSwdParentEnumerator({e}) is {want}", PresentationPlan.IsSwdParentEnumerator(e) == want, "");
     }
 }

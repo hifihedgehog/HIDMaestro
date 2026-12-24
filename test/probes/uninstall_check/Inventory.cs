@@ -270,23 +270,31 @@ internal sealed class Inventory
                 .ToList();
 
     /// <summary>HID records of the shapes only HIDMaestro makes on a clean
-    /// machine: HIDCLASS, an IG_ segment, HIDMAESTRO_*, and since 2.4.2 a
+    /// machine: HIDCLASS, an IG_ segment, HIDMAESTRO_*, since 2.4.2 a
     /// Bluetooth profile's segment on UMDF2, the classic HID service's or
-    /// the LE HID service's (issue #80). A paired Bluetooth pad makes those
-    /// two as well, so the list is read on a clean machine only.</summary>
+    /// the LE HID service's (issue #80), and since 2.4.3 a mouse's
+    /// VID_xxxx&amp;PID_yyyy with an instance ID that starts with 1&amp;, a
+    /// parent right below the root of the device tree, where no USB device
+    /// is (issue #81). A paired Bluetooth pad makes the two Bluetooth ones
+    /// as well, so the list is read on a clean machine only.</summary>
     internal List<string> HidMaestroShapedHidRecords() =>
         Devnodes.Where(x => x.EndsWith("|record", StringComparison.Ordinal))
                 .Select(x => x[..x.LastIndexOf('|')])
                 .Where(id =>
                 {
-                    string seg = id.Split('\\')[1];
+                    string[] parts = id.Split('\\');
+                    string seg = parts[1];
                     return seg.Equals("HIDCLASS", StringComparison.OrdinalIgnoreCase)
+                        || (parts[2].StartsWith("1&", StringComparison.Ordinal) && MouseSegment.IsMatch(seg))
                         || seg.Contains("IG_", StringComparison.OrdinalIgnoreCase)
                         || seg.StartsWith("HIDMAESTRO", StringComparison.OrdinalIgnoreCase)
                         || seg.StartsWith("{00001124-0000-1000-8000-00805F9B34FB}_VID&", StringComparison.OrdinalIgnoreCase)
                         || seg.StartsWith("{00001812-0000-1000-8000-00805F9B34FB}&DEV&VID_", StringComparison.OrdinalIgnoreCase);
                 })
                 .ToList();
+
+    private static readonly System.Text.RegularExpressions.Regex MouseSegment = new(
+        "^VID_[0-9A-F]{4}&PID_[0-9A-F]{4}(&COL[0-9A-F]{2})?$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     internal static string[] HardwareIdsOf(string id)
     {

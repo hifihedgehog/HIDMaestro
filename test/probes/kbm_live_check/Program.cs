@@ -31,17 +31,24 @@
 //      process of this probe is the consumer. The cleanup that follows
 //      removes all three of its devices, the keyboard included, which
 //      Windows will not disable.
+//   K. A left click right after a typed key arrives (issue #81,
+//      TypingGuard.cs): the mouse is in a container of its own. A mouse in
+//      the computer's own container is the control. It runs before J,
+//      whose cleanup removes the control keyboard.
 //
 // The burst moves the cursor 300 counts and back, and D puts it at the
-// center of the screen. The probe puts the cursor back at the end. No
-// test clicks: mouse buttons 1 to 5 are never pressed. The only keys are
-// F24 and Scroll Lock, pressed twice so its state ends where it began.
+// center of the screen. The probe puts the cursor back at the end. K alone
+// clicks and types, the left button, K and Space, and holds each one in a
+// low-level hook, so no program gets it. Every other section leaves mouse
+// buttons 1 to 5 alone, and its only keys are F24 and Scroll Lock, pressed
+// twice so its state ends where it began.
 // Requires elevation. Exit 0 PASS / 1 FAIL / 2 when another SDK
 // consumer is running.
 //
 // --leds-diag prints a timeline of the LED reports two keyboards receive,
 // with each one's output ring read from its first slot, read or not.
-// --owner-exit runs section J's killed consumer alone.
+// --owner-exit runs section J's killed consumer alone, and --typing-guard
+// section K alone.
 // --order N, --dispose-ack N and --held-on-kill are measurements on
 // either backend, described in Bench.cs. The first two need no Raw Input.
 
@@ -79,19 +86,23 @@ internal static class Program
     [DllImport("CfgMgr32.dll", CharSet = CharSet.Unicode)]
     static extern uint CM_Locate_DevNodeW(out uint devInst, string deviceId, uint flags);
 
-    /// <summary>Root devices under ROOT\HIDCLASS whose hardware IDs carry
-    /// this VID and PID, live or phantom.</summary>
-    static List<string> RootDevices(string tag)
+    /// <summary>The UMDF2 driver's devices whose hardware IDs carry this
+    /// VID and PID, live or phantom: a keyboard's under ROOT\HIDCLASS, and a
+    /// mouse's software device under SWD\VID_v&amp;PID_p (issue #81).</summary>
+    static List<string> DriverDevices(string tag)
     {
         var ids = new List<string>();
-        using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\ROOT\HIDCLASS");
-        if (key == null) return ids;
-        foreach (var inst in key.GetSubKeyNames())
+        foreach (string parent in new[] { @"ROOT\HIDCLASS", $@"SWD\{tag}" })
         {
-            using var sub = key.OpenSubKey(inst);
-            if (sub?.GetValue("HardwareID") is string[] hw
-                && hw.Any(h => h.Contains(tag, StringComparison.OrdinalIgnoreCase)))
-                ids.Add($@"ROOT\HIDCLASS\{inst}");
+            using var key = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\{parent}");
+            if (key == null) continue;
+            foreach (var inst in key.GetSubKeyNames())
+            {
+                using var sub = key.OpenSubKey(inst);
+                if (sub?.GetValue("HardwareID") is string[] hw
+                    && hw.Any(h => h.Contains(tag, StringComparison.OrdinalIgnoreCase)))
+                    ids.Add($@"{parent}\{inst}");
+            }
         }
         return ids;
     }
@@ -102,12 +113,12 @@ internal static class Program
         CM_Locate_DevNodeW(out _, instanceId, 0) != 0 && CM_Locate_DevNodeW(out _, instanceId, 1) != 0;
 
     /// <summary>The devices of this VID and PID either backend presents,
-    /// live or phantom: the UMDF2 driver's root devices under
-    /// ROOT\HIDCLASS, and a USB/IP persona's USB device,
+    /// live or phantom: the UMDF2 driver's (<see cref="DriverDevices"/>),
+    /// and a USB/IP persona's USB device,
     /// USB\VID_v&amp;PID_p\&lt;serial&gt;.</summary>
     static List<string> PresentedDevices(string tag)
     {
-        var ids = RootDevices(tag);
+        var ids = DriverDevices(tag);
         using var key = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\USB\{tag}");
         if (key != null)
             foreach (var inst in key.GetSubKeyNames()) ids.Add($@"USB\{tag}\{inst}");
@@ -115,16 +126,18 @@ internal static class Program
     }
 
     /// <summary>The device is gone as its backend removes it: a UMDF2 root
-    /// device neither live nor phantom, a USB/IP persona's USB device no
-    /// longer present. A USB device keeps its record once unplugged, as a
-    /// real one's does.</summary>
+    /// device neither live nor phantom, a mouse's software device and a
+    /// USB/IP persona's USB device no longer present. Windows keeps the
+    /// record of a software device its program closed, and of a USB device
+    /// once unplugged, as a real one's.</summary>
     static bool Removed(string instanceId) =>
         instanceId.StartsWith(@"USB\", StringComparison.OrdinalIgnoreCase)
+        || instanceId.StartsWith(@"SWD\", StringComparison.OrdinalIgnoreCase)
             ? CM_Locate_DevNodeW(out _, instanceId, 0) != 0
             : DeviceGone(instanceId);
 
-    /// <summary>A Raw Input device of this VID and PID. Plain HID profiles
-    /// sit under the HIDClass enumerator, so the path does not carry them.</summary>
+    /// <summary>A Raw Input device of this VID and PID. A keyboard sits
+    /// under the HIDClass enumerator, so its path does not carry them.</summary>
     static bool Is(string path, string tag)
     {
         if (path.Contains(tag, StringComparison.OrdinalIgnoreCase)) return true;
@@ -444,7 +457,10 @@ internal static class Program
         // The --hold-diag child runs beside its own parent, which holds
         // HIDMaestro state.
         string[] argv = Environment.GetCommandLineArgs();
-        string? consumer = argv.Contains("--hold-child") || argv.Contains("--held-shift-child") ? null : FindLiveSdkConsumer();
+        // --typing-guard makes and disposes devices of its own only, so it
+        // runs beside another program too.
+        string? consumer = argv.Contains("--hold-child") || argv.Contains("--held-shift-child") || argv.Contains("--typing-guard")
+            ? null : FindLiveSdkConsumer();
         if (consumer != null)
         {
             Console.WriteLine($"  [SKIP] {consumer} is running and shares the SDK's devices.");
@@ -476,6 +492,13 @@ internal static class Program
         using var ctx = new HMContext();
         ctx.LoadDefaultProfiles();
         ctx.InstallDriver();
+
+        if (Environment.GetCommandLineArgs().Contains("--typing-guard"))
+        {
+            TypingGuard.Run(ctx, Check);
+            Console.WriteLine($"=== {s_total - s_failures}/{s_total} checks passed ===");
+            return s_failures == 0 ? 0 : 1;
+        }
 
         if (Environment.GetCommandLineArgs().Contains("--diag"))
         {
@@ -742,6 +765,8 @@ internal static class Program
                 Consumer(ctx, sink);
                 OutputSplit(ctx);
                 Catalog(ctx);
+                Reach(sink, "K");
+                TypingGuard.Run(ctx, Check);
                 Reach(sink, "J");
                 OwnerExit(ctx, sink);
             }
@@ -1617,6 +1642,9 @@ internal static class Program
                 var aw = Stopwatch.StartNew();
                 while (!pad.DeliversEveryReport && aw.ElapsedMilliseconds < HangMs) Thread.Sleep(20);
                 if (!pad.DeliversEveryReport) failures.Add($"{p.Id}: no delivery acknowledgement");
+                // Issue #81: a keyboard with a mouse collection counts too.
+                if (p.Inner.GetOrBuildKeyboardMousePacker().HasMouse && TypingGuard.InComputerContainer(pad) is string where)
+                    failures.Add($"{p.Id}: {where} is in the computer's own container");
             }
             catch (Exception ex) { failures.Add($"{p.Id}: {ex.GetType().Name}: {ex.Message}"); }
             finally
@@ -1626,7 +1654,7 @@ internal static class Program
             }
         }
         foreach (var f in failures) Console.WriteLine($"    {f}");
-        Check($"every one starts, reaches Raw Input as its kind and acknowledges delivery ({sw.Elapsed.TotalSeconds:F0} s)",
+        Check($"every one starts, reaches Raw Input as its kind and acknowledges delivery, each mouse in a container of its own ({sw.Elapsed.TotalSeconds:F0} s)",
               failures.Count == 0, $"{failures.Count} failed");
     }
 }

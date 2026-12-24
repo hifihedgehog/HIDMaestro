@@ -13,9 +13,10 @@
 # "HIDMaestro". Every controller devnode the SDK creates carries one of
 # the three, under any enumerator: ROOT\HIDClass,
 # ROOT\VID_xxxx&PID_yyyy&IG_00, SWD\HIDMAESTRO,
-# SWD\HIDMAESTRO_VID_xxxx_PID_yyyy&IG_00, and since 2.4.2 a Bluetooth
+# SWD\HIDMAESTRO_VID_xxxx_PID_yyyy&IG_00, since 2.4.2 a Bluetooth
 # profile's segment, {00001124-...}_VID&... or {00001812-...}&Dev&VID_...
-# (issue #80). A parent's children (its HID
+# (issue #80), and since 2.4.3 a mouse's SWD\VID_xxxx&PID_yyyy
+# (issue #81). A parent's children (its HID
 # child) are HIDMaestro's with it. Matching enumerator names instead saw
 # only HIDMAESTRO*, HMCOMPANION, 045E:028E and BEEF:F000, so a leftover
 # under ROOT\HIDClass or another IG_00 enumerator went unreported, and a

@@ -14,7 +14,9 @@
 // the plan record of master 3dd5e2a (layout_audit_check's
 // presentation-plan.txt), whose enumerator rule is v1.12.0's, and
 // AddedAfterRecord for a profile the catalog gained later. v2.0.0's are
-// PresentationPlan.Of. The key forms are the default identity of an
+// PresentationPlan.Of. v2.4.2 put a mouse's parent under ROOT, where
+// v2.4.3 makes it under SWD (issue #81), and a Bluetooth mouse's has one
+// segment in both, so v2.4.2's mice are parents here too. The key forms are the default identity of an
 // index, the canonical "index:N" key, which v1.8.0 and v1.8.1 also named
 // HM_<hash> with the same prefix, and consumer keys. v1 derives the same
 // token and prefix as v2.0.0 for every key: checked against the released
@@ -109,12 +111,30 @@ internal static class ChildPaths
         using var ctx = new HMContext();
         ctx.LoadDefaultProfiles();
         var slots = new HashSet<(string Version, string Root, string Enumerator)>();
-        int profiles = 0, v1Missing = 0;
+        int profiles = 0, v1Missing = 0, mice = 0;
+        // The segments a mouse kept when its parent moved from ROOT to SWD.
+        var moved = new HashSet<string>(StringComparer.Ordinal);
+        var notUnderRoot = new List<string>();
         foreach (var p in ctx.AllProfiles)
         {
             profiles++;
             var plan = PresentationPlan.Of(p.Inner);
             if (Slot(plan.Path.ToString(), plan.Enumerator) is { } v2) slots.Add(("v2", v2.Root, v2.Enumerator));
+            if (plan.Path == PresentationPlan.CreatePath.OwnContainer)
+            {
+                // v2.4.2's parent for the same mouse. That release runs the
+                // same scan at its create (unchanged since).
+                PresentationPlan.MiceUnderRootForTest = true;
+                try
+                {
+                    var before = PresentationPlan.Of(p.Inner);
+                    mice++;
+                    if (Slot(before.Path.ToString(), before.Enumerator) is { Root: "ROOT" } v242) slots.Add(("v2", v242.Root, v242.Enumerator));
+                    else notUnderRoot.Add(p.Id);
+                    if (before.Enumerator == plan.Enumerator) moved.Add(before.Enumerator!.ToUpperInvariant());
+                }
+                finally { PresentationPlan.MiceUnderRootForTest = false; }
+            }
             if (!v1Slots.TryGetValue(p.Id, out var old) && !AddedAfterRecord.TryGetValue(p.Id, out old)) { v1Missing++; continue; }
             if (Slot(old.Path, old.Enumerator) is { } v1) slots.Add(("v1", v1.Root, v1.Enumerator));
         }
@@ -124,12 +144,16 @@ internal static class ChildPaths
         check("paths: every profile listed as added after the record is a catalog profile the record lacks",
               listed.Count == 0, string.Join(", ", listed));
 
-        // The segments of ROOT and SWD parents never coincide, so a child
-        // path is shared only within one enumerator of one root.
+        check($"paths: v2.4.2 made the parent of each of the {mice} mice under ROOT",
+              mice > 0 && notUnderRoot.Count == 0, string.Join(", ", notUnderRoot));
+
+        // The segments of ROOT and SWD parents coincide for the Bluetooth
+        // mice alone, v2.4.2's under ROOT and v2.4.3's under SWD, so any
+        // other child path is shared only within one enumerator of one root.
         var rootSegments = slots.Where(s => s.Root == "ROOT").Select(s => s.Enumerator.ToUpperInvariant()).ToHashSet();
         var swdSegments = slots.Where(s => s.Root == "SWD").Select(s => s.Enumerator.ToUpperInvariant()).ToHashSet();
-        check($"paths: the {rootSegments.Count} ROOT and {swdSegments.Count} SWD child segments are disjoint",
-              !rootSegments.Overlaps(swdSegments), string.Join(", ", rootSegments.Intersect(swdSegments)));
+        check($"paths: the {rootSegments.Count} ROOT and {swdSegments.Count} SWD child segments share the {moved.Count} Bluetooth mouse segments and no other",
+              moved.Count > 0 && moved.SetEquals(rootSegments.Intersect(swdSegments)), string.Join(", ", rootSegments.Intersect(swdSegments).Except(moved)));
 
         // The key forms, each a (version, token, prefix) a program creates.
         var keys = new List<(string Version, string Token, string Prefix)>();
@@ -165,8 +189,9 @@ internal static class ChildPaths
         var groups = parents.GroupBy(p => p.ChildPath, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).ToList();
         check($"paths: of {parents.Count} distinct parents, {groups.Count} child paths are reached by more than one",
               groups.Count > 0, "the v1.8.x token of an index beside that index's default identity");
-        check("paths: two parents share a child path only under one enumerator of one root",
-              groups.All(g => g.Select(p => (p.Root, p.Enumerator.ToUpperInvariant())).Distinct().Count() == 1), "");
+        check("paths: two parents share a child path only under one enumerator of one root, a Bluetooth mouse's under either",
+              groups.All(g => g.Select(p => (p.Root, p.Enumerator.ToUpperInvariant())).Distinct().Count() == 1
+                              || moved.Contains(g.First().Enumerator.ToUpperInvariant())), "");
 
         int refused = 0, cleared = 0, pairs = 0;
         var failures = new List<string>();
@@ -223,7 +248,7 @@ internal static class ChildPaths
     static (string Root, string Enumerator)? Slot(string path, string? enumerator) => path switch
     {
         "Root" when enumerator is { Length: > 0 } and not "-" => ("ROOT", enumerator),
-        "XinputhidGamepad" when enumerator is { Length: > 0 } and not "-" => ("SWD", enumerator),
+        "XinputhidGamepad" or "OwnContainer" when enumerator is { Length: > 0 } and not "-" => ("SWD", enumerator),
         _ => null,
     };
 

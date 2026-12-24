@@ -989,7 +989,12 @@ internal static partial class Program
                 Say();
                 Thread.Sleep(Timeout.Infinite);
             }
-            var profiles = new List<string> { "dualshock-4-v2", "xbox-360-wired", "xbox-elite-v2", "dualsense-composite" };
+            // The two mice are software devices in containers of their own
+            // (issue #81), under a real mouse's name and a Bluetooth one's.
+            var profiles = new List<string>
+            {
+                "dualshock-4-v2", "xbox-360-wired", "xbox-elite-v2", "dualsense-composite", "logitech-g502-hero", "microsoft-sculpt-touch-mouse",
+            };
             foreach (string id in profiles)
             {
                 try

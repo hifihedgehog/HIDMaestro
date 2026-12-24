@@ -130,8 +130,8 @@ internal static class LockCoverage
         // ControllerIndex in a controller's own Device Parameters.
         ("CreateSubKey(dpPath)", "CreateDeviceNode", "ControllerIndex"),
         (".SetValue(\"ControllerIndex\"", "CreateDeviceNode", "ControllerIndex"),
-        ("CreateSubKey(dpPath)", "CreateGamepadCompanion", "ControllerIndex"),
-        (".SetValue(\"ControllerIndex\"", "CreateGamepadCompanion", "ControllerIndex"),
+        ("CreateSubKey(dpPath)", "CreateSoftwareParent", "ControllerIndex"),
+        (".SetValue(\"ControllerIndex\"", "CreateSoftwareParent", "ControllerIndex"),
         ("CreateSubKey(dpPath)", "CreateXusbCompanion", "ControllerIndex"),
         (".SetValue(\"ControllerIndex\"", "CreateXusbCompanion", "ControllerIndex"),
         ("CreateSubKey(dpPath)", "SetupControllerCore", "ControllerIndex"),
@@ -148,8 +148,8 @@ internal static class LockCoverage
         // configuration under SOFTWARE\HIDMaestro.
         ("CreateSubKey(overridePath)", "CreateDeviceNode", null),
         (".SetValue(\"Removable\"", "CreateDeviceNode", null),
-        ("CreateSubKey(RegPathForIndex(", "CreateGamepadCompanion", null),
-        (".SetValue(\"LastSwdGamepadHResult\"", "CreateGamepadCompanion", null),
+        ("CreateSubKey(RegPathForIndex(", "CreateSoftwareParent", null),
+        (".SetValue(\"LastSwdGamepadHResult\"", "CreateSoftwareParent", null),
         ("CreateSubKey(RegPathForIndex(", "CreateXusbCompanion", null),
         (".SetValue(\"LastSwdCompanionHResult\"", "CreateXusbCompanion", null),
     };
