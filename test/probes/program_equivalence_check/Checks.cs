@@ -23,6 +23,10 @@ internal static unsafe class Checks
     /// declare.</summary>
     public const int Registers = ProgramForm.MaxRegisters, Counters = ProgramForm.MaxCounters;
 
+    /// <summary>The state bytes a device's layouts read: its state block,
+    /// and the orientation block after it where a layout copies it.</summary>
+    public static int LayoutState(CompiledModel m) => m.Layouts.Aggregate(m.StateSize, (most, l) => Math.Max(most, l.Program.Spec.StateSize));
+
     /// <summary>Every failure in the process, so each part reports its own
     /// as the change across its run.</summary>
     public static int Failures;

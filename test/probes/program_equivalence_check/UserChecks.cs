@@ -125,7 +125,7 @@ internal static unsafe class UserChecks
 
     static void Layouts(ControllerProfile p, CompiledModel m, List<(ValidProgram Program, NaiveJson.Evaluate Naive, string What)> authored, LayoutRunner runner, Random data)
     {
-        var s = new byte[m.StateSize + Checks.StatePad];
+        var s = new byte[Checks.LayoutState(m) + Checks.StatePad];
         var a = new byte[ProgramForm.MaxReport]; var c = new byte[ProgramForm.MaxReport];
         var regs = new uint[Checks.Registers]; var ctr = new uint[Checks.Counters];
         for (int layout = 0; layout < m.Layouts.Length; layout++)
@@ -164,7 +164,7 @@ internal static unsafe class UserChecks
         var block = new byte[m.StateSize];
         var dst = new byte[ProgramForm.MaxReport];
         var c = new byte[ProgramForm.MaxReport];
-        var s = new byte[m.StateSize + Checks.StatePad];
+        var s = new byte[Checks.LayoutState(m) + Checks.StatePad];
         var regs = new uint[Checks.Registers]; var ctr = new uint[Checks.Counters];
         int runs = 0, diff = 0;
         for (int li = 0; li < m.Layouts.Length; li++)

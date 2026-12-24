@@ -201,5 +201,6 @@ internal static partial class RuleChecks
         foreach (var c in StreamCases()) yield return c;
         foreach (var c in BoundsCases()) yield return c;
         foreach (var c in MessageCases()) yield return c;
+        foreach (var c in OrientationCases()) yield return c;
     }
 }

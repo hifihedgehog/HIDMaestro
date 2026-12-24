@@ -78,7 +78,8 @@ internal static unsafe class CatalogChecks
     static void RunnerAgainstNaive(string id, CompiledModel m, NaiveJson authored, LayoutRunner runner, Random data, int inputs)
     {
         var naive = authored.Pair(m).Take(m.Layouts.Length).Select(x => x.Naive).ToArray();
-        var s = new byte[m.StateSize + Checks.StatePad];
+        int state = Checks.LayoutState(m);
+        var s = new byte[state + Checks.StatePad];
         var a = new byte[ProgramForm.MaxReport]; var c = new byte[ProgramForm.MaxReport];
         var regs = new uint[Checks.Registers]; var ctr = new uint[Checks.Counters];
         for (int layout = 0; layout < m.Layouts.Length; layout++)
@@ -97,7 +98,7 @@ internal static unsafe class CatalogChecks
                 if (!a.AsSpan(0, v.Spec.Size).SequenceEqual(c.AsSpan(0, v.Spec.Size)))
                 {
                     diff++;
-                    first ??= $"state {Convert.ToHexString(s, 0, m.StateSize)}: runner {Convert.ToHexString(a, 0, v.Spec.Size)} naive {Convert.ToHexString(c, 0, v.Spec.Size)}";
+                    first ??= $"state {Convert.ToHexString(s, 0, state)}: runner {Convert.ToHexString(a, 0, v.Spec.Size)} naive {Convert.ToHexString(c, 0, v.Spec.Size)}";
                 }
             }
             if (diff == 0) Console.WriteLine($"{id} layout {m.Layouts[layout].Name}: the {(runner.Generated ? "generated" : "interpreted")} set and the naive evaluator agree on {inputs} states");
@@ -148,8 +149,10 @@ internal static unsafe class CatalogChecks
     /// <summary>DD-0's recorded inputs three ways: every state block the
     /// codec and the device recordings hold (case 2's bodies, case 3's), run
     /// through each layout of every catalog model whose state block is that
-    /// size, under the model's initial registers and random ones, and every
-    /// recorded output report through each decoder of the report's ID.</summary>
+    /// size, under the model's initial registers and random ones, with an
+    /// orientation block of zeros and then of random bytes behind it where a
+    /// layout reads one, and every recorded output report through each
+    /// decoder of the report's ID.</summary>
     static void Oracle(List<(ControllerProfile profile, CompiledModel model)> models, Random data)
     {
         Console.WriteLine("== DD-0's recorded inputs, three ways");
@@ -187,13 +190,14 @@ internal static unsafe class CatalogChecks
                 var kernel = ProgramBinder.Kernel(v.Hash);
                 if (kernel == null) continue;
                 var interp = new ReportProgram(v);
-                var s = new byte[m.StateSize + Checks.StatePad];
+                var s = new byte[v.Spec.StateSize + Checks.StatePad];
                 int runs = 0, diff = 0; string? first = null;
                 foreach (var body in sized)
                     for (int r = 0; r < 4; r++)
                     {
                         Array.Clear(s);
                         body.CopyTo(s, 0);
+                        if (r != 0) data.NextBytes(s.AsSpan(m.StateSize, v.Spec.StateSize - m.StateSize));
                         if (r == 0) { Array.Clear(regs); m.Registers.Initial.CopyTo(regs, 0); Array.Clear(ctr); }
                         else Checks.DrawRegisters(data, regs, ctr, r);
                         runs++;
@@ -226,6 +230,10 @@ internal static unsafe class CatalogChecks
             }
         }
     }
+
+    /// <summary>The embedded profile file of <paramref name="id"/>, its
+    /// JSON's text.</summary>
+    public static string Text(string id) => Root(id).ToJsonString();
 
     /// <summary>The embedded profile file of <paramref name="id"/> as JSON.</summary>
     static JsonObject Root(string id)
@@ -328,7 +336,7 @@ internal static unsafe class CatalogChecks
             var er = ProgramBinder.BindLayouts(em)!;
             if (em.LayoutSet!.Key == original.LayoutSet.Key) { Fail($"{id}: the split copy kept the set key, so the edit does not test the fallback"); continue; }
             if (er.Generated) { Fail($"{id}: the edited copy binds a generated set"); continue; }
-            var s = new byte[original.StateSize + Checks.StatePad];
+            var s = new byte[Checks.LayoutState(original) + Checks.StatePad];
             var a = new byte[ProgramForm.MaxReport]; var b = new byte[ProgramForm.MaxReport];
             var regs = new uint[Checks.Registers]; var ctr = new uint[Checks.Counters];
             int diff = 0, runs = 0;
