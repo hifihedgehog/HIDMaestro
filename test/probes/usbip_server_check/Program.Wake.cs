@@ -368,8 +368,10 @@ internal static partial class Program
     }
 
     /// <summary>A copy of the Switch 2 Pro composite whose report 0x09 goes
-    /// out on change, without the report counter its program writes, so
-    /// unchanged state builds the same bytes.</summary>
+    /// out on change, without the report counter and the motion block its
+    /// program writes, so unchanged state builds the same bytes. The block
+    /// holds an orientation, which only a report sent on the clock
+    /// carries.</summary>
     static ControllerProfile ChangeLayoutCopy(string id)
     {
         var j = JsonNode.Parse(CatalogJson("switch2-pro-controller-composite"))!.AsObject();
@@ -378,6 +380,7 @@ internal static partial class Program
         layout["send"] = "change";
         var program = layout["program"]!.AsArray();
         program.Remove(program.First(op => op!.AsObject().ContainsKey("counter")));
+        program.Remove(program.First(op => op!["when"] is JsonValue when && (string?)when == "featureEnabled&0x04"));
         return ControllerProfile.Parse(Encoding.UTF8.GetBytes(j.ToJsonString()))!;
     }
 
