@@ -15,6 +15,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using HIDMaestro.Internal;
@@ -54,7 +55,9 @@ internal static class ProfilePatch
             int hits = Regex.Matches(text, parts[1]).Count;
             if (hits != 1) throw new InvalidDataException($"{where}: the expression matches {id}'s JSON {hits} times, not once");
             string edited = Regex.Replace(text, parts[1], parts[2]);
-            var p = JsonSerializer.Deserialize(edited, HMJsonContext.Default.ControllerProfile)
+            // The profile with its protocol, state block and input reports,
+            // which the JSON context alone leaves out.
+            var p = ControllerProfile.Parse(Encoding.UTF8.GetBytes(edited))
                 ?? throw new InvalidDataException($"{where}: {id}'s edited JSON does not load");
             int at = list.FindIndex(x => x.Id == id);
             list[at] = p;
