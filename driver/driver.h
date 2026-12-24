@@ -294,11 +294,11 @@ typedef struct _DEVICE_CONTEXT {
     USHORT  LatestRoom[256];
     USHORT  LatestSize[256];
 
-    /* The held reports are an ended program's: its owner pipe closed
-     * (OwnerGone), or the worker read a section zeroed since or the first
-     * frame of a program that counts from 0 (ProcessSharedInput). They
-     * stand until the next report, which ends those of every ID. Worker
-     * thread only. */
+    /* The held reports are an ended program's, or the all-zero one of a
+     * zeroed section: the owner pipe closed (OwnerGone), or the worker read
+     * a section zeroed since or the first frame of a program that counts
+     * from 0 (ProcessSharedInput). They stand until the next program's
+     * first report, which ends those of every ID. Worker thread only. */
     BOOLEAN LatestEnded;
 
     /* The frame the worker read last, which a frame read must differ from

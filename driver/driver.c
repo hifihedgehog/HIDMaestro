@@ -2281,10 +2281,12 @@ ProcessSharedInput(_In_ PDEVICE_CONTEXT ctx)
         RtlCopyMemory(ctx->InputReport, inputReport, inputSize);
         ctx->InputReportSize = inputSize;
         ctx->InputReportReady = TRUE;
-        /* A next program's first report ends the last one's of every ID. */
+        /* A next program's first report ends the last one's of every ID. A
+         * zeroed section ends them too, and its all-zero report ends with
+         * that first report. */
         if (ctx->LatestEnded) {
             RtlZeroMemory(ctx->LatestSize, sizeof(ctx->LatestSize));
-            ctx->LatestEnded = FALSE;
+            ctx->LatestEnded = zeroed;
         }
         KeepLatestLocked(ctx, inputReport, inputSize);
         if (ctx->LiveFeatureReport != 0)
