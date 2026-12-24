@@ -1610,6 +1610,7 @@ OwnerGone(_In_ PDEVICE_CONTEXT ctx)
     }
     for (ULONG i = first; i < ctx->ReleaseCount; i++)
         KeepLatestLocked(ctx, ctx->ReleaseFrames[i], ctx->ReleaseSizes[i]);
+    ctx->LatestEnded = TRUE;
     BOOLEAN waiting = ReportWaitingLocked(ctx);
     ReleaseSRWLockExclusive(&ctx->InputLock);
     if (dropped) ForgetSeen(ctx);
@@ -2155,6 +2156,7 @@ ProcessSharedInput(_In_ PDEVICE_CONTEXT ctx)
      * frame the driver does not send leaves SharedMemSeqNo alone. */
     KeepSeen(ctx, frame);
     if (restart && ctx->OwnerPipe == NULL) ctx->RestartSeen = TRUE;
+    if (zeroed || restart) ctx->LatestEnded = TRUE;
     /* NOTE: SharedMemSeqNo is advanced LATER, under InputLock, together
      * with the InputReport cache write (see the completion block below).
      * Publishing it here would let a concurrent IOCTL_HID_READ_REPORT
@@ -2279,9 +2281,11 @@ ProcessSharedInput(_In_ PDEVICE_CONTEXT ctx)
         RtlCopyMemory(ctx->InputReport, inputReport, inputSize);
         ctx->InputReportSize = inputSize;
         ctx->InputReportReady = TRUE;
-        /* A next program's first frame, or the section it zeroed, ends the
-         * last program's reports of every ID. */
-        if (zeroed || restart) RtlZeroMemory(ctx->LatestSize, sizeof(ctx->LatestSize));
+        /* A next program's first report ends the last one's of every ID. */
+        if (ctx->LatestEnded) {
+            RtlZeroMemory(ctx->LatestSize, sizeof(ctx->LatestSize));
+            ctx->LatestEnded = FALSE;
+        }
         KeepLatestLocked(ctx, inputReport, inputSize);
         if (ctx->LiveFeatureReport != 0)
             KeepLiveFeatureLocked(ctx, frame);
