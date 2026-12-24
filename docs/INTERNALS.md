@@ -183,9 +183,9 @@ Pre-fix, HIDMaestro created its devnodes via `SetupDiCreateDeviceInfoW` under `R
 
 Ghidra decomp of `xinput1_4.dll` on Win11 26200 traced the consequence. `FUN_18000de2c` returns 1 when ContainerID matches the null sentinel OR when HardwareIds contains the literal `XINPUT_EMBEDDED_DEVICE` substring. Caller `FUN_18000c728` at `0x18000C8AE` does `test al, al; jne → or dword ptr [rbx], 4`, setting bit 2 on the device struct. `FUN_18000f85c`'s fallback allocator at `0x18000F9C3-C7` skips internal slot 0 for bit-2 devices when Feature Manager flag `0x39EB83D` is on; `FUN_18000f178` then promotes the first bit-2 slot to "primary" and the query-time swap at `FUN_18000f08c` surfaces an empty slot 1 to consumers.
 
-The fix is a one-line API switch: use `SwDeviceCreate(pContainerId = real-per-controller-GUID, ...)` instead of `SetupDiCreateDeviceInfoW`. The SwDevice API takes an explicit container GUID; we pass `{48494430-4D41-4553-5452-4F000000<idx:X4>}` (ASCII "HIDMAESTRO" + 16-bit controller index) so each virtual gets a deterministic non-sentinel container shared by its main + companion devnodes. `de2c` returns 0, bit 2 stays clear, slot allocator fills 0..3 contiguously.
+The fix is a one-line API switch: use `SwDeviceCreate(pContainerId = real-per-controller-GUID, ...)` instead of `SetupDiCreateDeviceInfoW`. The SwDevice API takes an explicit container GUID, and every controller has its own, the same on each life (`DeviceIdentity.ContainerId`). Without an identity key it is `{48494430-4D41-4553-5452-4F000000<idx:X4>}`, ASCII `HID0MAESTRO` and the 16-bit controller index. Since v1.8.0 a key gives `{48494430-4D41-4553-<hash>}`, whose last eight bytes are the key's 64-bit hash. `de2c` returns 0, bit 2 stays clear, slot allocator fills 0..3 contiguously.
 
-The xinputhid-path profiles (Xbox Series BT etc.) moved fully to `SWD\HIDMAESTRO_VID_<vid>_PID_<pid>&IG_00\` because the SwDevice path is the only reliable way to inject a real ContainerID. Since 2.4.2 the Bluetooth ones are under their transport's segment instead, with `&IG_00` at its end (issue #80). The non-xinputhid Xbox path keeps its main HID device on `ROOT\VID_*&PID_*&IG_00\` (existing INF binding) and moves only the XUSB companion to `SWD\HIDMAESTRO\`. On the xinputhid path, main and companion share the per-controller container GUID. On the non-xinputhid path they do not: the ROOT-enumerated main keeps the null-sentinel container `{00000000-0000-0000-FFFF-FFFFFFFFFFFF}` because SetupAPI provides no override, while its companion carries the per-controller HIDMAESTRO container (measured on 26200, issue #59). No consumer that dedups on container can relate that pair; keeping the 360 family to one WGI entity rests on the xinputhid tripwire instead. Since 2.4.3 a mouse's parent is a software device too, because Windows drops left clicks of a mouse in the null-sentinel container (issue #81, see Keyboards and Mice).
+The xinputhid-path profiles (Xbox Series BT etc.) moved fully to `SWD\HIDMAESTRO_VID_<vid>_PID_<pid>&IG_00\` because the SwDevice path is the only reliable way to inject a real ContainerID. Since 2.4.2 the Bluetooth ones are under their transport's segment instead, with `&IG_00` at its end (issue #80). The non-xinputhid Xbox path keeps its main HID device on `ROOT\VID_*&PID_*&IG_00\` (existing INF binding) and moves only the XUSB companion to `SWD\HIDMAESTRO\`. On the xinputhid path the one parent and its HID child are in the controller's container. On the non-xinputhid path the two devnodes are in different ones: the ROOT-enumerated main keeps the null-sentinel container `{00000000-0000-0000-FFFF-FFFFFFFFFFFF}` because SetupAPI provides no override, while its companion carries the per-controller HIDMAESTRO container (measured on 26200, issue #59). No consumer that dedups on container can relate that pair; keeping the 360 family to one WGI entity rests on the xinputhid tripwire instead. Since 2.4.3 a mouse's parent is a software device too, because Windows drops left clicks of a mouse in the null-sentinel container (issue #81, see Keyboards and Mice).
 
 The underscore between VID and PID in the gamepad-companion enumerator (`HIDMAESTRO_VID_045E_PID_02FF&IG_00`, not `...VID_045E&PID_02FF...`) avoids a Windows PnP edge case in which any SWD enumerator name matching the substring `VID_*&PID_*&IG_*` registers in the registry but never enumerates as a live devnode. The LE Bluetooth segment has a revision and an address between the PID and `&IG_00`, and it enumerates. The `&IG_00` suffix is preserved because the HID child inherits its parent's enumerator name as the first segment of its instance path, and HIDAPI/SDL3/Chromium all blocklist `&IG_` substrings to avoid duplicating XInput-claimed devices.
 
@@ -552,7 +552,7 @@ A raw frame is the device's input report whole, 20 bytes, or 29 for the receiver
 | 12 | SDK version, four 16-bit fields | SDK |
 | 20 | driver protocol, 5, and 0 until written | driver |
 | 24 | driver version, four 16-bit fields, the fourth 0 | driver |
-| 32 | driver capabilities: 0x3, the InputAck bits it supports | driver |
+| 32 | driver capabilities: 0x7, the InputAck bits it supports | driver |
 | 36 | oldest SDK protocol the driver serves, 4 | driver |
 | 40, 44 | the XUSB companion's protocol and oldest SDK protocol | companion |
 | 48 | identity tag: the 64-bit FNV-1a hash of the controller's identity token in UTF-16LE, no terminator (`HM_0000` gives 0x1FD048916B8D461F) | SDK |
@@ -814,10 +814,9 @@ User-Mode Test App
         ├─ UpperFilters = "xinputhid" (pure registry-string tripwire that
         │     admits the device to WGI's XUSB path without xinputhid.sys
         │     actually attaching: see Techniques below)
-        ├─ Same explicit non-sentinel ContainerID as the main device
-        │   (per-controller GUID derived from the controller index) so
-        │   the two devnodes group as one logical controller in Settings
-        │   and xinput1_4 dedups them into a single slot.
+        ├─ The controller's own ContainerID, so xinput1_4 fills slots 0
+        │   to 3 in order. The main device under ROOT is in the
+        │   null-sentinel container. See Techniques: SWD Migration.
         ├─ Event-driven: reads GipData from shared memory
         └─ Handles GET_STATE/GET_CAPABILITIES/SET_STATE IOCTLs; returns
            29-byte WAIT_FOR_INPUT frames with state[9]=0x00 so WGI's
