@@ -932,12 +932,12 @@ internal static partial class DeviceOrchestrator
         // header alone. The driver reads it only under the version
         // contract.
         key.SetValue("FeatureAnswers", FeatureAnswersBlob(profile, controllerIndex), RegistryValueKind.Binary);
-        // v2.0.0: the input report IDs a polled GET_INPUT_REPORT answers
-        // from a cache of their own: the report IDs of a protocol host's
-        // layouts, so a reply the host sends never becomes the polled
-        // report, as the Switch Pro's 0x21 never did (driver.c:1856-1859
-        // and 3603-3613 at 9bd6279). Empty for every other profile, and
-        // the driver answers IDs 0 and 1 from the last frame as before.
+        // v2.0.0: the input report IDs a polled GET_INPUT_REPORT answers:
+        // the report IDs of a protocol host's layouts, so a reply the host
+        // sends is never a polled report, as the Switch Pro's 0x21 never
+        // was (driver.c:1856-1859 and 3603-3613 at 9bd6279). Empty for
+        // every other profile, and the driver answers each input report's
+        // ID with the latest report that went out under it.
         key.SetValue("CachedInputReportIds", CachedInputReportIds(profile), RegistryValueKind.Binary);
         // v2.0.0: the feature report whose answer is the device's state,
         // one plus its ID: the protocol host writes it on the data lane and
