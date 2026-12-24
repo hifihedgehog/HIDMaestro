@@ -428,15 +428,6 @@ internal static unsafe partial class Program
         ushort[] fingers = Enumerable.Range(0, pad.Links.Length).Where(i => pad.Links[i].LinkUsagePage == 0x0D && pad.Links[i].LinkUsage == 0x22)
                                      .Select(i => (ushort)i).ToArray();
         if (hover) return;
-        // The UMDF2 driver answers GET_INPUT_REPORT for report 1 alone
-        // (driver.c, IOCTL_UMDF_HID_GET_INPUT_REPORT), and this touchpad
-        // reports on 3, so only USB/IP reads the slide back. Windows reads
-        // a touchpad's reports from its interrupt reads either way.
-        if (backend != HMBackend.Usbip)
-        {
-            Console.WriteLine("  info: the slide is read back on USB/IP only: the UMDF2 driver answers an input report read for report 1 alone");
-            return;
-        }
         // One contact that slides and lifts, never a tap, in the middle.
         int y = At(t.Y, 2);
         byte[]? r = null;
