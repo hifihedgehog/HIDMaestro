@@ -19,10 +19,13 @@ internal static class ReplyOverReport
 {
     static void Check(string what, bool ok, string detail = "") => Checks.Check(what, ok, detail);
 
-    sealed class Section : IHostChannel
+    internal sealed class Section : IHostChannel
     {
         public readonly List<byte[]> Read = new();
         public int Waits;
+        public int Writes => (int)_seq;
+        /// <summary>False for a driver that acknowledges no delivery.</summary>
+        public bool Acknowledges = true;
         /// <summary>Runs once, inside the next write, on the writing thread.</summary>
         public Action? OnWrite;
         byte[]? _frame;
@@ -55,7 +58,7 @@ internal static class ReplyOverReport
             return _delivered - seq < 0x80000000u;
         }
 
-        public bool AcknowledgesDelivery => true;
+        public bool AcknowledgesDelivery => Acknowledges;
     }
 
     static (ProtocolHost Host, Section Channel) Make(int index)

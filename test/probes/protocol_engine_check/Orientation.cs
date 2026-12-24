@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Text;
 using System.Text.Json.Nodes;
 using HIDMaestro.Internal;
 using HIDMaestro.Internal.Programs;
@@ -276,6 +277,8 @@ internal static class Orientation
         again = Block(pad.Send("0C 91 00 04 00 04 00 00 27 00 00 00").Next());
         Check("a timer that switches motion off between two reports starts them over", again.SequenceEqual(start), Checks.Hex(again.AsSpan(0, 16)));
 
+        OneFrame();
+
         Console.WriteLine("-- the block's form against a real pad's blocks");
         var form = pad.Model.Orientation!;
         int same = 0;
@@ -311,6 +314,136 @@ internal static class Orientation
         pad.Run(1_000_000);
         double each = clock.Elapsed.TotalMilliseconds;
         Console.WriteLine($"  a report with an orientation takes {each:F0} ns to build, once every 4 ms");
+    }
+
+    /// <summary>The same block on a UMDF2 device. Its reports wait in the
+    /// input section, which holds one frame, so a frame written before the
+    /// driver took the last one replaces it. A report carries the turn since
+    /// the one before it over one report's samples, so a host that never got
+    /// that one read two turns as one.</summary>
+    static void OneFrame()
+    {
+        Console.WriteLine("-- an orientation on a UMDF2 device, whose reports wait in the section's one frame");
+        string Json(string? on) => Umdf2.Profile(o =>
+        {
+            o["stateBlock"] = JsonNode.Parse("""{ "size": 24, "fields": [ { "byte": 0, "type": "button-mask", "buttons": [ "#0", "#1" ] } ] }""");
+            o["inputReports"] = JsonNode.Parse("""
+            [ { "name": "motion", "reportId": "0x30", "size": 49, "program": [ { "const": { "0": "30", "15": "1E" } }, { "copy": "0-1", "to": 3 }, { "copy": "24-39", "to": 16 } ] } ]
+            """);
+            o["protocol"]!["input"]!["clock"]!["periodMs"] = 4;
+            var kept = JsonNode.Parse(Device.Catalog("switch2-pro-controller-composite"))!["protocol"]!["orientation"]!.DeepClone().AsObject();
+            if (on == null) kept.Remove("while");
+            else kept["while"] = on;
+            o["protocol"]!["orientation"] = kept;
+        });
+        const int Wait = ProtocolHost.DeliveryTimeoutMs;
+        const double Rate = 90;
+        (ProtocolHost Host, ReplyOverReport.Section Channel) Make(string? on = null)
+        {
+            var p = ControllerProfile.Parse(Encoding.UTF8.GetBytes(Json(on)))!;
+            p.ValidateDeviceModel();
+            var ch = new ReplyOverReport.Section();
+            var host = new ProtocolHost(p, CompiledProtocol.Compile(p, null)!, 7980, ch, new object());
+            host.OnState(State(Rate, 0, 0));
+            return (host, ch);
+        }
+        // What SDL reads from the reports the driver took: the rate of each
+        // but the first, and whether each one's sample number is the last
+        // one's plus its step.
+        void Judge(string what, ReplyOverReport.Section ch, int least, Func<List<byte[]>, bool>? also = null)
+        {
+            var reports = ch.Read.Where(r => r.Length > 0 && r[0] == 0x30).ToList();
+            var sdl = new SdlStandardMotion();
+            double low = double.MaxValue, high = 0;
+            int gaps = 0, last = -1;
+            foreach (var r in reports)
+            {
+                sdl.Read(r);
+                if (last >= 0)
+                {
+                    double rate = sdl.Gyro[0] * Dps * (800.0 / sdl.Delta / (800 / sdl.Delta));
+                    low = Math.Min(low, rate);
+                    high = Math.Max(high, rate);
+                    if (sdl.Sample != ((last + sdl.Delta) & 0xFFF)) gaps++;
+                }
+                last = sdl.Sample;
+            }
+            Check(what, reports.Count >= least && Math.Abs(low - Rate) < 0.2 && Math.Abs(high - Rate) < 0.2 && gaps == 0 && (also == null || also(reports)),
+                $"{reports.Count} reports read, rates {low:F2} to {high:F2} where {Rate} went in, {gaps} gaps in the samples");
+        }
+
+        // The test profile's command, which sets its register and is replied
+        // to.
+        var command = new byte[49];
+        command[0] = 0x01;
+        command[10] = 0x48;
+
+        var (host, ch) = Make();
+        using (host)
+        {
+            for (int i = 0; i < 500; i++) { host.Tick(Wait); ch.DriverReads(); }
+            Judge("a driver that takes every report: each tick sends one, and SDL reads the rate", ch, 500);
+        }
+        (host, ch) = Make();
+        using (host)
+        {
+            for (int i = 0; i < 900; i++) { host.Tick(Wait); if (i % 3 == 2) ch.DriverReads(); }
+            Judge("a driver that takes one report in three ticks: SDL reads the rate from each", ch, 300);
+        }
+        // Tick(0) is a tick whose wait for the driver is over.
+        (host, ch) = Make();
+        using (host)
+        {
+            for (int i = 0; i < 20; i++) { host.Tick(Wait); ch.DriverReads(); }
+            for (int i = 0; i < 100; i++) host.Tick(0);
+            var pressed = State(Rate, 0, 0);
+            pressed[0] = 1;
+            host.OnState(pressed);
+            host.Tick(0);
+            ch.DriverReads();
+            for (int i = 0; i < 20; i++) { host.Tick(Wait); ch.DriverReads(); }
+            Judge("reports nothing reads give way to newer ones, and the first one read after 101 of them holds the newest buttons and one report's turn", ch, 41, r => r[19][3] == 0 && r[20][3] == 1);
+        }
+        (host, ch) = Make();
+        using (host)
+        {
+            for (int i = 0; i < 60; i++)
+            {
+                host.Tick(Wait);
+                // A command's reply, before the driver has taken the report.
+                if (i % 5 == 4) host.OnOutput(command, command.Length, Wait);
+                ch.DriverReads();
+            }
+            int replies = ch.Read.Count(r => r.Length > 0 && r[0] == 0x21);
+            Judge("a reply waits for the report before it, and the host reads both", ch, 60, _ => replies == 12);
+            // A caller that does not wait: the reply is out and untaken, so
+            // the tick's report is not sent, and its turn goes into the next.
+            host.OnOutput(command, command.Length, Wait);
+            int before = ch.Writes;
+            host.Tick(0);
+            bool withheld = ch.Writes == before;
+            ch.DriverReads();
+            for (int i = 0; i < 5; i++) { host.Tick(Wait); ch.DriverReads(); }
+            Judge("a report built behind a reply and not sent takes its turn back", ch, 65, _ => withheld);
+        }
+        (host, ch) = Make();
+        ch.Acknowledges = false;
+        using (host)
+        {
+            for (int i = 0; i < 10; i++) host.Tick(Wait);
+            Check("with a driver that acknowledges nothing, every tick sends its report", ch.Writes == 10, $"{ch.Writes} of 10");
+        }
+        (host, ch) = Make("seen");
+        using (host)
+        {
+            for (int i = 0; i < 10; i++) host.Tick(Wait);
+            int off = ch.Writes;
+            ch.DriverReads();
+            ch.Read.Clear();
+            host.OnOutput(command, command.Length, Wait);
+            for (int i = 0; i < 90; i++) { host.Tick(Wait); if (i % 3 == 2) ch.DriverReads(); }
+            Judge("with motion off a report holds no turn, so each tick sends the newest, and with it on SDL reads the rate from each report", ch, 29, _ => off == 10);
+        }
     }
 
     static double Gravity(byte[] block)

@@ -56,6 +56,10 @@ internal sealed unsafe class ProtocolEngine
     private readonly OrientationForm? _orientation;
     private readonly double[] _oriented = new double[4];
     private long _orientedReports;
+    // The orientation before the last report, and whether the host said no
+    // read took that report.
+    private readonly double[] _orientedBefore = new double[4];
+    private bool _orientedUnread;
     private readonly long _reportPeriodUs;
     private readonly LayoutRunner? _runner;
     private readonly byte[] _peek;
@@ -1218,14 +1222,38 @@ internal sealed unsafe class ProtocolEngine
             block.Clear();
             return;
         }
-        long before = form.SamplesAt(_orientedReports, _reportPeriodUs), now = form.SamplesAt(_orientedReports + 1, _reportPeriodUs);
+        // A last report no read took is built again: this one turns on from
+        // the report before it.
+        long reports = _orientedUnread ? _orientedReports - 1 : _orientedReports;
+        var from = _orientedUnread ? _orientedBefore : _oriented;
+        long before = form.SamplesAt(reports, _reportPeriodUs), now = form.SamplesAt(reports + 1, _reportPeriodUs);
         Span<double> q = stackalloc double[4];
-        _oriented.CopyTo(q);
+        from.CopyTo(q);
         form.Turn(q, _state, now - before);
         form.Write(q, now - 1, now - before, block);
         if (!commit) return;
+        if (!_orientedUnread) _oriented.CopyTo(_orientedBefore, 0);
         q.CopyTo(_oriented);
-        _orientedReports++;
+        _orientedReports = reports + 1;
+        _orientedUnread = false;
+    }
+
+    /// <summary>Whether the last report built with the orientation's block
+    /// holds a turn. While the profile's condition does not hold, the block
+    /// is zeros and such a report is like any other.</summary>
+    public bool OrientationTurning
+    {
+        get { lock (_sync) return _orientedReports > 0; }
+    }
+
+    /// <summary>For a host whose last report with an orientation reached no
+    /// read, because another frame took its place or it never went out: the
+    /// next one carries its samples, turned on from the report before it, so
+    /// every report a read takes holds the turn over its own samples. Said
+    /// again before the next report, it changes nothing.</summary>
+    public void OrientationUnread()
+    {
+        lock (_sync) _orientedUnread = _orientedReports > 0;
     }
 
     /// <summary>The orientation before the first sample, with no report
@@ -1235,6 +1263,7 @@ internal sealed unsafe class ProtocolEngine
         if (_orientation == null) return;
         _orientation.Initial.CopyTo(_oriented, 0);
         _orientedReports = 0;
+        _orientedUnread = false;
     }
 
     /// <summary>After a command or a timer wrote the registers: a device

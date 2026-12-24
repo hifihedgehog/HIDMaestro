@@ -35,7 +35,9 @@ internal interface IHostChannel
 /// reports, each held until the driver has delivered the message before it,
 /// so no reply is overwritten. A reply waits the same way for a report of a
 /// layout that goes out once, on change or on submit, which the engine counts
-/// sent as it builds it. The device clock sends the layouts that go out on a
+/// sent as it builds it, and for a report with an orientation, whose turn
+/// goes out once. The clock's next report waits for that one too. The
+/// device clock sends the layouts that go out on a
 /// period, and SubmitState those that go out on submit, with the live feature
 /// report on the data lane. Every send runs under the controller's submit
 /// lock, the input section's one writer.</summary>
@@ -64,14 +66,20 @@ internal sealed unsafe class ProtocolHost : IDisposable
     private uint _replySeq;
     private bool _replyPending;
     // The last report of a layout that goes out once, on change or on submit,
-    // whose delivery the next reply waits for. A reply takes the input
-    // section's one frame, so without the wait a change the report carried
-    // would not reach the host before the next change. A report on the clock
-    // carries the state again on its next tick, and a reply does not wait
-    // for it.
+    // or with an orientation, whose delivery the next reply waits for. A
+    // reply takes the input section's one frame, so without the wait a
+    // change the report carried would not reach the host before the next
+    // change. Any other report on the clock carries the state again on its
+    // next tick, and a reply does not wait for it.
     private uint _reportSeq;
     private bool _reportPending;
     private int _misses;
+    // The last report with an orientation, until the driver has delivered it
+    // or another frame has taken its place, and when the first of them went
+    // out that the driver has not delivered since.
+    private uint _orientedSeq;
+    private bool _orientedPending;
+    private long _orientedSince;
 
     private DeviceClock<HostTick>? _clock;
     private readonly int _index;
@@ -157,8 +165,9 @@ internal sealed unsafe class ProtocolHost : IDisposable
         // The device clock of mechanism 2, at the highest priority every
         // device clock runs at, the idle repeat's too (decision (b)). Its
         // ticks hold the grid from the start (decision (e)): a tick that
-        // cannot send, a reply still undelivered, sends nothing, and the
-        // next comes at the next grid point.
+        // cannot send, because a reply or a report with an orientation is
+        // still undelivered, sends nothing, and the next comes at the next
+        // grid point.
         _clock = new DeviceClock<HostTick>(new HostTick(this, period), MissedTick.NextPoll, $"HMProtocolClock_{_index}");
         _clock.Start();
     }
@@ -172,27 +181,68 @@ internal sealed unsafe class ProtocolHost : IDisposable
 
     /// <summary>One tick of the device clock: the replies that wait go out
     /// first, then the layout the registers select when it goes out on the
-    /// clock or has changed.</summary>
+    /// clock or has changed. A report with an orientation that the driver has
+    /// not delivered holds the tick, until it is <paramref name="waitMs"/>
+    /// old.</summary>
     public void Tick(int waitMs)
     {
         lock (_sendLock)
         {
             PumpLocked(waitMs);
             if (_runner == null) return;
+            // A report with an orientation carries the turn since the report
+            // before it, which the host reads as a rate, so one the driver
+            // has not delivered is not written over: the tick sends nothing,
+            // and the report stays in the section as it would in a device's
+            // endpoint. After waitMs nothing reads the device. Each tick then
+            // writes the report again from the newest state, so the first
+            // read finds the device as it is.
+            if (!OrientedDeliveredLocked())
+            {
+                if (Environment.TickCount64 - _orientedSince < waitMs) return;
+                Engine.OrientationUnread();
+            }
             int n = _runner.Visit(_clockBuilder);
             if (n <= 0) return;
+            // The rules are the report's own layout's, chosen as it was
+            // built: OnOutput runs commands outside _sendLock, and one can
+            // select another layout before this line.
+            int layout = _clockBuilder.Layout;
+            bool oriented = layout >= 0 && Protocol.Model.Layouts[layout].ReadsOrientation && Engine.OrientationTurning;
             // A report never overwrites a reply the driver has not
             // delivered. One that cannot wait is not sent.
-            if (!AwaitReplyLocked(waitMs)) return;
+            if (!AwaitReplyLocked(waitMs))
+            {
+                if (oriented) Engine.OrientationUnread();
+                return;
+            }
             uint seq = _channel.Write(_feature, 0, _clockBuilder.Buffer, n);
-            // A layout on change sends its bytes once, so the next reply
-            // waits for this report. A layout on the clock sends again on
-            // the next tick. The rule is the report's own layout's, chosen
-            // as it was built: OnOutput runs commands outside _sendLock, and
-            // one can select another layout before this line.
-            int layout = _clockBuilder.Layout;
-            if (layout >= 0 && Protocol.Model.Layouts[layout].Send == SendRule.Change) NoteReportLocked(seq);
+            // A layout on change sends its bytes once, and one with an
+            // orientation its turn, so the next reply waits for this report.
+            // Any other layout on the clock sends again on the next tick.
+            if (oriented || (layout >= 0 && Protocol.Model.Layouts[layout].Send == SendRule.Change)) NoteReportLocked(seq);
+            if (oriented && !_orientedPending) _orientedSince = Environment.TickCount64;
+            _orientedSeq = seq;
+            _orientedPending = oriented && _channel.AcknowledgesDelivery;
         }
+    }
+
+    /// <summary>True once the driver has delivered the last report with an
+    /// orientation, and when none waits in the section.</summary>
+    private bool OrientedDeliveredLocked()
+    {
+        if (_orientedPending && _channel.Delivered(_orientedSeq, 0)) _orientedPending = false;
+        return !_orientedPending;
+    }
+
+    /// <summary>Another frame is about to take the section. A report with an
+    /// orientation the driver has not delivered is lost with it, so the
+    /// engine builds its turn into the next one.</summary>
+    private void ReplaceOrientedLocked()
+    {
+        if (OrientedDeliveredLocked()) return;
+        Engine.OrientationUnread();
+        _orientedPending = false;
     }
 
     /// <summary>An output report the driver handed on, report ID first: the
@@ -230,6 +280,7 @@ internal sealed unsafe class ProtocolHost : IDisposable
             if (!AwaitReplyLocked(waitMs) || !AwaitReportLocked(waitMs)) return;
             int n = Engine.TakeReply(_reply.Length, _reply);
             if (n <= 0) return;
+            ReplaceOrientedLocked();
             _replySeq = _channel.Write(_feature, 0, _reply, n);
             _replyPending = _channel.AcknowledgesDelivery;
         }
@@ -333,6 +384,7 @@ internal sealed unsafe class ProtocolHost : IDisposable
             }
             if (n <= 0 && f <= 0) return;
             if (!AwaitReplyLocked(DeliveryTimeoutMs)) return;
+            ReplaceOrientedLocked();
             uint seq = _channel.Write(_feature, Math.Max(0, f), _submitBuilder.Buffer, Math.Max(0, n));
             // A layout on submit goes out once.
             if (n > 0) NoteReportLocked(seq);
@@ -349,6 +401,7 @@ internal sealed unsafe class ProtocolHost : IDisposable
         {
             _replyPending = false;
             _reportPending = false;
+            _orientedPending = false;
         }
     }
 
