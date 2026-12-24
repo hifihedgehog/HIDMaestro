@@ -90,16 +90,15 @@ internal static partial class Program
         var held = new List<TcpListener>();
         try
         {
-            held.AddRange(HoldPorts(basePort, range));
-            Check($"X7: the probe holds the first USB/IP port range {basePort}..{basePort + range - 1}", held.Count == range, $"{held.Count} of {range} bound");
-            if (held.Count != range) return;
+            bool taken = HoldPorts(basePort, range, held, out string ports);
+            Check($"X7: no port of the first USB/IP range {basePort}..{basePort + range - 1} is free: the probe holds every one another program does not use", taken, ports);
+            if (!taken) return;
             X7KillTwoAndSweep("second range", "coexist-x7s", port => port >= secondPort && port < secondPort + range);
             Clean();
 
-            var second = HoldPorts(secondPort, range);
-            held.AddRange(second);
-            Check($"X7: the probe holds the second range {secondPort}..{secondPort + range - 1} too", second.Count == range, $"{second.Count} of {range} bound");
-            if (second.Count != range) return;
+            taken = HoldPorts(secondPort, range, held, out ports);
+            Check($"X7: nor is one of the second range {secondPort}..{secondPort + range - 1}", taken, ports);
+            if (!taken) return;
             X7KillTwoAndSweep("OS-assigned", "coexist-x7",
                 port => (port < basePort || port >= basePort + range) && (port < secondPort || port >= secondPort + range));
         }
@@ -409,15 +408,23 @@ internal static partial class Program
         }
     }
 
-    static List<TcpListener> HoldPorts(int first, int count)
+    /// <summary>Takes every port of a range that no other program uses. One
+    /// another program uses (its server, or a connection's local end) is out
+    /// of a server's reach as much as one the probe holds, as in V8: on
+    /// 2026-12-24 Windows' relay for a server in WSL held 18509. False when
+    /// a port could not be bound for any other reason.</summary>
+    static bool HoldPorts(int first, int count, List<TcpListener> held, out string ports)
     {
-        var list = new List<TcpListener>();
+        int mine = 0, inUse = 0;
+        var other = new List<string>();
         for (int i = 0; i < count; i++)
         {
-            try { var l = new TcpListener(IPAddress.Loopback, first + i); l.Start(); list.Add(l); }
-            catch (SocketException) { }
+            try { var l = new TcpListener(IPAddress.Loopback, first + i); l.Start(); held.Add(l); mine++; }
+            catch (SocketException e) when (e.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied) { inUse++; }
+            catch (SocketException e) { other.Add($"{first + i}: {e.SocketErrorCode}"); }
         }
-        return list;
+        ports = $"{mine} held by the probe, {inUse} in use by other programs, of {count}{(other.Count > 0 ? ", " + string.Join(", ", other) : "")}";
+        return mine + inUse == count;
     }
 
     /// <summary>Many indices squatted at once. The create walks past them
