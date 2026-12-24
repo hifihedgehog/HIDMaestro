@@ -698,9 +698,14 @@ void SdkWriteFrame(Sdk *s, const uint8_t *data, uint32_t dataLen, const uint8_t 
  * with no capability or after the provisional exchange, 2 when it signals
  * because a worker is counted, the handoff untouched. */
 int SdkHandOver(Sdk *s);
-/* HMController.EnsurePidStateViewLocked and PublishPidPool. */
+/* HMController.EnsurePidStateViewLocked, PublishPidPool and
+ * PublishPidState. */
 void SdkPidCreate(Sdk *s, const uint8_t rids[6]);
 void SdkPidPool(Sdk *s, uint16_t ramPoolSize, uint8_t maxSim, uint8_t memMgmt);
+void SdkPidState(Sdk *s, uint8_t effectBlockIndex, uint8_t flags);
+/* One frame more in the set the driver sends when the program goes away
+ * (issue #67), SharedMemoryIO.WriteReleaseFrames. */
+void SdkReleaseFrame(Sdk *s, const uint8_t *frame, uint32_t len);
 /* Writes the profile's configuration values into
  * SOFTWARE\HIDMaestro\Controller<index>, and ControllerIndex into the next
  * device node's hardware key. */

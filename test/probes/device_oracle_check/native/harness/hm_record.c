@@ -508,6 +508,42 @@ void SdkPidPool(Sdk *s, uint16_t ramPoolSize, uint8_t maxSim, uint8_t memMgmt)
     memcpy(b, &s->pidSeq, 4);
 }
 
+/* SharedMemoryIO.WritePidState (SharedMemoryIO.cs:1093-1103), as
+ * HMController.PublishPidState calls it. */
+void SdkPidState(Sdk *s, uint8_t effectBlockIndex, uint8_t flags)
+{
+    uint8_t *b = s->pid->buf;
+    uint32_t odd = s->pidSeq + 1;
+    memcpy(b, &odd, 4);
+    b[16] = effectBlockIndex;
+    b[17] = flags;
+    s->pidSeq += 2;
+    memcpy(b, &s->pidSeq, 4);
+}
+
+/* SharedMemoryIO.WriteReleaseFrames (SharedMemoryIO.cs:1280-1318) for the
+ * set that stands and one frame more: the acknowledgement's release slots,
+ * a seqlock write. The harness makes no wide frames section, so the tree's
+ * driver takes the set from here too, as it does with an SDK before
+ * 2.4.0. */
+void SdkReleaseFrame(Sdk *s, const uint8_t *frame, uint32_t len)
+{
+    uint8_t *b = s->ack->buf;
+    int32_t seq, count;
+    memcpy(&seq, b + 8, 4);
+    memcpy(&count, b + 12, 4);
+    if (count >= 8 || len == 0 || len > 80) HmFail("no release slot for frame %d of %u bytes", count, len);
+    seq++;
+    memcpy(b + 8, &seq, 4);
+    uint8_t *slot = b + 16 + count * (4 + 80);
+    memcpy(slot, &len, 4);
+    memcpy(slot + 4, frame, len);
+    count++;
+    memcpy(b + 12, &count, 4);
+    seq++;
+    memcpy(b + 8, &seq, 4);
+}
+
 static void ConfigPath(WCHAR *dst, size_t cap, int index)
 {
     swprintf_s(dst, cap, L"SOFTWARE\\HIDMaestro\\Controller%d", index);

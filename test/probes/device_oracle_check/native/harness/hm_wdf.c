@@ -12,6 +12,10 @@
  *     fxrequest.cpp GetMemoryObject and GetDeviceControlOutputMemoryObject),
  *   - WdfMemoryCopyFromBuffer refuses zero bytes with
  *     STATUS_INVALID_PARAMETER (fxmemorybufferapi.cpp:344-349),
+ *   - WdfMemoryCreate refuses a size of zero with the same status
+ *     (fxmemorybufferapi.cpp:118-123), and its memory comes from HeapAlloc
+ *     without HEAP_ZERO_MEMORY (primitives/um/mxmemoryum.h:48-62), so the
+ *     harness fills it with 0xCC,
  *   - WdfRequestRequeue puts the request back at the head of its manual
  *     queue (irphandlers/io/fxioqueue.cpp:2026, InsertHeadIrpQueue),
  *   - WdfRegistryQueryULong refuses a value that is not REG_DWORD with
@@ -708,6 +712,25 @@ static NTSTATUS WDFAPI HmWdfRequestRetrieveOutputMemory(PWDF_DRIVER_GLOBALS g, W
     return STATUS_SUCCESS;
 }
 
+/* The one caller hangs the memory on its device, so the parent is checked
+ * for one. The harness frees it at the world's reset and not with the
+ * device, so a use after the device went is not caught. */
+static NTSTATUS WDFAPI HmWdfMemoryCreate(PWDF_DRIVER_GLOBALS g, PWDF_OBJECT_ATTRIBUTES Attributes, POOL_TYPE PoolType,
+                                         ULONG PoolTag, size_t BufferSize, WDFMEMORY *Memory, PVOID *Buffer)
+{
+    (void)g; (void)PoolType; (void)PoolTag;
+    if (BufferSize == 0) return STATUS_INVALID_PARAMETER;
+    *Memory = NULL;
+    Expect(Attributes ? Attributes->ParentObject : NULL, WK_DEVICE, "WdfMemoryCreate");
+    HmMemory *m = (HmMemory *)WdfAlloc(sizeof(HmMemory) + BufferSize, WK_MEMORY);
+    m->buf = (uint8_t *)(m + 1);
+    m->len = BufferSize;
+    memset(m->buf, 0xCC, BufferSize);
+    *Memory = (WDFMEMORY)m;
+    if (Buffer) *Buffer = m->buf;
+    return STATUS_SUCCESS;
+}
+
 static PVOID WDFAPI HmWdfMemoryGetBuffer(PWDF_DRIVER_GLOBALS g, WDFMEMORY Memory, size_t *BufferSize)
 {
     (void)g;
@@ -911,6 +934,7 @@ void WdfInit(void)
     SET(WdfRequestRetrieveInputBuffer, PFN_WDFREQUESTRETRIEVEINPUTBUFFER, HmWdfRequestRetrieveInputBuffer);
     SET(WdfRequestRetrieveOutputBuffer, PFN_WDFREQUESTRETRIEVEOUTPUTBUFFER, HmWdfRequestRetrieveOutputBuffer);
     SET(WdfRequestRetrieveOutputMemory, PFN_WDFREQUESTRETRIEVEOUTPUTMEMORY, HmWdfRequestRetrieveOutputMemory);
+    SET(WdfMemoryCreate, PFN_WDFMEMORYCREATE, HmWdfMemoryCreate);
     SET(WdfMemoryGetBuffer, PFN_WDFMEMORYGETBUFFER, HmWdfMemoryGetBuffer);
     SET(WdfMemoryCopyFromBuffer, PFN_WDFMEMORYCOPYFROMBUFFER, HmWdfMemoryCopyFromBuffer);
     SET(WdfRequestSetInformation, PFN_WDFREQUESTSETINFORMATION, HmWdfRequestSetInformation);

@@ -123,8 +123,10 @@ static void StreamSdlInit(int index, int viaSetOutput)
 }
 
 /* The polled input report for every id before the handshake, after it,
- * and after stream frames and replies have passed: only ids 0 and 1 read
- * the cache the stream refreshes (driver.c:1856-1859, 3603-3613). */
+ * and after stream frames and replies have passed: in 9bd6279's driver only
+ * ids 0 and 1 read the cache the stream refreshes (driver.c:1856-1859,
+ * 3603-3613). This tree's refuses every id: the frames here go out under
+ * the data lane's report 0x21, which CachedInputReportIds leaves out. */
 static void StreamGetInput(void)
 {
     Ctl c;
@@ -162,8 +164,10 @@ static void StreamMac(int index)
 }
 
 /* The polled input report for ids 0 and 1 straight after a 0x21 reply has
- * passed: the cache holds the last stream frame, never a reply
- * (driver.c:1856-1859, 3603-3613). DD-5's cache rule replays it (N9). */
+ * passed: 9bd6279's cache holds the last stream frame, never a reply
+ * (driver.c:1856-1859, 3603-3613). This tree's driver refuses both ids,
+ * which the descriptor does not declare. HostContract.cs asks it for 0x30
+ * and 0x21 after a reply. */
 static void StreamGetInputAfterReply(void)
 {
     Ctl c;

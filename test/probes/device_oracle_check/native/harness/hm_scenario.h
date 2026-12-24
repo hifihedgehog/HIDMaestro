@@ -35,9 +35,15 @@ void Frame(Ctl *c, const uint8_t *data, uint32_t len, const uint8_t *gip, const 
  * umdf2/util.c:30-37): an output report as the input buffer, report id
  * first; a read with only an output buffer; a feature or input report
  * get with the report id as the input buffer and the caller's buffer as
- * the output. The caller's buffer holds the id it asked for in byte 0,
- * which driver.c:3083-3088 relies on for a descriptor without report
- * ids. */
+ * the output. HidGetFeature and HidGetInput also put the id asked for in
+ * byte 0 of the caller's buffer, which 9bd6279's driver reads: for a
+ * feature report when the input buffer names none (driver.c:3083-3088),
+ * for an input report always (driver.c:3574). The golden files hold its
+ * answers to these requests. For an input report this tree's driver takes
+ * the id from the input buffer first, so the second copy changes none of
+ * its answers. Windows hands it a zeroed buffer there, and the scripts of
+ * FeatureContract.cs and HostContract.cs ask that way
+ * ("getinput <id> <length> -"). */
 HmRequest *HidRead(Ctl *c, uint32_t len);
 HmRequest *HidWrite(Ctl *c, const uint8_t *buf, uint32_t len);
 HmRequest *HidSetOutput(Ctl *c, const uint8_t *buf, uint32_t len);
@@ -48,8 +54,10 @@ HmRequest *HidGetInput(Ctl *c, uint8_t id, uint32_t len);
 void HidStartQueries(Ctl *c);
 
 /* IOCTL_UMDF_HID_GET_INPUT_REPORT for every report id at sizes 0, 1, 2,
- * 3, 12, 49 and 64: the PID state id, ids 0 and 1 from the cache, every
- * other id refused (driver.c:3548-3619). */
+ * 3, 12, 49 and 64. 9bd6279's driver answers the PID state id, ids 0 and
+ * 1 from its one cache, and refuses every other id (driver.c:3548-3619).
+ * This tree's answers each input report that has gone out by its own id,
+ * and any id on a descriptor without report ids. */
 void GetInputSweep(Ctl *c);
 /* IOCTL_HID_GET_STRING for string ids 0 to 20 and
  * IOCTL_HID_GET_INDEXED_STRING for indexes 0 to 20, at buffer sizes on

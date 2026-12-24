@@ -22,9 +22,28 @@
  *   idle <n>                            the worker's wait times out n times
  *                                       with nothing signaled; eight recycle
  *                                       its handles (driver.c's idle streak)
+ *   sdkexit                             the program ends: its owner pipe
+ *                                       closes and the worker takes its
+ *                                       turn. A frame after it is the next
+ *                                       program's, which counts on, as from
+ *                                       2.1.0
  *   sdkrestart                          a program starts again on the index:
  *                                       it opens the section the driver
  *                                       keeps and counts frames from 0
+ *   sdkmap                              a program maps the index while the
+ *                                       driver holds the sections: it zeroes
+ *                                       the input section and the
+ *                                       acknowledgement
+ *                                       (SharedMemoryIO.EnsureInputMapping),
+ *                                       and the worker reads the zeroed
+ *                                       section on a signal the last program
+ *                                       left. The frames after it count on
+ *   release <frame>                     one frame more in the set the driver
+ *                                       sends when the program ends
+ *                                       (SharedMemoryIO.WriteReleaseFrames)
+ *   pidstate <effect block> <flags>     HMController.PublishPidState, which
+ *                                       makes the PID state section at its
+ *                                       first call
  *   call <n>                            records "call" with n: the outputs
  *                                       up to the next call belong to it
  *   read <length>                       IOCTL_HID_READ_REPORT
@@ -35,7 +54,10 @@
  *                                       report id buffer, the output
  *                                       buffer's length and what it holds
  *                                       on arrival
- *   getinput <input> <length> <init>    IOCTL_UMDF_HID_GET_INPUT_REPORT
+ *   getinput <input> <length> <init>    IOCTL_UMDF_HID_GET_INPUT_REPORT.
+ *                                       Windows' form is the ID, the length
+ *                                       and '-': the output buffer arrives
+ *                                       zeroed
  *   ioctl <code> <input> <length>       any other IOCTL, tagged "ioctl"
  *   threads                             records "threads" with how many
  *                                       threads the device has started
@@ -160,6 +182,20 @@ int ScriptRun(const char *plan, const char *script, const char *output)
              * the driver keeps and counts its frames from the start
              * (SharedMemoryIO's seqlock counter). */
             c.sdk.seq = 0;
+        } else if (strcmp(cmd, "sdkmap") == 0) {
+            memset(c.sdk.input->buf, 0, c.sdk.input->size);
+            memset(c.sdk.ack->buf, 0, c.sdk.ack->size);
+            EventSet(c.sdk.inputEv);
+            RunWorker(&c);
+        } else if (strcmp(cmd, "release") == 0) {
+            uint32_t len = (uint32_t)ScriptHex(x1, a, sizeof(a), lineNo);
+            SdkReleaseFrame(&c.sdk, a, len);
+        } else if (strcmp(cmd, "pidstate") == 0) {
+            if (!c.sdk.pid) {
+                if (!c.p->hasPidRids) HmFail("script line %d: the plan has no PID report ids for the profile", lineNo);
+                SdkPidCreate(&c.sdk, c.p->pidRids);
+            }
+            SdkPidState(&c.sdk, (uint8_t)ScriptNumber(x1, lineNo), (uint8_t)ScriptNumber(x2, lineNo));
         } else if (strcmp(cmd, "read") == 0) {
             HidRead(&c, ScriptNumber(x1, lineNo));
         } else if (strcmp(cmd, "write") == 0) {
