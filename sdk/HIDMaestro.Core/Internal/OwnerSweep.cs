@@ -649,8 +649,9 @@ internal static class OwnerSweep
     /// meanwhile. When a program refuses the removal of a ROOT device, its
     /// driver is asked to fail it, on the index the lease holds
     /// alone.</para></summary>
-    /// <exception cref="HMResourceInUseException">Another program keeps such
-    /// a device present. The create has made nothing.</exception>
+    /// <exception cref="HMResourceInUseException">Such a device is still
+    /// there after its removal, as when a program has it open. The create
+    /// has made nothing.</exception>
     /// <exception cref="InvalidOperationException">A software device's
     /// removal needs hmswd.exe, and it could not be staged or
     /// held.</exception>
@@ -668,9 +669,12 @@ internal static class OwnerSweep
             // whether the device is still there.
             if (!DeviceManager.InTree(id)) continue;
             DeviceOrchestrator.LogDiag($"      {id} survived removal; refusing to create beside it");
+            string whose = leftover.Owner == OwnerCensus.Owner.Unknown
+                ? "which a program built on HIDMaestro older than 1.12.0 made under this controller's identity"
+                : "which a closed program left under this controller's identity";
             throw new HMResourceInUseException(
-                $"The device {id}, which a closed program left under this controller's identity, could not be removed: another program keeps it open. " +
-                "Close that program, or create this controller with another key.",
+                $"The device {id}, {whose}, could not be removed. The usual cause is a program that has it open: " +
+                "close that program, or create this controller with another key.",
                 $"device {id}", null);
         }
     }

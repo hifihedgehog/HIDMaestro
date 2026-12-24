@@ -784,8 +784,8 @@ public sealed class HMContext : IDisposable
     /// its own controller on index N and its next create there replaces a
     /// device of that name. A device a closed program left does not refuse
     /// its own key: the create takes that device back. One whose ID this
-    /// controller's devices do not use is removed first. When another
-    /// program keeps it open and it cannot be removed, the create is
+    /// controller's devices do not use is removed first. When that fails,
+    /// as it can while a program has the device open, the create is
     /// refused and the message names the device. A controller of a context
     /// this process dropped without disposing holds its key until the
     /// process exits.</exception>
@@ -1164,8 +1164,8 @@ public sealed class HMContext : IDisposable
     /// its own controller on index N and its next create there replaces a
     /// device of that name. A device a closed program left does not refuse
     /// its own key: the create takes that device back. One whose ID this
-    /// controller's devices do not use is removed first. When another
-    /// program keeps it open and it cannot be removed, the create is
+    /// controller's devices do not use is removed first. When that fails,
+    /// as it can while a program has the device open, the create is
     /// refused and the message names the device. A controller of a context
     /// this process dropped without disposing holds its key until the
     /// process exits.</exception>
