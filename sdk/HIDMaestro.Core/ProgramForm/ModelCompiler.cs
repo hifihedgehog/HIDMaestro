@@ -390,18 +390,18 @@ internal static class ModelCompiler
             return new BitRun(bit, bits);
         }
         if (o.Others is not { Count: 3 } others) throw new FormException(path + ".others", "three components follow the largest");
-        BitRun step = o.Step == null ? default : Run(o.Step, path + ".step", 1, 32);
-        if (o.Step != null && most >> step.Bits != 0)
-            throw new FormException(path + ".step", $"{step.Bits} bits do not hold the {most} samples a report carries");
-        return new OrientationForm
+        var form = new OrientationForm
         {
             While = o.While == null ? null : ConditionParser.Parse(o.While, regs, path + ".while"),
             RateAt = at, RadiansPerCount = radians, SamplesPerSecond = samples, Initial = initial, Size = size,
             Sample = o.Sample == null ? default : Run(o.Sample, path + ".sample", 1, 32),
-            Step = step,
+            Step = o.Step == null ? default : Run(o.Step, path + ".step", 1, 32),
             Largest = Run(o.Largest, path + ".largest", 2, 8),
             Others = new[] { Run(others[0], path + ".others[0]", 2, 32), Run(others[1], path + ".others[1]", 2, 32), Run(others[2], path + ".others[2]", 2, 32) },
         };
+        if (o.Step != null && most >> form.Step.Bits != 0)
+            throw new FormException(path + ".step", $"{form.Step.Bits} bits do not hold the {most} samples a report carries");
+        return form;
     }
 
     // ── Registers and counters ───────────────────────────────────────────
