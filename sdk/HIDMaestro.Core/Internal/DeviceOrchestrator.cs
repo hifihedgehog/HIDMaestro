@@ -1688,10 +1688,11 @@ internal static partial class DeviceOrchestrator
         return e;
     }
 
-    /// <summary>Runs between a gamepad companion's SwDeviceCreate and its
-    /// ParentIdPrefix write, with the parent's instance id. A check holds
-    /// the write back with it until the HID child has arrived, as a loaded
-    /// machine does. Null outside checks.</summary>
+    /// <summary>Runs between the SwDeviceCreate of a HID-bearing software
+    /// parent, a gamepad companion's or a mouse's, and its ParentIdPrefix
+    /// write, with the parent's instance id. A check holds the write back
+    /// with it until the HID child has arrived, as a loaded machine does.
+    /// Null outside checks.</summary>
     internal static Action<string>? CompanionPrefixWriteHook;
 
     private static string? CreateGamepadCompanion(int controllerIndex, ControllerProfile profile,
@@ -2136,7 +2137,10 @@ internal static partial class DeviceOrchestrator
                 if (rootEnum == null) continue;
                 foreach (var sub in rootEnum.GetSubKeyNames())
                 {
-                    bool isVidForm = sub.StartsWith("VID_", StringComparison.OrdinalIgnoreCase);
+                    // Under SWD a VID_ name without &IG_00 is a mouse's
+                    // parent (issue #81), which takes no xinputhid filter.
+                    bool isVidForm = sub.StartsWith("VID_", StringComparison.OrdinalIgnoreCase)
+                        && (enumRoot == "ROOT" || sub.EndsWith("&IG_00", StringComparison.OrdinalIgnoreCase));
                     bool isSwdForm = sub.StartsWith("HIDMAESTRO", StringComparison.OrdinalIgnoreCase);
                     if (!isVidForm && !isSwdForm) continue;
                     using var subKey = rootEnum.OpenSubKey(sub);
@@ -2215,8 +2219,9 @@ internal static partial class DeviceOrchestrator
     /// as soon as the parent exists, before any later step can throw, so
     /// the caller's cleanup of a failed create removes that device by its
     /// ID: TeardownController's sweeps by index cover the HIDMAESTRO and
-    /// IG_00 enumerators and not ROOT\HIDClass, the shared enumerator a
-    /// plain HID parent is created under.</summary>
+    /// IG_00 enumerators and no other parent's, ROOT\HIDClass for a plain HID
+    /// device, SWD\VID_vvvv&amp;PID_pppp for a mouse and a Bluetooth segment
+    /// without IG_00 among them.</summary>
     public static string? SetupController(
         int controllerIndex, ControllerProfile profile, DeviceIdentity? identity = null, Action<string>? created = null)
     {
@@ -3045,13 +3050,15 @@ internal static partial class DeviceOrchestrator
         try { SharedMemoryIO.DestroyController(controllerIndex); } catch { }
 
         // Close all SwDeviceCreate-owned handles for this controller FIRST.
-        // SwDeviceCreate-managed devices (xinputhid-path gamepad companion
-        // at SWD\HIDMAESTRO_VID_*_PID_*&IG_00, and the XUSB companion at
-        // SWD\HIDMAESTRO\<sid>_<idx>) clean up properly only when their
-        // HSWDEVICE handle is released. Calling DIF_REMOVE on a Sw-created
-        // devnode FIRST leaves the SWDEVICE kernel refcount dangling: the
-        // devnode goes from PnP but the kernel-side state (interface-class
-        // registrations, slot-allocator entries) lingers. SwDeviceClose
+        // SwDeviceCreate-managed devices (an xinputhid pad's parent at
+        // SWD\HIDMAESTRO_VID_*_PID_*&IG_00 or a Bluetooth segment with
+        // &IG_00, a mouse's at SWD\VID_*&PID_* or a Bluetooth segment, and
+        // the XUSB companion at SWD\HIDMAESTRO\<token>) clean up properly
+        // only when their HSWDEVICE handle is released. Calling DIF_REMOVE on
+        // a Sw-created devnode FIRST leaves the SWDEVICE kernel refcount
+        // dangling: the devnode goes from PnP but the kernel-side state
+        // (interface-class registrations, slot-allocator entries) lingers.
+        // SwDeviceClose
         // first triggers Windows' clean cascade: devnode removal +
         // interface-class cleanup + HID children cascade-remove + Sw kernel
         // state released, in the correct order.
@@ -3076,10 +3083,11 @@ internal static partial class DeviceOrchestrator
             // failed to tear down in default-mode and the Xbox UI's Guide
             // haptic kept poking its XUSB interface).
             //
-            // SwD-enumerated parents go through SwdDeviceFactory.Remove
-            // (lifetime-downgrade + SwDeviceClose) inside RemoveDevice's
-            // SWD\ branch; legacy ROOT-enumerator parents (Xbox 360 wired
-            // main HID, plain HID profiles) take the DIF_REMOVE path.
+            // SwD-enumerated parents (an xinputhid pad's and a mouse's) go
+            // through SwdDeviceFactory.Remove (lifetime-downgrade +
+            // SwDeviceClose) inside RemoveDevice's SWD\ branch. ROOT parents
+            // (Xbox 360 wired main HID, plain HID profiles) take the
+            // DIF_REMOVE path.
             //
             // timeoutMs=120000: per the SDK README, xinputhid filter unload
             // for BT typically takes 5-11 seconds, but on heavily loaded or

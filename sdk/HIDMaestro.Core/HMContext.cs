@@ -783,8 +783,12 @@ public sealed class HMContext : IDisposable
     /// has a controller present, though that program gives the identity to
     /// its own controller on index N and its next create there replaces a
     /// device of that name. A device a closed program left does not refuse
-    /// its own key: the create takes that device back. A controller of a context this process dropped
-    /// without disposing holds its key until the process exits.</exception>
+    /// its own key: the create takes that device back. One whose ID this
+    /// controller's devices do not use is removed first. When another
+    /// program keeps it open and it cannot be removed, the create is
+    /// refused and the message names the device. A controller of a context
+    /// this process dropped without disposing holds its key until the
+    /// process exits.</exception>
     /// <exception cref="InvalidOperationException">This build lacks the
     /// profile's payload (<see cref="HMPayloadMissingException"/>), the
     /// driver install failed, or the device node creation failed.</exception>
@@ -940,6 +944,13 @@ public sealed class HMContext : IDisposable
         bool keepLease = false;
         try
         {
+            // What a closed program left of this identity under other device
+            // IDs than this create's, before either backend makes a device
+            // and before the XInput slots are counted.
+            if (lease.Leftover is { } leftover)
+                Internal.OwnerSweep.RemoveLeftover(leftover, lease.TransportIndex,
+                    usbip ? Array.Empty<string>() : Internal.PresentationPlan.Of(profile.Inner).InstanceIds(lease.Identity.Token));
+
             // The USB/IP backend: a composite persona, whose audio
             // interfaces UMDF2 cannot present, any profile on a machine
             // whose Windows does not install the UMDF2 driver, and any
@@ -1152,8 +1163,12 @@ public sealed class HMContext : IDisposable
     /// has a controller present, though that program gives the identity to
     /// its own controller on index N and its next create there replaces a
     /// device of that name. A device a closed program left does not refuse
-    /// its own key: the create takes that device back. A controller of a context this process dropped
-    /// without disposing holds its key until the process exits.</exception>
+    /// its own key: the create takes that device back. One whose ID this
+    /// controller's devices do not use is removed first. When another
+    /// program keeps it open and it cannot be removed, the create is
+    /// refused and the message names the device. A controller of a context
+    /// this process dropped without disposing holds its key until the
+    /// process exits.</exception>
     public HMController CreateControllerAt(int index, HMProfile profile, string? identityKey) =>
         CreateControllerAt(index, profile, identityKey, HMBackend.Auto);
 

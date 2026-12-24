@@ -2012,6 +2012,10 @@ public static partial class DeviceManager
     /// <summary>Whether the devnode is in the device tree.</summary>
     internal static bool IsPresent(string instanceId) => CM_Locate_DevNodeW(out _, instanceId, 0) == CR_SUCCESS;
 
+    /// <summary>Whether a devnode is in the device tree, through
+    /// <see cref="LocateHook"/> when a check sets it.</summary>
+    internal static bool InTree(string instanceId) => Locate(instanceId, CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS;
+
     /// <summary>Every devnode of any class, present or not, that the phantom
     /// pass counts as HIDMaestro's (<see cref="IsHmInstance"/>), with whether
     /// it is in the device tree. The same SetupDi walk as

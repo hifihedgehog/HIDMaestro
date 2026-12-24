@@ -209,6 +209,15 @@ internal static class HeldRemoval
             return true;
         }
 
+        /// <summary>SwDeviceClose on a software device: Windows removes it by
+        /// surprise removal, held or not, and keeps its record.</summary>
+        public int Close(string id)
+        {
+            Calls.Add($"close {id}");
+            if (Nodes.ContainsKey(id)) Leave(id);
+            return 0;
+        }
+
         public void Fallbacks(string id)
         {
             Calls.Add($"fallbacks {id}");
@@ -250,7 +259,7 @@ internal static class HeldRemoval
             Children = m.ChildrenOf,
             Remove = x => m.Delete("remove", x),
             Uninstall = x => m.Delete("uninstall", x),
-            Close = _ => 0,
+            Close = m.Close,
             Fallbacks = m.Fallbacks,
             Query = m.Query,
             Down = m.IsDown,
@@ -445,6 +454,7 @@ internal static class HeldRemoval
         check("no CM_LOCATE_DEVNODE_CANCELREMOVE locate in the held removals", cancels == 0, $"{cancels}");
 
         LeaseChecks(check);
+        LeftoverChecks(check);
         LeftInPlaceChecks(check);
         FullRemovalEndChecks(check);
         RequestChecks(check);
@@ -1044,6 +1054,88 @@ internal static class HeldRemoval
               $"lease {(c.Released ? "given back" : "kept")}, the teardown left {free.Left}");
     }
 
+    /// <summary>The devices a closed program left under a create's identity
+    /// (ControllerLease.Leftover). The census finds them by their token, and
+    /// CreateUnderLease removes them before it makes a device, all but the
+    /// ones under the IDs it makes itself. At 2.4.2 a create of another kind
+    /// came up beside them, or refused and named a running program
+    /// (2026-12-24).</summary>
+    static void LeftoverChecks(Action<string, bool, string> check)
+    {
+        // The offline lease is index 15's, and the create's profile is
+        // dualshock-4-v2, whose one device is ROOT\HIDClass\<token>.
+        string token = DeviceIdentity.ForIndex(15).Token;
+        string pad = $@"ROOT\VID_045E&PID_028E&IG_00\{token}", companion = $@"SWD\HIDMAESTRO\{token}";
+        string mouse = $@"SWD\VID_046D&PID_C08B\{token}", own = $@"ROOT\HIDCLASS\{token}";
+
+        // Which owners' devices the lease takes for a closed program's.
+        var census = new OwnerCensus();
+        foreach (OwnerCensus.Owner o in Enum.GetValues<OwnerCensus.Owner>())
+            census.Devices.Add(new($"HM_{o}", 3, new List<string> { $@"ROOT\HIDCLASS\HM_{o}" }, o, null));
+        var taken = Enum.GetValues<OwnerCensus.Owner>().Where(o => ControllerLease.LeftoverOf(census, $"hm_{o}") != null).ToHashSet();
+        check("the lease's census: a device of its identity whose owner has exited or cannot be known is a leftover, and a running program's is not",
+              taken.SetEquals(new[] { OwnerCensus.Owner.Dead, OwnerCensus.Owner.DeadLegacy, OwnerCensus.Owner.Unknown })
+              && ControllerLease.LeftoverOf(census, token) == null,
+              $"leftovers of {string.Join(", ", taken)}, and of another identity {(ControllerLease.LeftoverOf(census, token) == null ? "none" : "one")}");
+
+        // The IDs each kind of plan gives, which the create must match.
+        string Ids(string id) => string.Join(" + ", PresentationPlan.Of(Profile(id).Inner).InstanceIds(token));
+        var plans = new[]
+        {
+            ("dualshock-4-v2", $@"ROOT\HIDClass\{token}"),
+            ("logitech-g502-hero", mouse),
+            ("microsoft-sculpt-touch-mouse", $@"SWD\{{00001124-0000-1000-8000-00805f9b34fb}}_VID&0002045e_PID&077c\{token}"),
+            ("xbox-360-wired", $"{pad} + {companion}"),
+            ("dualsense-composite", ""),
+        };
+        var wrong = plans.Where(p => !string.Equals(Ids(p.Item1), p.Item2, StringComparison.OrdinalIgnoreCase)).ToList();
+        check("the device IDs a plan names, by kind: a pad's under ROOT, a USB and a Bluetooth mouse's under SWD, an Xbox 360 pad's with its companion, none for a composite",
+              wrong.Count == 0, wrong.Count == 0 ? $"{plans.Length} plans" : string.Join("; ", wrong.Select(p => $"{p.Item1}: {Ids(p.Item1)}")));
+
+        (Machine M, string AtSetup, bool Released, Exception? Thrown) Create(OwnerCensus.DeviceGroup? left, bool holder, params string[] present)
+        {
+            var m = new Machine(holder);
+            foreach (string id in present) m.Nodes[id] = new Node();
+            string atSetup = "never reached";
+            var r = Hooked(m, () => CreateLease(
+                _ =>
+                {
+                    atSetup = string.Join(", ", present.Where(id => m.Nodes[id].InTree).Select(id => id.Replace(token, "<token>")));
+                    if (atSetup.Length == 0) atSetup = "none";
+                    // The create ends here: what matters is before it.
+                    throw new InvalidOperationException("the check's setup makes no device");
+                },
+                _ => { }, left));
+            return (m, atSetup, r.Released, r.Thrown);
+        }
+        OwnerCensus.DeviceGroup Left(params string[] ids) => new(token, 15, ids.ToList(), OwnerCensus.Owner.Dead, null);
+        string Calls(Machine m) => $"calls [{string.Join(", ", m.Calls.Select(c => c.Replace(token, "<token>")))}]";
+
+        var a = Create(Left(companion, pad), holder: false, companion, pad);
+        check("a closed program's Xbox 360 pad under the identity of a DualShock 4's create -> its parent and then its companion go before the create makes a device",
+              a.AtSetup == "none" && a.M.Violations.Count == 0
+              && a.M.Calls.SequenceEqual(new[] { $"query {pad}", $"remove {pad}", $"close {companion}" }),
+              $"in the tree when the create began its device: {a.AtSetup}; {Calls(a.M)}");
+
+        var b = Create(Left(own, mouse), holder: false, own, mouse);
+        check("a closed program's mouse beside a prior life of the create's own device -> the mouse goes, and the prior life is left to the registration gate",
+              b.AtSetup == own.Replace(token, "<token>") && b.M.Calls.SequenceEqual(new[] { $"close {mouse}" }),
+              $"in the tree when the create began its device: {b.AtSetup}; {Calls(b.M)}");
+
+        var none = Create(null, holder: false, mouse);
+        check("control: with no leftover in the lease, the create removes nothing before its device",
+              none.AtSetup == mouse.Replace(token, "<token>") && none.M.Calls.Count == 0,
+              $"in the tree when the create began its device: {none.AtSetup}; {Calls(none.M)}");
+
+        // The machine's held parent, on no index this lease holds, so no
+        // driver is asked to fail it.
+        var held = Create(new(token, -1, new List<string> { Parent }, OwnerCensus.Owner.Dead, null), holder: true, Parent);
+        check("a leftover another program keeps open -> the create is refused before it makes a device, names it, deletes no record of it and gives its lease back",
+              held.AtSetup == "never reached" && held.Thrown is HMResourceInUseException e && e.Message.Contains(Parent, StringComparison.OrdinalIgnoreCase)
+              && held.Released && Kept(held.M.Nodes[Parent]) && held.M.Violations.Count == 0,
+              $"setup {held.AtSetup}, {held.Thrown?.GetType().Name}, lease {(held.Released ? "given back" : "kept")}, the device {held.M.Nodes[Parent]}");
+    }
+
     /// <summary>HMContext.CreateUnderLease with its machine steps replaced,
     /// as usbip_e2e_check's offline create case replaces them: a lease on a
     /// probe index that holds no machine claim and wrote no record,
@@ -1051,7 +1143,8 @@ internal static class HeldRemoval
     /// reports the registered parent) and <paramref name="teardown"/> for
     /// TeardownController. Says whether the create gave its lease back. A
     /// lease the create kept is disposed after.</summary>
-    static (bool Released, Exception? Thrown) CreateLease(Func<Action<string>?, string?> setup, Action<string?> teardown)
+    static (bool Released, Exception? Thrown) CreateLease(Func<Action<string>?, string?> setup, Action<string?> teardown,
+                                                          OwnerCensus.DeviceGroup? leftover = null)
     {
         var t = typeof(HMContext);
         var acquire = t.GetField("AcquireLease", AnyStatic)!;
@@ -1063,11 +1156,11 @@ internal static class HeldRemoval
         Exception? thrown = null;
         try
         {
-            acquire.SetValue(null, (Func<int, string?, string, string, ControllerLease>)((slot, key, backend, id) => lease = OfflineLease(15)));
+            acquire.SetValue(null, (Func<int, string?, string, string, ControllerLease>)((slot, key, backend, id) => lease = OfflineLease(15, leftover)));
             setupField.SetValue(null, (Func<int, ControllerProfile, DeviceIdentity?, Action<string>?, string?>)((i, p, identity, created) => setup(created)));
             teardownField.SetValue(null, (Action<int, string?>)((i, instanceId) => teardown(instanceId)));
             var context = (HMContext)RuntimeHelpers.GetUninitializedObject(typeof(HMContext));
-            try { var profile = Dualshock4(); create.Invoke(context, new object?[] { 0, profile, profile, null, HMBackend.Umdf2 }); }
+            try { var profile = Profile("dualshock-4-v2"); create.Invoke(context, new object?[] { 0, profile, profile, null, HMBackend.Umdf2 }); }
             catch (TargetInvocationException e) { thrown = e.InnerException; }
         }
         finally
@@ -1082,22 +1175,24 @@ internal static class HeldRemoval
     }
 
     /// <summary>A lease on <paramref name="index"/> that holds no machine
-    /// claim and wrote no record, so its Dispose gives nothing back.</summary>
-    static ControllerLease OfflineLease(int index)
+    /// claim and wrote no record, so its Dispose gives nothing back.
+    /// <paramref name="leftover"/> stands for what its census found.</summary>
+    static ControllerLease OfflineLease(int index, OwnerCensus.DeviceGroup? leftover = null)
     {
         var ctor = typeof(ControllerLease).GetConstructor(AnyInstance, new[]
         {
             typeof(int), typeof(DeviceIdentity), typeof(SafeFileHandle), typeof(SafeFileHandle),
         }) ?? throw new MissingMethodException("ControllerLease's private constructor changed.");
-        return (ControllerLease)ctor.Invoke(new object[]
+        var lease = (ControllerLease)ctor.Invoke(new object[]
         {
             index, DeviceIdentity.ForIndex(index), new SafeFileHandle(IntPtr.Zero, false), new SafeFileHandle(IntPtr.Zero, false),
         });
+        if (leftover != null) typeof(ControllerLease).GetProperty("Leftover", AnyInstance)!.SetValue(lease, leftover);
+        return lease;
     }
 
-    /// <summary>The catalog's dualshock-4-v2, a profile on the UMDF2
-    /// driver's path.</summary>
-    static HMProfile Dualshock4()
+    /// <summary>The catalog's profile of <paramref name="id"/>.</summary>
+    static HMProfile Profile(string id)
     {
         var asm = typeof(HMContext).Assembly;
         foreach (string res in asm.GetManifestResourceNames().Where(n => n.StartsWith("HIDMaestro.Profiles.", StringComparison.Ordinal)))
@@ -1105,12 +1200,12 @@ internal static class HeldRemoval
             using var st = asm.GetManifestResourceStream(res)!;
             using var sr = new StreamReader(st, Encoding.UTF8);
             string text = sr.ReadToEnd();
-            if (JsonNode.Parse(text) is not JsonObject o || (string?)o["id"] != "dualshock-4-v2") continue;
-            var p = ControllerProfile.Parse(Encoding.UTF8.GetBytes(text)) ?? throw new InvalidOperationException("dualshock-4-v2 did not parse");
+            if (JsonNode.Parse(text) is not JsonObject o || (string?)o["id"] != id) continue;
+            var p = ControllerProfile.Parse(Encoding.UTF8.GetBytes(text)) ?? throw new InvalidOperationException($"{id} did not parse");
             p.ValidateDeviceModel();
             return new HMProfile(p);
         }
-        throw new InvalidOperationException("no catalog profile dualshock-4-v2");
+        throw new InvalidOperationException($"no catalog profile {id}");
     }
 
     // A timed wait can end a timer tick before its time on the Stopwatch.

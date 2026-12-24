@@ -33,6 +33,15 @@ internal sealed class ControllerLease : IDisposable
 {
     public int TransportIndex { get; }
     public DeviceIdentity Identity { get; }
+
+    /// <summary>The devices of this identity that a closed program left, as
+    /// the lease's census found them, or null. A create takes back the ones
+    /// under the IDs it makes itself and removes the others first
+    /// (<see cref="OwnerSweep.RemoveLeftover"/>). They are named here because
+    /// no later census can tell them: once this create's own entry lists the
+    /// identity, its devices read as this process's.</summary>
+    internal OwnerCensus.DeviceGroup? Leftover { get; init; }
+
     private SafeFileHandle? _indexClaim;
     private SafeFileHandle? _identityClaim;
     private int _released;
@@ -201,7 +210,7 @@ internal sealed class ControllerLease : IDisposable
                         MachineClaims.RemoveController(identity.Token);
                         throw;
                     }
-                    var lease = new ControllerLease(n, identity, indexClaim, identityClaim!);
+                    var lease = new ControllerLease(n, identity, indexClaim, identityClaim!) { Leftover = LeftoverOf(census, identity.Token) };
                     keep = true;
                     identityClaim = null;   // owned by the lease from here
                     return lease;
@@ -239,6 +248,16 @@ internal sealed class ControllerLease : IDisposable
             identityClaim?.Dispose();
         }
     }
+
+    /// <summary>The present devices of <paramref name="token"/> whose owner
+    /// is gone or cannot be known, or null. A program that cannot be known is
+    /// one older than v1.12.0, whose controller of the same key a create on
+    /// this release has always taken over (design note, decision (c)). The
+    /// create holds the identity's claim by now, so a device of a program on
+    /// this release is never among them.</summary>
+    internal static OwnerCensus.DeviceGroup? LeftoverOf(OwnerCensus census, string token) =>
+        census.Devices.Find(g => string.Equals(g.Key, token, StringComparison.OrdinalIgnoreCase)
+            && g.Owner is OwnerCensus.Owner.Dead or OwnerCensus.Owner.DeadLegacy or OwnerCensus.Owner.Unknown);
 
     /// <summary>The preferred index first, the slot or a reclaimed
     /// identity's, so a lone program keeps its numbers, then upward from

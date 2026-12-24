@@ -90,11 +90,22 @@ internal sealed class PresentationPlan
     /// from.</summary>
     public string PresentationSource { get; private init; } = "none";
 
-    /// <summary>Makes a mouse's parent under ROOT\HIDClass, in the
-    /// computer's own container, as every release through 2.4.2 did.
-    /// kbm_live_check sets it for the control of its click check (issue #81).
-    /// False outside the probe.</summary>
+    /// <summary>Makes a mouse's parent under ROOT, in the computer's own
+    /// container, as 2.4.2 did. kbm_live_check sets it for the control of its
+    /// click check (issue #81). False outside the probe.</summary>
     internal static bool MiceUnderRootForTest;
+
+    /// <summary>The instance IDs a create of this plan gives the devices of
+    /// the controller named <paramref name="token"/>: the HID-bearing
+    /// parent's, then the XUSB companion's, each where the plan has one. None
+    /// on the USB/IP backend, whose IDs Windows gives.</summary>
+    public IReadOnlyList<string> InstanceIds(string token)
+    {
+        var ids = new List<string>(2);
+        if (Enumerator != null) ids.Add($@"{(Path == CreatePath.Root ? "ROOT" : "SWD")}\{Enumerator}\{token}");
+        if (XusbCompanion) ids.Add($@"SWD\HIDMAESTRO\{token}");
+        return ids;
+    }
 
     /// <summary>The plan for <paramref name="profile"/>, from its resolved
     /// <c>xinput</c> block. Throws <see cref="InvalidOperationException"/>
@@ -186,11 +197,12 @@ internal sealed class PresentationPlan
             // Issue #80: a Bluetooth profile's parent takes the segment a
             // real device's HID child carries, which HidClass copies into
             // its own child's path. Issue #81: a mouse's parent is a software
-            // device, and its segment is the one a real USB mouse's HID child
-            // carries, HID\VID_vvvv&PID_pppp\.... Never HIDClass: a program
-            // built on an older release looks for a parent with its child's
-            // path under ROOT alone, and two parents on one child path stop
-            // Windows from booting (DeviceManager.ClearParentIdPrefixRivals).
+            // device, and its segment is the one the HID child of a real USB
+            // mouse with one interface carries, HID\VID_vvvv&PID_pppp\....
+            // Never HIDClass: a program built on a release before 2.0.0 looks
+            // for a parent with its child's path under ROOT alone, and two
+            // parents on one child path stop Windows from booting
+            // (DeviceManager.ClearParentIdPrefixRivals).
             enumerator = bluetooth ? BluetoothSegment(profile, vid, pid, xinput: false)
                        : ownContainer ? $"VID_{vid}&PID_{pid}"
                        : "HIDClass";

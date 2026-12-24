@@ -161,6 +161,30 @@ internal static class Native
         return list;
     }
 
+    /// <summary>The present devnodes under ROOT and SWD whose instance is
+    /// <paramref name="name"/>: the devices of one identity token.</summary>
+    internal static List<string> PresentNamed(string name)
+    {
+        var list = new List<string>();
+        foreach (string root in new[] { "ROOT", "SWD" })
+        {
+            const uint FilterEnumerator = 0x1;
+            for (int attempt = 0; attempt < 4; attempt++)
+            {
+                if (CM_Get_Device_ID_List_SizeW(out uint len, root, FilterEnumerator) != 0 || len <= 1) break;
+                var buf = new char[len];
+                uint cr = CM_Get_Device_ID_ListW(root, buf, len, FilterEnumerator);
+                if (cr == 0x1A) continue;   // CR_BUFFER_SMALL: a device arrived between the calls
+                if (cr != 0) break;
+                foreach (string id in new string(buf).Split('\0', StringSplitOptions.RemoveEmptyEntries))
+                    if (id.EndsWith(@"\" + name, StringComparison.OrdinalIgnoreCase) && IsPresent(id))
+                        list.Add(id);
+                break;
+            }
+        }
+        return list;
+    }
+
     /// <summary>Neither live nor phantom: what DeviceManager.RemoveDevice ends with.
     /// A USB/IP persona leaves by a bus unplug, after which Windows keeps a
     /// not-present record of the USB device and each devnode below it, so

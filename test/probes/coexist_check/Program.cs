@@ -71,7 +71,10 @@
 //   M. A v1.11.0 program's keyed Xbox 360 controller, left when the program
 //      was killed. A create of the same key on another transport index takes
 //      its XUSB companion over, restarts it on the new index, and XInput
-//      reads the new program's input.
+//      reads the new program's input. Then controllers of this release that
+//      killed programs left, and creates of other kinds under their keys in
+//      one program that has already cleaned up: the old devices go before
+//      the new ones are made.
 //   N. A running program's controller whose devices are not present yet
 //      holds an older driver: InstallDriver adds its own beside it and
 //      removes nothing, and once that program is gone finds it current.
@@ -320,7 +323,7 @@ internal static partial class Program
             ('J', "a killed program's record and a running program's controller", SectionJ),
             ('K', "a keyless program started again after a crash", SectionK),
             ('L', "a killed program that only created composites", SectionL),
-            ('M', "a companion taken over on another transport index", SectionM),
+            ('M', "a closed program's devices under a key another create takes", () => { SectionM(); SectionMOtherKinds(); }),
             ('N', "an older driver and a create in flight", SectionN),
             ('O', "removing the packages while another program runs", SectionO),
             ('P', "a create after another program removed the driver", SectionP),
@@ -1327,6 +1330,81 @@ internal static partial class Program
             }, 10_000);
             Check("M: XInput reads the new program's input through the companion it took over", reads,
                   reads ? $"slot {slot}" : "no XInput slot carries it");
+        }
+    }
+
+    /// <summary>M3. A killed program's controller under a key, and a create
+    /// of another kind of controller under that key in a program whose
+    /// cleanup, the one before its first create, has already run. The create
+    /// removes the killed program's devices before it makes its own, so the
+    /// key has the new controller's devices alone while it lives, on the
+    /// index the old ones had, and none after its disposal. At 2.4.2 a create
+    /// over an Xbox 360 pad or a Bluetooth mouse was refused with "it belongs
+    /// to a running program", and a DualShock 4 over an Xbox Series pad came
+    /// up beside it (2026-12-24).
+    ///
+    /// <para>In the Xbox 360 pad's case an Xbox 360 pad of another key is
+    /// then created. Its create gives xinputhid's filter to the parents of
+    /// the indices that have a companion record, and the killed pad's
+    /// companion left one on the mouse's index. The mouse's parent takes no
+    /// filter.</para></summary>
+    static void SectionMOtherKinds()
+    {
+        using var nu = PeerProcess.Start("M3-new");
+        string first = nu.Send("create ds4 - coexist-m3-first");
+        if (!Ok(first)) { Check("M3: the program's first create, whose cleanup runs once", false, first); return; }
+        nu.Send("dispose");
+        int n = 0;
+        foreach (var (old, kind) in new[]
+        {
+            ("logitech-g502-hero", "razer-basilisk-v2"),
+            ("logitech-g502-hero", "dualshock-4-v2"),
+            ("dualshock-4-v2", "logitech-g502-hero"),
+            ("microsoft-sculpt-touch-mouse", "logitech-g502-hero"),
+            ("xbox-360-wired", "logitech-g502-hero"),
+            ("xbox-360-wired", "dualshock-4-v2"),
+            ("xbox-series-xs-bt", "dualshock-4-v2"),
+            ("logitech-g502-hero", "xbox-360-wired"),
+            ("dualshock-4-v2", "dualsense-composite"),
+        })
+        {
+            string key = $"coexist-m3-{++n}", token = IdentityToken(key);
+            string? index;
+            using (var dead = PeerProcess.Start($"M3-{n}-killed"))
+            {
+                string r = dead.Send($"create profile {old} {key}");
+                index = PeerProcess.Field(r, "transport");
+                if (!Ok(r)) { Check($"M3: {old} in the program to be killed", false, r); continue; }
+                dead.Kill();
+            }
+            var left = Native.PresentNamed(token);
+            string cn = nu.Send($"create profile {kind} {key}");
+            var now = Native.PresentNamed(token);
+            string instance = PeerProcess.Field(cn, "instance") ?? "none";
+            // A composite runs on USB/IP, whose device Windows names itself.
+            var want = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (kind != "dualsense-composite") want.Add(instance);
+            if (kind == "xbox-360-wired") want.Add($@"SWD\HIDMAESTRO\{token}");
+            Check($"M3: {kind} under the key of a killed program's {old}: the old devices are gone, and the new controller has its index",
+                  Ok(cn) && left.Count > 0 && want.SetEquals(now) && PeerProcess.Field(cn, "transport") == index,
+                  $"left by the kill {string.Join(" + ", left)} on index {index}, then {(now.Count == 0 ? "none" : string.Join(" + ", now))}; {cn}");
+            if (old == "xbox-360-wired" && kind == "logitech-g502-hero" && Ok(cn))
+            {
+                string pad = nu.Send("create xbox - coexist-m3-pad");
+                string padParent = PeerProcess.Field(pad, "instance") ?? "none";
+                Check("M3: an Xbox 360 pad created beside the mouse has xinputhid's filter on its own parent and puts none on the mouse's",
+                      Ok(pad) && Filters(padParent).Contains("xinputhid", StringComparer.OrdinalIgnoreCase) && Filters(instance).Length == 0,
+                      $"{padParent}: [{string.Join(", ", Filters(padParent))}], {instance}: [{string.Join(", ", Filters(instance))}]");
+            }
+            nu.Send("dispose");
+            var after = Native.PresentNamed(token);
+            Check($"M3: {kind} after its disposal: no device of the key is present", after.Count == 0, string.Join(" + ", after));
+        }
+
+        static string[] Filters(string instanceId)
+        {
+            using var k = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\{instanceId}");
+            return k?.GetValue("UpperFilters") as string[] ?? Array.Empty<string>();
         }
     }
 

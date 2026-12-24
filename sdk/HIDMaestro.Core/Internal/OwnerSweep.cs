@@ -629,6 +629,52 @@ internal static class OwnerSweep
         return AllGone(removed);
     }
 
+    /// <summary>Removes the devices a closed program left under the identity
+    /// a create has just leased (<see cref="ControllerLease.Leftover"/>),
+    /// except the ones whose IDs are in <paramref name="own"/>, the IDs of
+    /// the devices the create makes: it takes those back itself, a prior life
+    /// at its registration gate and a companion by adopting it.
+    ///
+    /// <para>The sweep before a program's first create removes every such
+    /// device. A program killed after that sweep leaves one to a later create
+    /// of its key, and a profile whose devices have other IDs, as a mouse's
+    /// and a pad's do, used to meet it in one of two ways (2.4.2, 2026-12-24).
+    /// A ROOT create refused to run beside another ROOT device of its
+    /// identity and named a running program. Any other create came up beside
+    /// the old device, on the same transport index, which the lease takes
+    /// back too.</para>
+    ///
+    /// <para>The lease holds the identity's claim, so no program on this
+    /// release has a controller under it, and no sweep removes these devices
+    /// meanwhile. When a program refuses the removal of a ROOT device, its
+    /// driver is asked to fail it, on the index the lease holds
+    /// alone.</para></summary>
+    /// <exception cref="HMResourceInUseException">Another program keeps such
+    /// a device present. The create has made nothing.</exception>
+    /// <exception cref="InvalidOperationException">A software device's
+    /// removal needs hmswd.exe, and it could not be staged or
+    /// held.</exception>
+    internal static void RemoveLeftover(OwnerCensus.DeviceGroup leftover, int leasedIndex, IReadOnlyList<string> own)
+    {
+        foreach (string id in leftover.InstanceIds
+            .Where(id => !own.Contains(id, StringComparer.OrdinalIgnoreCase))
+            .OrderBy(id => id.StartsWith(@"ROOT\", StringComparison.OrdinalIgnoreCase) ? 0 : 1))
+        {
+            bool failable = id.StartsWith(@"ROOT\", StringComparison.OrdinalIgnoreCase) && leftover.ControllerIndex == leasedIndex;
+            DeviceOrchestrator.LogDiag($"    {id}, which a closed program left under this identity, goes before this create ({leftover.Owner}, index {leftover.ControllerIndex})");
+            DeviceManager.RemoveDevice(id, timeoutMs: 120_000, fast: false, forceFallbacks: true,
+                failDevice: failable ? () => SharedMemoryIO.RequestSurpriseRemovalOfIndex(leasedIndex, TimeoutScale.Apply(2000)) : null);
+            // A software device's close keeps its record, so the test is
+            // whether the device is still there.
+            if (!DeviceManager.InTree(id)) continue;
+            DeviceOrchestrator.LogDiag($"      {id} survived removal; refusing to create beside it");
+            throw new HMResourceInUseException(
+                $"The device {id}, which a closed program left under this controller's identity, could not be removed: another program keeps it open. " +
+                "Close that program, or create this controller with another key.",
+                $"device {id}", null);
+        }
+    }
+
     /// <summary>How long a sweep or the exit handler waits for each orphaned
     /// HID child it removed to leave the device tree.</summary>
     private const int OrphanRemovalWaitMs = 10_000;
