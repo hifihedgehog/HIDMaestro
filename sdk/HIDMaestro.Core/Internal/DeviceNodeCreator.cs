@@ -43,9 +43,11 @@ namespace HIDMaestro.Internal;
 /// directives) are all refused or silently ignored by PnP. The documented
 /// workaround (DeviceOverrides with Removable=1) also doesn't trigger
 /// container generation for root devices without a location path on this
-/// build. UMDF2 cannot act as a bus driver, so there's no user-mode path
-/// to provide a real ContainerID. Consumers that dedupe on ContainerID
-/// will treat our virtuals as individually-containerless devices.</para>
+/// build. A devnode made here therefore sits in the computer's own
+/// container. One that needs its own is a software device instead, whose
+/// ContainerID SwDeviceCreate takes: an xinputhid pad's parent, an XUSB
+/// companion, and a mouse's parent
+/// (<c>DeviceOrchestrator.CreateSoftwareParent</c>, issue #81).</para>
 /// </summary>
 internal static partial class DeviceNodeCreator
 {

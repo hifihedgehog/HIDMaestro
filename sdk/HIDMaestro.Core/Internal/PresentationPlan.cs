@@ -22,6 +22,12 @@ internal sealed class PresentationPlan
         /// <summary>An SWD devnode that xinputhid's INF binds above the HID
         /// child (<c>DeviceOrchestrator.CreateGamepadCompanion</c>).</summary>
         XinputhidGamepad,
+        /// <summary>An SWD devnode bound to the HID driver in the
+        /// controller's own container (<c>DeviceOrchestrator.CreateSoftwareParent</c>):
+        /// a keyboard or mouse whose descriptor has a mouse collection
+        /// (<see cref="ControllerProfile.TakesOwnContainer"/>, issue
+        /// #81).</summary>
+        OwnContainer,
         /// <summary>A composite USB persona on the USB/IP backend, whose
         /// identity its USB descriptors give.</summary>
         Usbip,
@@ -47,7 +53,8 @@ internal sealed class PresentationPlan
 
     /// <summary>The enumerator the HID-bearing parent is created under:
     /// a ROOT enumerator for <see cref="CreatePath.Root"/>, an SWD one for
-    /// <see cref="CreatePath.XinputhidGamepad"/>, null otherwise.</summary>
+    /// <see cref="CreatePath.XinputhidGamepad"/> and
+    /// <see cref="CreatePath.OwnContainer"/>, null otherwise.</summary>
     public string? Enumerator { get; private init; }
 
     /// <summary>The PID in the parent's hardware IDs, which differs from the
@@ -82,6 +89,12 @@ internal sealed class PresentationPlan
     /// (<see cref="XInputPresentation.Resolve"/>), and where it came
     /// from.</summary>
     public string PresentationSource { get; private init; } = "none";
+
+    /// <summary>Makes a mouse's parent under ROOT\HIDClass, in the
+    /// computer's own container, as every release through 2.4.2 did.
+    /// kbm_live_check sets it for the control of its click check (issue #81).
+    /// False outside the probe.</summary>
+    internal static bool MiceUnderRootForTest;
 
     /// <summary>The plan for <paramref name="profile"/>, from its resolved
     /// <c>xinput</c> block. Throws <see cref="InvalidOperationException"/>
@@ -161,6 +174,7 @@ internal sealed class PresentationPlan
         // (hid_internal_detect_bus_type, hid.c:741-808).
         string enumerator, hwId;
         string[] compatIds = Array.Empty<string>(), btHardware = Array.Empty<string>();
+        bool ownContainer = !companion && !MiceUnderRootForTest && profile.TakesOwnContainer;
         if (companion)
         {
             enumerator = $"VID_{vid}&PID_{pid}&IG_00";
@@ -171,8 +185,15 @@ internal sealed class PresentationPlan
         {
             // Issue #80: a Bluetooth profile's parent takes the segment a
             // real device's HID child carries, which HidClass copies into
-            // its own child's path.
-            enumerator = bluetooth ? BluetoothSegment(profile, vid, pid, xinput: false) : "HIDClass";
+            // its own child's path. Issue #81: a mouse's parent is a software
+            // device, and its segment is the one a real USB mouse's HID child
+            // carries, HID\VID_vvvv&PID_pppp\.... Never HIDClass: a program
+            // built on an older release looks for a parent with its child's
+            // path under ROOT alone, and two parents on one child path stop
+            // Windows from booting (DeviceManager.ClearParentIdPrefixRivals).
+            enumerator = bluetooth ? BluetoothSegment(profile, vid, pid, xinput: false)
+                       : ownContainer ? $"VID_{vid}&PID_{pid}"
+                       : "HIDClass";
             hwId = $"root\\VID_{vid}&PID_{pid}";
             if (bluetooth)
             {
@@ -189,7 +210,7 @@ internal sealed class PresentationPlan
         hardwareIds.AddRange(btHardware);
         return new PresentationPlan
         {
-            Path = CreatePath.Root,
+            Path = ownContainer ? CreatePath.OwnContainer : CreatePath.Root,
             Enumerator = enumerator,
             HardwarePid = profile.ProductId,
             HardwareIds = hardwareIds,
@@ -340,8 +361,9 @@ internal sealed class PresentationPlan
     }
 
     /// <summary>Whether <paramref name="enumerator"/> is a Bluetooth
-    /// profile's parent enumerator, under ROOT without <c>&amp;IG_00</c> or
-    /// under SWD with it. A shared form: a real classic pad's HID child
+    /// profile's parent enumerator: under ROOT without <c>&amp;IG_00</c>,
+    /// under SWD with it, and under SWD without it for a mouse (issue #81).
+    /// A shared form: a real classic pad's HID child
     /// carries the same segment, so every walk proves an instance under it
     /// HIDMaestro's by its hardware IDs, as under HIDClass.</summary>
     internal static bool IsBluetoothParent(string enumerator) =>
@@ -375,12 +397,22 @@ internal sealed class PresentationPlan
     }
 
     /// <summary>Whether <paramref name="enumerator"/> is one a plan creates
-    /// SWD parents under, <c>HIDMAESTRO_VID_xxxx_PID_yyyy&amp;IG_00</c>
-    /// (the xinputhid path), or a Bluetooth xinputhid profile's segment with
-    /// <c>&amp;IG_00</c> (<see cref="IsBluetoothSegment"/>).</summary>
+    /// SWD parents under: <c>HIDMAESTRO_VID_xxxx_PID_yyyy&amp;IG_00</c>
+    /// (the xinputhid path), <c>VID_xxxx&amp;PID_yyyy</c> with four hex digits
+    /// each (a mouse, issue #81), or a Bluetooth profile's segment, with
+    /// <c>&amp;IG_00</c> for an xinputhid pad and without it for a mouse
+    /// (<see cref="IsBluetoothParent"/>). The second is the segment of a real
+    /// USB mouse's HID child too, so whoever walks it proves a devnode
+    /// HIDMaestro's by its parent's hardware IDs.</summary>
     public static bool IsSwdParentEnumerator(string enumerator)
     {
-        if (IsBluetoothSegment(enumerator, xinput: true)) return true;
+        if (IsBluetoothParent(enumerator)) return true;
+        // VID_xxxx&PID_yyyy: 4 + 4 + 5 + 4 characters.
+        if (enumerator.Length == 17)
+            return enumerator.StartsWith("VID_", StringComparison.OrdinalIgnoreCase)
+                && IsHex4(enumerator, 4)
+                && string.Compare(enumerator, 8, "&PID_", 0, 5, StringComparison.OrdinalIgnoreCase) == 0
+                && IsHex4(enumerator, 13);
         // HIDMAESTRO_VID_xxxx_PID_yyyy&IG_00: 15 + 4 + 5 + 4 + 6 characters.
         if (enumerator.Length != 34) return false;
         return enumerator.StartsWith("HIDMAESTRO_VID_", StringComparison.OrdinalIgnoreCase)
