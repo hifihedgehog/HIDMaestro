@@ -153,6 +153,8 @@ scenario while one is missing:
 
 - No Windows Sandbox server already running, where Windows Sandbox is:
   `S73_Usbip_Clean_Install` and the sandbox part of `S101_Uninstall`.
+- No Steam client already running, since it turns off the motion that
+  `S53_Valve_Sdl` reads. The scenarios that need the client start it.
 - `HIDMAESTRO_UNINSTALL_FIXTURE=1` where Windows Sandbox is not, so the
   fixture part of `S101_Uninstall` runs the removal there.
 - HIDMaestro's signing certificate in `LocalMachine\My` on x64, for the

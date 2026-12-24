@@ -3715,6 +3715,15 @@ function Get-MissingPrerequisites {
         }
     }
 
+    # A running Steam client opens every virtual Steam controller and writes
+    # settings of its own. On the 2026 one they turn off the motion S53 reads
+    # through SDL. The scenarios that need the client start it themselves.
+    if (Wants 'S53_*') {
+        foreach ($p in @(Get-Process steam -ErrorAction SilentlyContinue)) {
+            $missing.Add(('no Steam client running: steam ({0}) runs, and a running client turns off the motion S53 reads' -f $p.Id))
+        }
+    }
+
     # Where Windows Sandbox is not, S101's removal runs as its fixture part,
     # which removes HIDMaestro for real and installs it again, only when
     # asked to.
