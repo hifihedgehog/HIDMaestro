@@ -461,7 +461,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
         // The PID block (UsbipEmulatedDevice.Pid.cs): on a derived device by
         // the driver's own rule, on an authored one only for a descriptor
         // that declares the PID usage page.
-        _pidCandidate = PidCandidatesFor(profile.GetDescriptorBytes(), requirePidPage: !_derived);
+        _pidCandidate = PidCandidatesFor(profile.GetDescriptorBytes(), requirePidPage: !_derived, out _pidPage);
         _primaryInEndpoint = 0;
         foreach (var kv in Descriptors.Endpoints)
         {
@@ -1787,7 +1787,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                 if (_engine != null && ProtocolGetReport(cmd, reportType, reportId, wLength))
                     return;
                 // The PID State report, ahead of the input reports, as the
-                // driver answers it ahead of its input cache.
+                // driver answers it ahead of the latest of each input report.
                 if (reportType == 0x01 && _pidCandidate != null && TryAnswerPidState(cmd.Seqnum, reportId, wLength))
                     return;
                 if (reportType == 0x01)

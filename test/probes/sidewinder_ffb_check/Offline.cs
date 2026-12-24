@@ -10,7 +10,8 @@
 // _GET_INPUT_REPORT and IOCTL_HID_WRITE_REPORT cases), worked out by hand
 // here from that code, with a STALL where the driver fails the request.
 // Then the candidate report IDs against driver.c BuildPidCandidates on
-// descriptors made for each of its rules.
+// descriptors made for each of its rules, and the input report 0x14 of a
+// device without the PID page, which is that device's own.
 
 using System;
 using System.Buffers.Binary;
@@ -45,6 +46,7 @@ internal static class Offline
             ctx.LoadDefaultProfiles();
             Served(ctx);
             Wire();
+            OwnReport14(ctx);
             InterruptIn();
             ExtendedLengths(ctx);
         }
@@ -295,6 +297,60 @@ internal static class Offline
         Check("and SET Create New Effect allocates EBI 1", Bitmap(view) == (1u, 1u), Show(view));
     }
 
+    // ── A device's own input report 0x14 ────────────────────────────────
+
+    /// <summary>GET_REPORT(Input) of 0x14 on a derived device whose
+    /// descriptor declares that input report and names no PID page, as the
+    /// T300RS's does: the device's own report at its declared length, and
+    /// never the three bytes of the PID State report (driver.c, PidPage).
+    /// Before the report went out a USB/IP device answers its ID and zeros,
+    /// where the driver refuses the request.</summary>
+    static void OwnReport14(HMContext ctx)
+    {
+        Console.WriteLine("\n-- GET_REPORT(Input 0x14) without the PID page --");
+        const int index = Index + 3;
+        var profile = ctx.GetProfile("thrustmaster-t300rs-ps3")!.Inner;
+        int declared = 0;
+        foreach (var r in profile.GetOrBuildReportBuilder().InputReports)
+            if (r.Id == 0x14) declared = r.ByteSize;
+        var server = UsbipServer.GetOrStart();
+        var device = new UsbipEmulatedDevice(profile, index);
+        server.Register(device);
+        try
+        {
+            using var cl = new Client(server.Port, index);
+            cl.SendImport(device.BusId);
+            var op = cl.ReadExactly(8);
+            cl.ReadExactly(312);
+            Check("the import is accepted, and the device serves the PID block", BinaryPrimitives.ReadUInt32BigEndian(op.AsSpan(4)) == 0 && device.ServesPid);
+            byte inEp = 0;
+            foreach (var kv in device.Descriptors.Endpoints)
+                if (kv.Value.TransferType == 3 && kv.Value.IsIn) inEp = kv.Value.Address;
+
+            var report = new byte[64];
+            report[0] = 0x14;
+            var g = cl.ControlIn(0xA1, 0x01, 0x0114, 0, 64);
+            Check("before it went out: its ID and zeros at the declared 64 bytes", declared == 64 && Hex(g) == Convert.ToHexString(report),
+                  $"declared {declared}, {Ret(g)}");
+
+            report.AsSpan(1).Fill(0xE1);
+            uint read = cl.SubmitIn(inEp, 64);
+            uint seq = 0;
+            SharedMemoryIO.WriteInputFrame(SharedMemoryIO.EnsureInputMapping(index), SharedMemoryIO.GetInputEvent(index), ref seq,
+                                           default, 0, null, 0, report, report.Length);
+            g = cl.Read(read);
+            Check("positive control: the interrupt IN endpoint sends it", Hex(g) == Convert.ToHexString(report), Ret(g));
+            g = cl.ControlIn(0xA1, 0x01, 0x0114, 0, 64);
+            Check("then the report that went out", Hex(g) == Convert.ToHexString(report), Ret(g));
+        }
+        finally
+        {
+            server.Unregister(device);
+            device.Dispose();
+            SharedMemoryIO.DestroyController(index);
+        }
+    }
+
     // ── Interrupt IN answers ────────────────────────────────────────────
 
     /// <summary>An interrupt IN read gets at most the bytes its URB asked
@@ -455,11 +511,12 @@ internal static class Offline
         byte[] plain = { 0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0x85, 0x01, 0x05, 0x09, 0x19, 0x01, 0x29, 0x08,
                          0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
                          0x06, 0x00, 0xFF, 0x85, 0x30, 0x09, 0x01, 0x75, 0x08, 0x95, 0x02, 0xB1, 0x02, 0xC0 };
-        var c = UsbipEmulatedDevice.PidCandidatesFor(plain, requirePidPage: false)!;
+        var c = UsbipEmulatedDevice.PidCandidatesFor(plain, requirePidPage: false, out bool page)!;
         Check("any descriptor: the canonical six and nothing else",
               Ids(c) == "11 12 13 14 1B 1C", Ids(c));
+        Check("and with no PID page named, PidPage is false", !page);
         Check("without the PID page, an authored device's walk gives none",
-              UsbipEmulatedDevice.PidCandidatesFor(plain, requirePidPage: true) == null);
+              UsbipEmulatedDevice.PidCandidatesFor(plain, requirePidPage: true, out _) == null);
 
         // PID page, Pool in a Logical Collection on report 0x03, then a
         // Push, Block Load on 0x02, a Pop and a Set Effect report with no
@@ -471,20 +528,24 @@ internal static class Offline
             0xA4, 0x09, 0x89, 0xA1, 0x02, 0x85, 0x02, 0x09, 0x22, 0x75, 0x08, 0x95, 0x01, 0xB1, 0x02, 0xC0, 0xB4,
             0x09, 0x21, 0xA1, 0x02, 0x09, 0x22, 0x75, 0x08, 0x95, 0x01, 0x91, 0x02, 0xC0,
             0xC0 };
-        c = UsbipEmulatedDevice.PidCandidatesFor(vendorIds, requirePidPage: true)!;
-        Check("PID page with vendor IDs: 0x02 and 0x03 join the canonical six",
-              c != null && Ids(c) == "02 03 11 12 13 14 1B 1C", c == null ? "null" : Ids(c));
+        c = UsbipEmulatedDevice.PidCandidatesFor(vendorIds, requirePidPage: true, out page)!;
+        Check("PID page with vendor IDs: 0x02 and 0x03 join the canonical six, and PidPage is true",
+              c != null && page && Ids(c) == "02 03 11 12 13 14 1B 1C", c == null ? "null" : Ids(c));
 
         // A usage given as four bytes on the PID page counts as the page.
         byte[] longUsage = { 0x05, 0x01, 0x0B, 0x21, 0x00, 0x0F, 0x00, 0xA1, 0x02, 0x85, 0x05, 0x75, 0x08, 0x95, 0x01, 0x91, 0x02, 0xC0 };
-        c = UsbipEmulatedDevice.PidCandidatesFor(longUsage, requirePidPage: true)!;
+        c = UsbipEmulatedDevice.PidCandidatesFor(longUsage, requirePidPage: true, out page)!;
         Check("a four-byte PID usage counts as the page, and its Set Effect report 0x05 is a candidate",
-              c != null && c[0x05], c == null ? "null" : Ids(c));
+              c != null && page && c[0x05], c == null ? "null" : Ids(c));
 
         // A descriptor cut inside an item: every ID is a candidate.
         byte[] cut = { 0x05, 0x0F, 0x09, 0x21, 0xA1, 0x02, 0x85 };
-        c = UsbipEmulatedDevice.PidCandidatesFor(cut, requirePidPage: true)!;
+        c = UsbipEmulatedDevice.PidCandidatesFor(cut, requirePidPage: true, out _)!;
         Check("a descriptor the walk cannot finish makes all 256 IDs candidates", c != null && Array.TrueForAll(c, x => x));
+        byte[] cutBeforePage = { 0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0x85 };
+        c = UsbipEmulatedDevice.PidCandidatesFor(cutBeforePage, requirePidPage: false, out page)!;
+        Check("cut before any PID page: all 256, and PidPage is true, for the page can stand past the cut",
+              page && Array.TrueForAll(c, x => x), $"PidPage {page}, {Ids(c)}");
     }
 
     static string Ids(bool[] c)

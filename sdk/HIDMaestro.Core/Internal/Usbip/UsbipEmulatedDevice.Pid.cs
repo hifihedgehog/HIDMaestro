@@ -23,9 +23,12 @@ namespace HIDMaestro.Internal.Usbip;
 /// (<see cref="PidCandidatesFor"/>), so every profile built with
 /// <see cref="HidDescriptorBuilder.AddPidFfbBlock"/>, every vendor PID layout
 /// and every descriptor that only reuses a canonical ID answers as it does on
-/// UMDF2. An authored device, a captured persona the driver never presents,
-/// has it only when its descriptor declares the PID usage page (0x0F), so a
-/// captured device's own feature reports keep their captured answers.</para>
+/// UMDF2. There as here the State report answers GET_REPORT(Input) only where
+/// the descriptor names the PID usage page (0x0F), so an input report 0x14 of
+/// the device's own is answered as the input report it is. An authored
+/// device, a captured persona the driver never presents, has the block only
+/// when its descriptor declares the PID usage page, so a captured device's
+/// own feature reports keep their captured answers.</para>
 ///
 /// <para>An interrupt OUT transfer is the driver's IOCTL_HID_WRITE_REPORT,
 /// which the driver publishes and does not hand to the PID block (driver.c,
@@ -36,6 +39,11 @@ internal sealed partial class UsbipEmulatedDevice
     // BuildPidCandidates). Null for a device without the block, which
     // answers no PID report.
     private readonly bool[]? _pidCandidate;
+
+    // The driver's PidPage: the descriptor names the PID usage page, or the
+    // walk could not follow it to its end. Without it no GET_REPORT(Input)
+    // is taken for the PID State report.
+    private readonly bool _pidPage;
 
     // GET_REPORT(Feature) on the Pool report the device stalled because no
     // published Pool could be read: none published, or no snapshot of the
@@ -69,9 +77,12 @@ internal sealed partial class UsbipEmulatedDevice
     /// follow to its end makes every ID a candidate. The walk also notes the
     /// PID usage page, as a Usage Page item or a four-byte usage: with
     /// <paramref name="requirePidPage"/> a descriptor without it gets
-    /// null.</summary>
-    internal static bool[]? PidCandidatesFor(byte[]? d, bool requirePidPage)
+    /// null. <paramref name="pidPage"/> is the driver's PidPage, true too
+    /// where the walk stopped early, since the page can stand past that
+    /// point.</summary>
+    internal static bool[]? PidCandidatesFor(byte[]? d, bool requirePidPage, out bool pidPage)
     {
+        pidPage = false;
         if (d == null || d.Length == 0) return null;
         var cand = new bool[256];
         Span<byte> collType = stackalloc byte[32];
@@ -79,7 +90,7 @@ internal sealed partial class UsbipEmulatedDevice
         Span<byte> idStack = stackalloc byte[8];
         int depth = 0, idDepth = 0;
         byte ridScoped = 0, ridFlat = 0;
-        bool haveUsage = false, complete = true, pidPage = false;
+        bool haveUsage = false, complete = true;
         byte firstUsage = 0;
         int n = d.Length, i = 0;
         foreach (byte id in stackalloc byte[] { PidCreateNewEffectId, PidBlockLoadId, PidPoolId, PidStateId, PidBlockFreeId, PidDeviceControlId })
@@ -161,7 +172,11 @@ internal sealed partial class UsbipEmulatedDevice
             i += 1 + sz;
         }
         if (requirePidPage && !pidPage) return null;
-        if (!complete) Array.Fill(cand, true);
+        if (!complete)
+        {
+            pidPage = true;
+            Array.Fill(cand, true);
+        }
         return cand;
     }
 
@@ -285,10 +300,11 @@ internal sealed partial class UsbipEmulatedDevice
     /// <summary>GET_REPORT(Input) on the PID State report, the driver's PID
     /// part of IOCTL_UMDF_HID_GET_INPUT_REPORT: three bytes from the
     /// section, zeros past the ID while it holds no state. False for any
-    /// other report, which the input reports answer.</summary>
+    /// other report, and on a descriptor without the PID page, where the
+    /// input reports answer.</summary>
     private bool TryAnswerPidState(uint seqnum, byte reportId, ushort wLength)
     {
-        if (!_pidCandidate![reportId]) return false;
+        if (!_pidPage || !_pidCandidate![reportId]) return false;
         Span<byte> reply = stackalloc byte[3];
         lock (SharedMemoryIO.PidStateLock)
         {
