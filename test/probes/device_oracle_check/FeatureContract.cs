@@ -197,6 +197,14 @@ internal static class FeatureContract
         + "050F0992A102" + "8514" + "0922" + "15012528" + "75089501" + "8102"
         + "099F09A009A409A60994" + "15002501" + "75019505" + "8102" + "95038103" + "C0" + "C0";
 
+    /// <summary>A joystick with rumble as the Xbox pads over Bluetooth
+    /// declare it, a Set Effect collection on the PID page, and an input
+    /// report 0x14 of its own: X and Y in report 1, Z and Rz in 0x14, and
+    /// one magnitude in output report 3.</summary>
+    const string RumbleDescriptor =
+        "05010904A101" + "8501" + "09300931" + "150026FF00" + "75089502" + "8102" + "8514" + "09320935" + "8102"
+        + "050F0921A102" + "8503" + "0970" + "2564" + "9501" + "9102" + "C0" + "C0";
+
     /// <summary>IOCTL_UMDF_HID_GET_INPUT_REPORT, what HidD_GetInputReport
     /// reaches, as Windows hands it to the driver: the report ID in byte 0
     /// of the input buffer and the output buffer zeroed (vhidmini2,
@@ -238,13 +246,18 @@ internal static class FeatureContract
             ["id"] = "test-pid-state", ["name"] = "PID State test", ["vendor"] = "Test", ["vid"] = "0x1209", ["pid"] = "0x0001",
             ["type"] = "joystick", ["descriptor"] = PidStateDescriptor,
         });
-        var config = InstanceConfig(new List<ControllerProfile> { keys, xbox, wheel, ds, sidewinder, ds4, pid }, work);
-        // The wheel's descriptor with one more item whose data is cut off:
-        // the driver's walk stops there, and a PID page could follow. Without
+        var rumble = Load(work, new JsonObject
+        {
+            ["id"] = "test-pid-rumble", ["name"] = "PID rumble test", ["vendor"] = "Test", ["vid"] = "0x1209", ["pid"] = "0x0002",
+            ["type"] = "joystick", ["descriptor"] = RumbleDescriptor,
+        });
+        var config = InstanceConfig(new List<ControllerProfile> { keys, xbox, wheel, ds, sidewinder, ds4, pid, rumble }, work);
+        // A descriptor with one more item whose data is cut off: the
+        // driver's walk stops there, and a PID page could follow. Without
         // InputReportId, which holds the descriptor it was read from, the
-        // driver finds report 07 in the descriptor.
-        byte[] cut = wheel.GetDescriptorBytes()!.Append((byte)0x26).ToArray();
-        var cutValues = With(With(config[wheel.Id], "ReportDescriptor", RegBinary, cut), "InputReportId", RegBinary, null);
+        // driver finds the first input report in the descriptor.
+        List<RegValue> Cut(ControllerProfile p) => With(With(config[p.Id], "ReportDescriptor", RegBinary,
+            p.GetDescriptorBytes()!.Append((byte)0x26).ToArray()), "InputReportId", RegBinary, null);
         // The PID State descriptor with 0x1FFFFFFF bytes of padding ahead of
         // the State report's items: 0xFFFFFFF8 bits, to which the first
         // item's eight add up to 0 in 32 bits.
@@ -286,6 +299,13 @@ internal static class FeatureContract
                 Extended(Report(0x14, 64, 0xE1)), Data(Fill(0xD2, 14)),
                 Ask(0x14, 64, Report(0x14, 64, 0xE1)), Ask(0x07, 64, Report(0x07, 15, 0xD2)), Ask(0x02, 64, Refused),
             }),
+            new("polled-own-rumble", "rumble", "an input report 0x14 on a descriptor with the PID page for rumble alone: the same, and no published state in it", new[]
+            {
+                Ask(0x14, 64, Refused),
+                Data("1122"), Ask(0x14, 64, Refused), Ask(0x01, 64, "011122"),
+                Extended("143344"), Ask(0x14, 64, "143344"), Ask(0x01, 64, "011122"),
+                Do("pidstate 5 0x13"), Ask(0x14, 64, "143344"),
+            }),
             // Flags 13 are Device Paused, Actuators Enabled and Actuator
             // Power, the first, second and fourth of the descriptor's five.
             new("polled-pid-state", "pid", "a PID State input report: zeros with no state published, then the published state in the descriptor's layout, beside report 1", new[]
@@ -312,9 +332,9 @@ internal static class FeatureContract
                 Ask(0x01, 64, Refused), Ask(0x14, 64, Refused),
                 Feature(0x11, ""), Feature(0x13, NoDevice),
             }),
-            new("polled-pid-huge", "pid-huge", "a PID State report whose items the descriptor puts past any report's length: the three bytes GET_FEATURE answers with, nothing written past them", new[]
+            new("polled-pid-huge", "pid-huge", "a PID State report whose items the descriptor puts past any report's length: no published state in it, nothing written past it", new[]
             {
-                Do("pidstate 127 0x3F"), Ask(0x14, 64, "147F3F"), Data("1122"), Ask(0x14, 64, "147F3F"), Ask(0x01, 64, "011122"),
+                Do("pidstate 127 0x3F"), Ask(0x14, 64, Refused), Data("1122"), Ask(0x14, 64, Refused), Ask(0x01, 64, "011122"),
             }),
             // A program that publishes PID state on such a profile changes
             // nothing: the reports are the DualShock 4's.
@@ -324,11 +344,17 @@ internal static class FeatureContract
                 Do("pidstate 5 0x13"),
                 Feature(0x11, Refused), Feature(0x13, Refused), Feature(0x14, Refused),
             }),
-            new("polled-pid-unread", "wheel-cut", "a descriptor whose walk stops early: 0x14 stays the PID State report", new[]
+            new("polled-pid-unread", "keys-cut", "a descriptor whose walk stops early and that declares no input report 0x14: 0x14 stays the PID State report", new[]
             {
                 Ask(0x14, 3, "140000"),
+                Do("pidstate 5 0x13"), Data(Fill(0xA1, 20)),
+                Ask(0x14, 64, "140513"), Ask(0x01, 64, Report(0x01, 21, 0xA1)),
+            }),
+            new("polled-own-unread", "wheel-cut", "one that declares an input report 0x14 before that point: the device's own", new[]
+            {
+                Ask(0x14, 64, Refused),
                 Extended(Report(0x14, 64, 0xE1)), Data(Fill(0xD1, 14)),
-                Ask(0x14, 64, "140000"), Ask(0x07, 64, Report(0x07, 15, 0xD1)),
+                Ask(0x14, 64, Report(0x14, 64, 0xE1)), Ask(0x07, 64, Report(0x07, 15, 0xD1)),
             }),
             new("polled-padded", "ds", "a report the data lane sends longer than the descriptor declares: its declared length", new[]
             {
@@ -412,7 +438,8 @@ internal static class FeatureContract
             }));
 
         string plan = Block("polled", keys, config[keys.Id], "keys") + Block("polled", xbox, config[xbox.Id], "xbox")
-            + Block("polled", wheel, config[wheel.Id], "wheel") + Block("polled", wheel, cutValues, "wheel-cut")
+            + Block("polled", wheel, config[wheel.Id], "wheel") + Block("polled", wheel, Cut(wheel), "wheel-cut")
+            + Block("polled", keys, Cut(keys), "keys-cut") + Block("polled", rumble, config[rumble.Id], "rumble")
             + Block("polled", ds, config[ds.Id], "ds") + Block("polled", sidewinder, config[sidewinder.Id], "sidewinder")
             + Block("polled", ds4, config[ds4.Id], "ds4") + Block("polled", pid, config[pid.Id], "pid")
             + Block("polled", pid, hugeValues, "pid-huge");

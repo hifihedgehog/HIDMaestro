@@ -1808,8 +1808,14 @@ EnsurePidStateMapping(_In_ PDEVICE_CONTEXT ctx)
                                sizeof(HIDMAESTRO_SHARED_PID_STATE));
     if (view == NULL) { CloseHandle(h); return FALSE; }
 
-    ctx->PidStateMemHandle = h;
-    ctx->PidStateMemPtr = view;
+    /* Two first requests can run at once. The view of the first one here
+     * stays, and the other's goes. */
+    if (InterlockedCompareExchangePointer(&ctx->PidStateMemPtr, view, NULL) != NULL) {
+        UnmapViewOfFile(view);
+        CloseHandle(h);
+    } else {
+        ctx->PidStateMemHandle = h;
+    }
     return TRUE;
 }
 
@@ -2301,6 +2307,8 @@ ProcessSharedInput(_In_ PDEVICE_CONTEXT ctx)
      * parks instead of taking the last program's frame from the cache, and
      * a polling caller no longer sees a report of that program's under any
      * ID (LatestEnded), but no READ_REPORT completes with the all-zero one.
+     * With LiveFeatureReport it replaces that answer alone, and a polling
+     * caller sees that program's reports until the next one's first.
      * A program before 2.1.0 stores 0 with its frame at every 2^31st frame,
      * and that frame goes on. */
     BOOLEAN zeroed = seqNo == 0 && frame->DataSize == 0 && frame->ExtendedReportSize == 0;
@@ -3958,8 +3966,7 @@ EvtIoDeviceControl(
             if (reportId == 0) reportId = ((const UCHAR *)outBuf)[0];
         }
 
-        /* PID State Report. dinput8 may issue HidD_GetInputReport for it
-         * during CreateEffect. Where the descriptor declares it as an input
+        /* PID State Report. Where the descriptor declares it as an input
          * report, the SideWinder Force Feedback 2's report 2, the answer is
          * the published state in that report's own layout, as long as the
          * descriptor makes it (BuildPidStateLayout), unless the program has
@@ -3970,15 +3977,15 @@ EvtIoDeviceControl(
          * The section opens first, or the very first request before any
          * other handler ran would miss the SDK's ID.
          * v2.0.0: an ID no PID report can arrive on goes straight to the
-         * latest reports below (BuildPidCandidates). So does every ID of a
-         * descriptor without PID reports: the Thrustmaster wheels, the
-         * DualShock 4 over Bluetooth and the HORIPAD Steam declare an input
-         * report 0x14 of their own. */
+         * latest reports below (BuildPidCandidates). So does any other
+         * input report the descriptor declares, which is the device's own
+         * on every ID: the Thrustmaster wheels, the DualShock 4 over
+         * Bluetooth and the HORIPAD Steam declare an input report 0x14. */
         UCHAR state[HIDMAESTRO_MAX_REPORT_SIZE];
         ULONG stateSize = 0;
         if (ctx->PidStateInputId != 0) {
             if (reportId == ctx->PidStateInputId) stateSize = ComposePidState(ctx, state);
-        } else if (ctx->PidCandidate[reportId]) {
+        } else if (ctx->PidCandidate[reportId] && ctx->InputLengths[reportId] == 0) {
             UCHAR stateRid = HIDMAESTRO_PID_STATE_REPORT_ID;
             (void)EnsurePidStateMapping(ctx);
             if (ctx->PidStateMemPtr != NULL) {

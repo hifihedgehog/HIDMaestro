@@ -297,7 +297,9 @@ internal sealed partial class UsbipEmulatedDevice
     /// the report as an input report the answer has its layout, and once the
     /// program has sent that report itself the latest one sent answers.
     /// Elsewhere it is the three bytes GET_REPORT(Feature) gets. False for
-    /// any other report, which the input reports answer.</summary>
+    /// any other report, one the descriptor declares as an input report
+    /// under the State report's ID among them: the input reports
+    /// answer.</summary>
     private bool TryAnswerPidState(uint seqnum, byte reportId, ushort wLength)
     {
         if (_pidStateInput is { } layout)
@@ -315,7 +317,7 @@ internal sealed partial class UsbipEmulatedDevice
             SendRetSubmitSpan(seqnum, 0, n, report.AsSpan(0, n));
             return true;
         }
-        if (!_pidCandidate![reportId]) return false;
+        if (!_pidCandidate![reportId] || _inputSlot[reportId] >= 0) return false;
         Span<byte> reply = stackalloc byte[3];
         lock (SharedMemoryIO.PidStateLock)
         {

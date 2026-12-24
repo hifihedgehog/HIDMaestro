@@ -11,8 +11,9 @@
 // here from that code, with a STALL where the driver fails the request.
 // Then the candidate report IDs against driver.c BuildPidCandidates on
 // descriptors made for each of its rules, the input report 0x14 of a device
-// without the PID page, which is that device's own, and the SideWinder's PID
-// State input report 2, in its descriptor's layout.
+// without the PID page and of one with it for rumble alone, which is that
+// device's own, and the SideWinder's PID State input report 2, in its
+// descriptor's layout.
 
 using System;
 using System.Buffers.Binary;
@@ -47,7 +48,8 @@ internal static class Offline
             ctx.LoadDefaultProfiles();
             Served(ctx);
             Wire();
-            OwnReport14(ctx);
+            OwnReport14("without the PID page", ctx.GetProfile("thrustmaster-t300rs-ps3")!.Inner, Index + 3, servesPid: false);
+            OwnReport14("with the PID page for rumble alone", RumblePad(), Index + 8, servesPid: true);
             StateInput(ctx);
             InterruptIn();
             ExtendedLengths(ctx);
@@ -300,18 +302,28 @@ internal static class Offline
 
     // ── A device's own input report 0x14 ────────────────────────────────
 
+    /// <summary>A joystick with rumble as the Xbox pads over Bluetooth
+    /// declare it, a Set Effect collection on the PID page, and an input
+    /// report 0x14 of its own: X and Y in report 1, Z and Rz in 0x14, and
+    /// one magnitude in output report 3.</summary>
+    static ControllerProfile RumblePad() =>
+        new HMProfileBuilder().Id("rumble-offline").Name("Rumble Offline").Vendor("HIDMaestro")
+            .Vid(0xBEEF).Pid(0xF00E).ProductString("HIDMaestro Rumble Offline").ManufacturerString("HIDMaestro")
+            .Type("joystick").Connection("usb")
+            .DescriptorHex("05010904A101" + "8501" + "09300931" + "150026FF00" + "75089502" + "8102" + "8514" + "09320935" + "8102"
+                + "050F0921A102" + "8503" + "0970" + "2564" + "9501" + "9102" + "C0" + "C0")
+            .Build().Inner;
+
     /// <summary>GET_REPORT(Input) of 0x14 on a derived device whose
-    /// descriptor declares that input report and names no PID page, as the
-    /// T300RS's does: the device's own report at its declared length, and
-    /// never the three bytes of the PID State report (driver.c,
-    /// BuildPidCandidates). Before the report went out a USB/IP device
-    /// answers its ID and zeros, where the driver refuses the
-    /// request.</summary>
-    static void OwnReport14(HMContext ctx)
+    /// descriptor declares that input report as its own, one that names no
+    /// PID page, as the T300RS's, and one that names it for rumble alone:
+    /// the device's own report at its declared length, and never the three
+    /// bytes of the PID State report (driver.c, BuildPidCandidates). Before
+    /// the report went out a USB/IP device answers its ID and zeros, where
+    /// the driver refuses the request.</summary>
+    static void OwnReport14(string where, ControllerProfile profile, int index, bool servesPid)
     {
-        Console.WriteLine("\n-- GET_REPORT(Input 0x14) without the PID page --");
-        const int index = Index + 3;
-        var profile = ctx.GetProfile("thrustmaster-t300rs-ps3")!.Inner;
+        Console.WriteLine($"\n-- GET_REPORT(Input 0x14) {where} --");
         int declared = 0;
         foreach (var r in profile.GetOrBuildReportBuilder().InputReports)
             if (r.Id == 0x14) declared = r.ByteSize;
@@ -324,15 +336,16 @@ internal static class Offline
             cl.SendImport(device.BusId);
             var op = cl.ReadExactly(8);
             cl.ReadExactly(312);
-            Check("the import is accepted, and the device serves no PID block", BinaryPrimitives.ReadUInt32BigEndian(op.AsSpan(4)) == 0 && !device.ServesPid);
+            Check($"the import is accepted, and the device serves {(servesPid ? "the" : "no")} PID block",
+                  BinaryPrimitives.ReadUInt32BigEndian(op.AsSpan(4)) == 0 && device.ServesPid == servesPid);
             byte inEp = 0;
             foreach (var kv in device.Descriptors.Endpoints)
                 if (kv.Value.TransferType == 3 && kv.Value.IsIn) inEp = kv.Value.Address;
 
-            var report = new byte[64];
+            var report = new byte[servesPid ? 3 : 64];
             report[0] = 0x14;
             var g = cl.ControlIn(0xA1, 0x01, 0x0114, 0, 64);
-            Check("before it went out: its ID and zeros at the declared 64 bytes", declared == 64 && Hex(g) == Convert.ToHexString(report),
+            Check($"before it went out: its ID and zeros at the declared {report.Length} bytes", declared == report.Length && Hex(g) == Convert.ToHexString(report),
                   $"declared {declared}, {Ret(g)}");
 
             report.AsSpan(1).Fill(0xE1);
@@ -344,6 +357,7 @@ internal static class Offline
             Check("positive control: the interrupt IN endpoint sends it", Hex(g) == Convert.ToHexString(report), Ret(g));
             g = cl.ControlIn(0xA1, 0x01, 0x0114, 0, 64);
             Check("then the report that went out", Hex(g) == Convert.ToHexString(report), Ret(g));
+            if (servesPid) return;
             g = cl.GetFeature(0x11, 5);
             Check("GET_REPORT(Feature 0x11), no report of this device, stalls (driver: STATUS_NOT_SUPPORTED)", g.Status == -UsbipProtocol.EPipe, Ret(g));
         }
