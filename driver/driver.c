@@ -1016,6 +1016,7 @@ static VOID CloseInputAckLocked(_In_ PDEVICE_CONTEXT ctx);
 static VOID AckInputDeliveredLocked(_In_ PDEVICE_CONTEXT ctx, _In_ ULONG seqNo);
 static VOID TryOpenOwnerWatch(_In_ PDEVICE_CONTEXT ctx);
 static VOID CloseOwnerWatch(_In_ PDEVICE_CONTEXT ctx);
+static BOOLEAN OwnerEnded(_In_ PDEVICE_CONTEXT ctx);
 static VOID OwnerGone(_In_ PDEVICE_CONTEXT ctx);
 static VOID ForgetSeen(_In_ PDEVICE_CONTEXT ctx);
 static HANDLE CreateHostEvent(_In_ BOOL manualReset, _In_ BOOL takeOverNullDacl, _In_ LPCWSTR name);
@@ -1230,16 +1231,21 @@ TryOpenInputAck(_In_ PDEVICE_CONTEXT ctx)
     ctx->WideMemPtr = wv;
     /* The release bit says the owner watch is connected. The watch stays
      * open across a reset of the worker's handles, which maps this section
-     * again, so the bit is announced again with it. The ended marker is
-     * kept: only a program that zeroes the section clears it. So is the
-     * SDK's wide flag, which is the program's (HIDMAESTRO_INPUT_ACK_SDK_WIDE). */
+     * again, so the bit is announced again with it. Not for a watch whose
+     * pipe has closed: the next program may have zeroed the bit, which says
+     * that the input section is its own (NextProgramWrites). The ended
+     * marker is kept: only a program that zeroes the section clears it. So
+     * is the SDK's wide flag, which is the program's
+     * (HIDMAESTRO_INPUT_ACK_SDK_WIDE). */
     {
         volatile LONG *caps = &((PHIDMAESTRO_INPUT_ACK)view)->Capabilities;
         LONG old, want;
         do {
             old = *caps;
             want = (LONG)(HIDMAESTRO_INPUT_ACK_CAP_DELIVERED
-                          | (ctx->OwnerPipe != NULL ? HIDMAESTRO_INPUT_ACK_CAP_RELEASE : 0)
+                          | (ctx->OwnerPipe == NULL ? 0
+                             : OwnerEnded(ctx) ? (ULONG)old & HIDMAESTRO_INPUT_ACK_CAP_RELEASE
+                             : HIDMAESTRO_INPUT_ACK_CAP_RELEASE)
                           | (wv != NULL ? HIDMAESTRO_INPUT_ACK_CAP_WIDE : 0)
                           | ((ULONG)old & (HIDMAESTRO_INPUT_ACK_WATCH_ENDED | HIDMAESTRO_INPUT_ACK_SDK_WIDE)));
         } while (InterlockedCompareExchange(caps, want, old) != old);
@@ -1714,17 +1720,22 @@ OwnerGone(_In_ PDEVICE_CONTEXT ctx)
     dropped = pending && !keep;
     /* Polled reads (IOCTL_UMDF_HID_GET_INPUT_REPORT) see the released
      * state too: each release frame replaces the latest report of its ID, a
-     * frame put ahead of them aside. */
-    for (ULONG i = first; i < ctx->ReleaseCount; i++) {
-        if (ctx->ReleaseSizes[i] == ctx->InputReportSize
-            && (ctx->FirstInputReportId == 0 || ctx->ReleaseFrames[i][0] == ctx->InputReport[0])) {
-            RtlCopyMemory(ctx->InputReport, ctx->ReleaseFrames[i], ctx->ReleaseSizes[i]);
-            break;
+     * frame put ahead of them aside. A next program whose frame came before
+     * this keeps its reports (LatestNext): it holds nothing of what these
+     * frames let go of. */
+    if (!ctx->LatestNext) {
+        for (ULONG i = first; i < ctx->ReleaseCount; i++) {
+            if (ctx->ReleaseSizes[i] == ctx->InputReportSize
+                && (ctx->FirstInputReportId == 0 || ctx->ReleaseFrames[i][0] == ctx->InputReport[0])) {
+                RtlCopyMemory(ctx->InputReport, ctx->ReleaseFrames[i], ctx->ReleaseSizes[i]);
+                break;
+            }
         }
+        for (ULONG i = first; i < ctx->ReleaseCount; i++)
+            KeepLatestLocked(ctx, ctx->ReleaseFrames[i], ctx->ReleaseSizes[i]);
+        ctx->LatestEnded = TRUE;
     }
-    for (ULONG i = first; i < ctx->ReleaseCount; i++)
-        KeepLatestLocked(ctx, ctx->ReleaseFrames[i], ctx->ReleaseSizes[i]);
-    ctx->LatestEnded = TRUE;
+    ctx->LatestNext = FALSE;
     BOOLEAN waiting = ReportWaitingLocked(ctx);
     ReleaseSRWLockExclusive(&ctx->InputLock);
     if (dropped) ForgetSeen(ctx);
@@ -2215,6 +2226,26 @@ OwnerEnded(_In_ PDEVICE_CONTEXT ctx)
     return ctx->OwnerPipe != NULL && HasOverlappedIoCompleted(&ctx->OwnerOverlapped);
 }
 
+/* The input section is the next program's: the watched program's pipe has
+ * closed, and the release bit this driver set in the acknowledgement when it
+ * connected that watch is gone. Every SDK that makes the acknowledgement
+ * zeroes the input section first and the acknowledgement after it
+ * (SharedMemoryIO.EnsureInputMapping, v1.12.0 on), so a frame read once the
+ * bit is gone is one the next program wrote. Called before the read, with a
+ * barrier between the two looks. Worker thread only. */
+static BOOLEAN
+NextProgramWrites(_In_ PDEVICE_CONTEXT ctx)
+{
+    BOOLEAN next;
+    if (!OwnerEnded(ctx)) return FALSE;
+    AcquireSRWLockExclusive(&ctx->InputLock);
+    next = ctx->InputAckMemPtr != NULL
+        && ((ULONG)((PHIDMAESTRO_INPUT_ACK)ctx->InputAckMemPtr)->Capabilities & HIDMAESTRO_INPUT_ACK_CAP_RELEASE) == 0;
+    ReleaseSRWLockExclusive(&ctx->InputLock);
+    MemoryBarrier();
+    return next;
+}
+
 /* Core per-frame work extracted from the old EvtSharedMemTimer.
  * Called from the event-driven worker thread whenever the SDK signals
  * InputDataEvent (or the 50 ms safety tick fires). Doing all the HID
@@ -2229,6 +2260,7 @@ ProcessSharedInput(_In_ PDEVICE_CONTEXT ctx)
      * hold the frame read last (KeepSeen). */
     HIDMAESTRO_SHARED_INPUT *frame = &ctx->Frames[ctx->SeenFrame ^ 1];
     UCHAR *wide = ctx->WideFrames[ctx->SeenFrame ^ 1];
+    BOOLEAN next = NextProgramWrites(ctx);
     if (!ReadSharedInput(ctx, frame, wide)) return;
 
     ULONG seqNo = frame->SeqNo;
@@ -2293,7 +2325,7 @@ ProcessSharedInput(_In_ PDEVICE_CONTEXT ctx)
      * frame the driver does not send leaves SharedMemSeqNo alone. */
     KeepSeen(ctx, frame);
     if (restart && ctx->OwnerPipe == NULL) ctx->RestartSeen = TRUE;
-    if (zeroed || restart) ctx->LatestEnded = TRUE;
+    if (zeroed || restart || (next && !ctx->LatestNext)) ctx->LatestEnded = TRUE;
     /* NOTE: SharedMemSeqNo is advanced LATER, under InputLock, together
      * with the InputReport cache write (see the completion block below).
      * Publishing it here would let a concurrent IOCTL_HID_READ_REPORT
@@ -2426,6 +2458,7 @@ ProcessSharedInput(_In_ PDEVICE_CONTEXT ctx)
             ctx->LatestEnded = zeroed;
         }
         KeepLatestLocked(ctx, inputReport, inputSize);
+        ctx->LatestNext = next && !zeroed;
         if (ctx->LiveFeatureReport != 0)
             KeepLiveFeatureLocked(ctx, frame);
         /* Publish the seqno LAST, under the same lock IOCTL_HID_READ_REPORT

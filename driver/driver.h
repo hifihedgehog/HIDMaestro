@@ -312,6 +312,11 @@ typedef struct _DEVICE_CONTEXT {
      * from 0 (ProcessSharedInput). They stand until the next program's
      * first report, which ends those of every ID. Worker thread only. */
     BOOLEAN LatestEnded;
+    /* The held reports are the next program's, whose frame the worker read
+     * after the pipe closed and before OwnerGone (NextProgramWrites).
+     * OwnerGone then leaves them: its release frames let go of what the
+     * ended program held. Worker thread only. */
+    BOOLEAN LatestNext;
 
     /* The frame the worker read last, which a frame read must differ from
      * to go out: its SeqNo, and from 2.1.0 its data, the data lane's and

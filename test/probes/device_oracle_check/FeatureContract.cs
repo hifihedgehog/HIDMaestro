@@ -360,6 +360,42 @@ internal static class FeatureContract
                 Extended(Report(0x05, 10, 0xC1)),
                 Ask(0x01, 64, Refused), Ask(0x02, 64, Refused), Ask(0x05, 64, Report(0x05, 10, 0xC1)),
             }),
+            // The input event comes before the owner pipe in the worker's
+            // wait, so a next program's frame can be read before the end of
+            // the last one is handled. The release frame is the next
+            // program's: its SDK zeroed the last one's away.
+            new("polled-next-early", "keys", "a next program's frame read before the last one's end is handled answers after it, beside that program's next frame", new[]
+            {
+                Data(Fill(0xA1, 20)), Extended(Report(0x02, 5, 0xB1)), Do("release " + Report(0x01, 21, 0)),
+                Do("sdkexitqueued"), Do("sdkmapqueued"), Do("release " + Report(0x05, 10, 0)),
+                Extended(Report(0x05, 10, 0xC1)),
+                Ask(0x05, 64, Report(0x05, 10, 0xC1)), Ask(0x01, 64, Refused), Ask(0x02, 64, Refused),
+                Do("turn"),
+                Ask(0x05, 64, Report(0x05, 10, 0xC1)), Ask(0x01, 64, Refused), Ask(0x02, 64, Refused),
+                Extended(Report(0x02, 5, 0xB2)),
+                Ask(0x05, 64, Report(0x05, 10, 0xC1)), Ask(0x02, 64, Report(0x02, 5, 0xB2)), Ask(0x01, 64, Refused),
+            }),
+            new("polled-next-early-zeroed", "keys", "the same after the worker has read the zeroed section", new[]
+            {
+                Data(Fill(0xA1, 20)), Extended(Report(0x02, 5, 0xB1)),
+                Do("sdkexitqueued"), Do("sdkmap"),
+                Ask(0x01, 64, Report(0x01, 21, 0)), Ask(0x02, 64, Refused),
+                Extended(Report(0x05, 10, 0xC1)), Extended(Report(0x02, 5, 0xB2)),
+                Do("turn"), Data(Fill(0xA2, 20)),
+                Ask(0x05, 64, Report(0x05, 10, 0xC1)), Ask(0x02, 64, Report(0x02, 5, 0xB2)), Ask(0x01, 64, Report(0x01, 21, 0xA2)),
+            }),
+            // The last program's own frame, read once its pipe has closed:
+            // its SDK's zeroing has not happened, so the frame is its own.
+            new("polled-last-late", "keys", "the last program's frame read before its end is handled is released with it", new[]
+            {
+                Data(Fill(0xA1, 20)), Do("release " + Report(0x02, 5, 0)),
+                Do("sdkexitqueued"), Extended(Report(0x02, 5, 0xB1)),
+                Ask(0x02, 64, Report(0x02, 5, 0xB1)), Ask(0x01, 64, Report(0x01, 21, 0xA1)),
+                Do("turn"),
+                Ask(0x02, 64, Report(0x02, 5, 0)), Ask(0x01, 64, Report(0x01, 21, 0xA1)),
+                Extended(Report(0x05, 10, 0xC1)),
+                Ask(0x02, 64, Refused), Ask(0x01, 64, Refused), Ask(0x05, 64, Report(0x05, 10, 0xC1)),
+            }),
         };
         // A program from 2.1.0 on counts from above the SeqNo the last one
         // left, and one before it from 0.

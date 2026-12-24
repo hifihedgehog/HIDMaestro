@@ -27,6 +27,12 @@
  *                                       turn. A frame after it is the next
  *                                       program's, which counts on, as from
  *                                       2.1.0
+ *   sdkexitqueued                       the same close, before the worker's
+ *                                       turn: the next frame's turn finds
+ *                                       the frame first
+ *   turn                                the worker's turn on what is
+ *                                       signaled, the pipe's close after
+ *                                       such a frame
  *   sdkrestart                          a program starts again on the index:
  *                                       it opens the section the driver
  *                                       keeps and counts frames from 0
@@ -38,6 +44,8 @@
  *                                       and the worker reads the zeroed
  *                                       section on a signal the last program
  *                                       left. The frames after it count on
+ *   sdkmapqueued                        the same zeroing, before the worker's
+ *                                       turn
  *   release <frame>                     one frame more in the set the driver
  *                                       sends when the program ends
  *                                       (SharedMemoryIO.WriteReleaseFrames)
@@ -177,6 +185,12 @@ int ScriptRun(const char *plan, const char *script, const char *output)
             PipeServerClose(c.sdk.pipe);
             c.sdk.pipe = NULL;
             ThreadResume(CtlThread(&c, 0));
+        } else if (strcmp(cmd, "sdkexitqueued") == 0) {
+            if (!c.sdk.pipe) HmFail("script line %d: the stream's SDK has no owner pipe", lineNo);
+            PipeServerClose(c.sdk.pipe);
+            c.sdk.pipe = NULL;
+        } else if (strcmp(cmd, "turn") == 0) {
+            RunWorker(&c);
         } else if (strcmp(cmd, "sdkrestart") == 0) {
             /* A program that starts again on the index opens the section
              * the driver keeps and counts its frames from the start
@@ -187,6 +201,9 @@ int ScriptRun(const char *plan, const char *script, const char *output)
             memset(c.sdk.ack->buf, 0, c.sdk.ack->size);
             EventSet(c.sdk.inputEv);
             RunWorker(&c);
+        } else if (strcmp(cmd, "sdkmapqueued") == 0) {
+            memset(c.sdk.input->buf, 0, c.sdk.input->size);
+            memset(c.sdk.ack->buf, 0, c.sdk.ack->size);
         } else if (strcmp(cmd, "release") == 0) {
             uint32_t len = (uint32_t)ScriptHex(x1, a, sizeof(a), lineNo);
             SdkReleaseFrame(&c.sdk, a, len);
