@@ -70,8 +70,10 @@ internal static class Program
     const int OFF_EBI_COUNT  = 24;  // ULONG (v1.1.37)
 
     // Descriptor: gamepad + 1 input button + Feature reports for the PID
-    // handshake. Vendor-page usages on the Feature reports because we're
-    // testing the IOCTL handler, not dinput8's PID parser.
+    // handshake. They are on the PID usage page, since a descriptor that does
+    // not name it has no force feedback reports. Their usages are ones that
+    // page reserves, because we're testing the IOCTL handler, not dinput8's
+    // PID parser.
     //
     // 0x11 = Create New Effect: Feature, Var, Output direction (host writes
     //        type+byteCount, optionally reads back EBI). 3 bytes of payload.
@@ -86,8 +88,8 @@ internal static class Program
         0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08,
         0x81, 0x02,
 
-        // Feature reports: vendor-page usages, byte-aligned counts.
-        0x06, 0x00, 0xFF,   // Usage Page (Vendor 0xFF00)
+        // Feature reports: PID page, reserved usages, byte-aligned counts.
+        0x05, 0x0F,         // Usage Page (Physical Interface Device)
         0x15, 0x00, 0x26, 0xFF, 0x00, // Logical Min/Max 0..255
         0x75, 0x08,         // Report Size 8
 
