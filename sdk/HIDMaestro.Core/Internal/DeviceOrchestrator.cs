@@ -2737,6 +2737,10 @@ internal static partial class DeviceOrchestrator
     /// fails the create, as it does before the restart. A device Windows
     /// refused to restart is looked at in the same way before it is handed
     /// over, and only one that has left the tree has nothing to wait for.
+    /// Windows refuses while a program that watches for no removal has the
+    /// child open. The child's interface goes while Windows asks and comes
+    /// back with the refusal, so the pad answers and WGI lists it once, as
+    /// after a restart (2026-12-24, xusb_wgi_single_check's held create).
     /// True when the child is there.</summary>
     internal static bool AwaitRestarted(string mainInstanceId, int controllerIndex, bool restarted)
     {

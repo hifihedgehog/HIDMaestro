@@ -2469,9 +2469,11 @@ function Scenario-Valve-Raw-Path {
 # stamps it into the pre-registration property state AND restarts the
 # main devnode once in step 5. Three fresh cycles assert one Gamepad,
 # one RawGameController, one XUSB interface, XInput intact, and the
-# 10-button descriptor unchanged (the xinputhid synthesis trap). Thirty
-# quick create-and-dispose cycles under one identity key then assert that
-# no XInput slot reads connected again after Dispose returns.
+# 10-button descriptor unchanged (the xinputhid synthesis trap). A fourth
+# asserts the same while another program has the new pad open, so that
+# Windows refuses the restart. Thirty quick create-and-dispose cycles under
+# one identity key then assert that no XInput slot reads connected again
+# after Dispose returns.
 function Scenario-Xusb-Wgi-Single {
     $probe = Resolve-ProbeBinary 'xusb_wgi_single_check' 'XusbWgiSingleCheck.exe'
     $p = Start-Process -FilePath $probe -PassThru -NoNewWindow

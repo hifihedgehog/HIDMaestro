@@ -38,6 +38,13 @@
 //
 // Three cycles, because the race this guards against was probabilistic.
 //
+// With no profiles named, a fourth create on UMDF2 runs beside another
+// program that opens the new pad's HID child as it arrives, with a read
+// pending and no removal watch. The probe's own thread is that program.
+// Windows then refuses the create's restart of the main devnode after about
+// 5.5 s. The child's interface still goes and comes back, and the pad has to
+// pass the same four checks while the other program has it open.
+//
 // On the USB/IP backend the controller is the XUSB function: a USB device
 // xusb22 binds, which publishes the XUSB interface and makes the HID child
 // itself. There is no HIDMaestro devnode to carry the tripwire, so check 1
@@ -103,6 +110,8 @@ static class XusbWgiSingleCheck
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern IntPtr CreateFileW(string p, uint a, uint s, IntPtr sa, uint d, uint f, IntPtr t);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll")] static extern bool ReadFile(IntPtr h, byte[] b, int n, out int read, IntPtr o);
+    [DllImport("kernel32.dll")] static extern bool CancelIoEx(IntPtr h, IntPtr o);
     [DllImport("hid.dll")] static extern void HidD_GetHidGuid(out Guid g);
     [DllImport("hid.dll")] [return: MarshalAs(UnmanagedType.U1)] static extern bool HidD_GetPreparsedData(IntPtr h, out IntPtr pp);
     [DllImport("hid.dll")] [return: MarshalAs(UnmanagedType.U1)] static extern bool HidD_FreePreparsedData(IntPtr pp);
@@ -213,6 +222,50 @@ static class XusbWgiSingleCheck
             }
         }
         finally { SetupDiDestroyDeviceInfoList(set); }
+    }
+
+    /// <summary>Whether the path names the identity the cycle runs.</summary>
+    static bool OfIdentity(string path) =>
+        path.Contains($"vid_{Vid:x4}", StringComparison.OrdinalIgnoreCase) && path.Contains($"pid_{Pid:x4}", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>A program that opens the first HID child of the identity to
+    /// arrive after it started, reads from it, and does not watch for its
+    /// removal. Its handle stays open, whatever the reads answer, until the
+    /// Dispose.</summary>
+    sealed class PadHolder : IDisposable
+    {
+        readonly HashSet<string> _before = HidPaths().Where(OfIdentity).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        readonly Thread _thread;
+        volatile bool _stop;
+        IntPtr _h = INVALID;
+
+        public PadHolder()
+        {
+            _thread = new Thread(Run) { IsBackground = true, Name = "pad-holder" };
+            _thread.Start();
+        }
+
+        public bool Open => Volatile.Read(ref _h) != INVALID;
+
+        void Run()
+        {
+            while (!_stop && !Open)
+            {
+                if (HidPaths().FirstOrDefault(p => OfIdentity(p) && !_before.Contains(p)) is string path)
+                    Volatile.Write(ref _h, CreateFileW(path, GENERIC_READ, FILE_SHARE_RW, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero));
+                if (!Open) Thread.Sleep(1);
+            }
+            var report = new byte[64];
+            while (!_stop && ReadFile(_h, report, report.Length, out _, IntPtr.Zero)) { }
+        }
+
+        public void Dispose()
+        {
+            _stop = true;
+            if (Open) CancelIoEx(_h, IntPtr.Zero);
+            _thread.Join(5000);
+            if (Open) CloseHandle(_h);
+        }
     }
 
     /// <summary>Total input-button count on the virtual 360's HID child,
@@ -414,7 +467,8 @@ static class XusbWgiSingleCheck
             var p = ctx.GetProfile(id);
             if (p == null) { Check($"{id} is in the catalog", false); continue; }
             last = p;
-            Cycles(ctx, p, backend);
+            var on = backend == HMBackend.Auto ? HMContext.MachineBackend : backend;
+            Cycles(ctx, p, backend, held: on == HMBackend.Umdf2 && !args.Contains("--profiles"));
         }
         if (last == null) return 1;
         var prof = ctx.GetProfile("xbox-360-wired") ?? last;
@@ -461,8 +515,10 @@ static class XusbWgiSingleCheck
     }
 
     /// <summary>Three fresh creates of <paramref name="prof"/> on
-    /// <paramref name="backend"/>, each held to the four checks.</summary>
-    static void Cycles(HMContext ctx, HMProfile prof, HMBackend backend)
+    /// <paramref name="backend"/>, each held to the four checks, and with
+    /// <paramref name="held"/> a fourth that another program's open handle
+    /// keeps Windows from restarting.</summary>
+    static void Cycles(HMContext ctx, HMProfile prof, HMBackend backend, bool held)
     {
         Vid = prof.VendorId;
         Pid = prof.ProductId;
@@ -497,16 +553,21 @@ static class XusbWgiSingleCheck
             if (info.Pid != null) usbPid = Convert.ToUInt16(info.Pid, 16);
         }
 
-        for (int cycle = 1; cycle <= 3; cycle++)
+        for (int cycle = 1; cycle <= (held ? 4 : 3); cycle++)
         {
             Console.WriteLine();
-            Console.WriteLine($"-- {prof.Id} cycle {cycle}: fresh create --");
+            Console.WriteLine($"-- {prof.Id} cycle {cycle}: fresh create{(cycle == 4 ? " of a pad another program opens as it arrives" : "")} --");
             HMController? c = null;
             var xusbBefore = XusbInterfaces().ToHashSet(StringComparer.OrdinalIgnoreCase);
+            PadHolder? holder = cycle == 4 ? new PadHolder() : null;
             try
             {
+                var took = System.Diagnostics.Stopwatch.StartNew();
                 c = ctx.CreateController(prof, null, backend);
                 Console.WriteLine($"  on {c.Backend}");
+                if (holder != null)
+                    Check("control: the other program has the pad open, and Windows refused its restart",
+                          holder.Open && took.ElapsedMilliseconds >= 4000, $"open {holder.Open}, the create took {took.ElapsedMilliseconds} ms");
 
                 if (c.Backend == HMBackend.Umdf2)
                 {
@@ -600,6 +661,7 @@ static class XusbWgiSingleCheck
             }
             finally
             {
+                holder?.Dispose();
                 try { c?.Dispose(); } catch { }
                 // XUSB-companion teardown runs several seconds; wait until
                 // WGI has let go so the next cycle starts from zero.
