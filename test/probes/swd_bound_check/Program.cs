@@ -45,11 +45,12 @@
 //      stopped and the site throws.
 //   F. The removal of HIDMaestro's packages beside a cleanup of removed
 //      devices' records, with a stand-in pnputil. A delete that ends with
-//      ERROR_INVALID_DATA, as one does when a record goes during it, is run
-//      again, up to three times, and another failure is not. The removal
-//      starts its delete once this process's own cleanup has ended, waits
-//      no longer than its bound for one that goes on, and does not wait for
-//      a cleanup that is itself waiting for a create.
+//      ERROR_INVALID_DATA, as one does when a record goes during it, or with
+//      ERROR_INF_IN_USE_BY_DEVICES, is run again, up to three times, and
+//      another failure is not. The removal starts its delete once this
+//      process's own cleanup has ended, waits no longer than its bound for
+//      one that goes on, and does not wait for a cleanup that is itself
+//      waiting for a create.
 //
 // Usage: SwdBoundCheck [scale]
 //   scale  case A's timeout scale, 1 when not given (a 20 s helper)
@@ -460,6 +461,7 @@ internal static class Program
             ("13,0", true, 2, "a record gone during the first delete -> run again, and the package is gone"),
             ("13,13,0", true, 3, "during the first two -> gone with the third"),
             ("13", false, 3, "during each -> given up after three, with pnputil's text"),
+            ($"{PnputilHelper.ERROR_INF_IN_USE_BY_DEVICES},0", true, 2, "a package in use, named by the exit code alone, as on a Windows in another language -> run again, and the package is gone"),
             ("5,0", false, 1, "a failure of another kind -> not run again"),
         })
         {

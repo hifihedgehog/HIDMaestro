@@ -445,9 +445,11 @@ internal static partial class PnputilHelper
     /// Windows answers that error and pnputil leaves the package in the
     /// store. That cleanup can be this process's own, which
     /// <see cref="RemoveAllHidMaestroPackages(Func{List{DriverRecord}})"/>
-    /// waits for first, or another program's.</summary>
+    /// waits for first, or another program's. pnputil writes in Windows'
+    /// display language, so the exit code counts beside its English
+    /// words.</summary>
     internal static bool DeleteMayRetry(int exitCode, string output) =>
-        exitCode == ERROR_INVALID_DATA
+        exitCode is ERROR_INVALID_DATA or ERROR_INF_IN_USE_BY_DEVICES
         || output.Contains("in use", StringComparison.OrdinalIgnoreCase)
         || output.Contains("currently being used", StringComparison.OrdinalIgnoreCase)
         || output.Contains("presently installed", StringComparison.OrdinalIgnoreCase);
@@ -546,6 +548,11 @@ internal static partial class PnputilHelper
     private const int ERROR_INVALID_DATA = 13;
     private const int ERROR_INSUFFICIENT_BUFFER = 122;
     private const int ERROR_NOT_FOUND = 1168;
+
+    // SetupAPI.h: APPLICATION_ERROR_MASK | ERROR_SEVERITY_ERROR | 0x23D, the
+    // error devcon's dp_delete reads, and pnputil's exit code for a package
+    // that a present device uses (measured 2026-12-24).
+    internal const int ERROR_INF_IN_USE_BY_DEVICES = unchecked((int)0xE000023D);
 
     // SetupAPI.h: INF_STYLE_WIN4, MAX_INF_STRING_LENGTH (in characters), and
     // the HINF SetupOpenInfFile returns on failure, INVALID_HANDLE_VALUE.

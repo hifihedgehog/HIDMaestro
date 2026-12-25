@@ -1275,11 +1275,11 @@ internal static partial class Uninstaller
                 if (attempt > 0) Thread.Sleep(TimeoutScale.Apply(1000));
                 done = SetupUninstallOEMInf(p.Published, 0, IntPtr.Zero);
                 error = done ? 0 : Marshal.GetLastPInvokeError();
-                if (!done && error != ERROR_INF_IN_USE_BY_DEVICES) break;
+                if (!done && error != PnputilHelper.ERROR_INF_IN_USE_BY_DEVICES) break;
             }
             if (!done)
                 told.Add(new UninstallEntry(KindPackage, p.Location, UninstallOutcome.Failed,
-                    error == ERROR_INF_IN_USE_BY_DEVICES
+                    error == PnputilHelper.ERROR_INF_IN_USE_BY_DEVICES
                         ? "a device still uses it, and HIDMaestro never forces a package out from under a device"
                         : $"SetupUninstallOEMInf failed with error 0x{error:X8}"));
         }
@@ -1295,10 +1295,6 @@ internal static partial class Uninstaller
                     told.Add(new UninstallEntry(KindPackage, p.Location, UninstallOutcome.Kept, reason));
         }
     }
-
-    // SetupAPI.h: ERROR_INF_IN_USE_BY_DEVICES, APPLICATION_ERROR_MASK |
-    // ERROR_SEVERITY_ERROR | 0x23D, the error devcon's dp_delete reads.
-    private const int ERROR_INF_IN_USE_BY_DEVICES = unchecked((int)0xE000023D);
 
     [LibraryImport("setupapi.dll", EntryPoint = "SetupUninstallOEMInfW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
