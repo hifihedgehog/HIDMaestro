@@ -145,19 +145,11 @@ ctrl1.OutputReceived += (controller, packet) =>
 // Adding extra Feature reports (0x12/0x13/0x14) inside the same
 // Application Collection AVs pid.dll (DirectX 8-era FFB enumeration
 // bug, not OS-build-gated): see the doc on AddPidFfbBlock.
-ctrl0.PublishPidPool(
-    ramPoolSize:             0xFFFF,
-    simultaneousEffectsMax:  16,
-    deviceManagedPool:       true,
-    sharedParameterBlocks:   false);
-ctrl0.PublishPidState(effectBlockIndex: 0,
-    PidStateFlags.ActuatorsEnabled | PidStateFlags.ActuatorPower);
-Console.WriteLine("  PID FFB enabled on ctrl0 (Pool + initial State published)");
-
-// Read the EBI the driver auto-allocated (after a SetFeature(0x11)
-// arrives via OutputReceived):
-//   var bl = ctrl.GetCurrentPidBlockLoad();
-//   // bl.EffectBlockIndex now holds the EBI dinput8 will reference
+//
+// A descriptor without the PID usage page (0x0F) has no force feedback
+// reports, whatever is published. ctrl0, a DualSense, is one of those.
+// The flight stick of section 10 has the block, and the demo publishes
+// its Pool and State there.
 
 // ── 5. Submit input using the full HMGamepadState surface ────────────
 // SubmitState is the canonical input path: caller drives the cadence,
@@ -401,6 +393,21 @@ Console.Write($"  Deploying {flightStick.Name} (VID={flightStick.VendorId:X4} PI
               $"{flightStick.ButtonCount} buttons, {flightStick.AxisCount} axes)... ");
 using var ctrl3 = ctx.CreateController(flightStick);
 Console.WriteLine("OK");
+
+// Section 4b: DirectInput finds force feedback once the Pool is there.
+ctrl3.PublishPidPool(
+    ramPoolSize:             0xFFFF,
+    simultaneousEffectsMax:  16,
+    deviceManagedPool:       true,
+    sharedParameterBlocks:   false);
+ctrl3.PublishPidState(effectBlockIndex: 0,
+    PidStateFlags.ActuatorsEnabled | PidStateFlags.ActuatorPower);
+Console.WriteLine("  PID FFB enabled on ctrl3 (Pool + initial State published)");
+
+// Read the EBI the driver auto-allocated (after a SetFeature(0x11)
+// arrives via OutputReceived):
+//   var bl = ctrl3.GetCurrentPidBlockLoad();
+//   // bl.EffectBlockIndex now holds the EBI dinput8 will reference
 
 // Fly around for 3 seconds
 Console.WriteLine("  Sending flight stick input for 3 seconds...");
