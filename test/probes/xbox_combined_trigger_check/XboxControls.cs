@@ -17,7 +17,9 @@
 //     stick, is Rx and Ry.
 //   guitar: the whammy bar, the right stick's X, is Slider, the tilt, its
 //     Y, is Rz, and the pickup switch, the left trigger, is Dial on
-//     xbox-360-guitar-v1. xbox-360-guitar-v2 has no field for it.
+//     xbox-360-guitar-v1. xbox-360-guitar-v2 has no field for it. The tilt
+//     is the one Y the driver does not turn around: 32767, a raised neck and
+//     a stick pushed up, is 65535, where a pad's Y is 0.
 //
 // The names are XInput's: Microsoft Learn, "XINPUT and Controller Subtypes".
 // A guitar's whammy bar rests at the end of its travel, -32768, and its
@@ -71,9 +73,9 @@ internal static class XboxControls
                 [Control.LeftX] = To((HMAxis.X, 65535)), [Control.LeftY] = To((HMAxis.Y, 65535)),
             }),
         new("xbox-360-guitar-v1", new() { [HMAxis.Slider] = 0, [HMAxis.Rz] = 32768, [HMAxis.Dial] = 0 },
-            new() { [Control.LeftTrigger] = To((HMAxis.Dial, 255)), [Control.RightX] = To((HMAxis.Slider, 65535)), [Control.RightY] = To((HMAxis.Rz, 65535)) }),
+            new() { [Control.LeftTrigger] = To((HMAxis.Dial, 255)), [Control.RightX] = To((HMAxis.Slider, 65535)), [Control.RightY] = To((HMAxis.Rz, 0)) }),
         new("xbox-360-guitar-v2", new() { [HMAxis.Slider] = 0, [HMAxis.Rz] = 32768 },
-            new() { [Control.RightX] = To((HMAxis.Slider, 65535)), [Control.RightY] = To((HMAxis.Rz, 65535)) }),
+            new() { [Control.RightX] = To((HMAxis.Slider, 65535)), [Control.RightY] = To((HMAxis.Rz, 0)) }),
     };
 
     static readonly string[] Role = { "lefttrigger", "righttrigger", "rightstickx", "rightsticky", "leftstickx", "leftsticky" };
@@ -168,6 +170,28 @@ internal static class XboxControls
                     if (got != want) { wrong++; first ??= $"{up} {a} {down} {c}: {got}, Windows' driver {want}"; }
                 }
             check($"{id}: Z is 32768 plus 128 for each step of {up}, less 128 for each of {down}, {cases} pairs", wrong == 0, $"{wrong} differ, the first {first}");
+        }
+
+        Console.WriteLine("--- a guitar's tilt, position by position ---");
+        foreach (var id in new[] { "xbox-360-guitar-v1", "xbox-360-guitar-v2" })
+        {
+            var p = ctx.GetProfile(id)!;
+            var b = p.Inner.GetOrBuildReportBuilder();
+            var rz = b.AxisFields[HMAxis.Rz];
+            string? first = null;
+            int wrong = 0, cases = 0;
+            for (int i = 0; i <= 1000; i++)
+            {
+                var v = Rest(p);
+                v[(int)Control.RightY] = i / 1000f;
+                // XInput's thumb Y for the same value, as the XUSB slice
+                // carries it, and Rz as Windows' driver makes it from that.
+                int thumb = -32768 + WireArith.Linear(v[(int)Control.RightY], 0, 65535, invert: true, rest: 0.5);
+                int got = Read(b.BuildReport(ByRole(p, v)), rz, b.InputReportId), want = 32768 + thumb;
+                cases++;
+                if (got != want) { wrong++; first ??= $"{v[(int)Control.RightY]}: {got}, Windows' driver {want}"; }
+            }
+            check($"{id}: Rz is 32768 plus XInput's right stick Y, {cases} positions", wrong == 0, $"{wrong} differ, the first {first}");
         }
     }
 

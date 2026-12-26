@@ -1501,6 +1501,7 @@ public sealed class ControllerProfile
         if (HasCombinedTriggers) b.ShareTriggerField();
         var (centered, atEnd) = RestingAxesOf(Layout, b);
         b.SetRestingAxes(centered, atEnd);
+        b.SetUpwardAxis(TiltAxisOf(Layout, AxisMap));
         try { b.SetAxisCenters(ParseAxisCenters()); }
         catch (InvalidOperationException e) { throw new InvalidOperationException($"Profile '{Id}': {e.Message}", e); }
         _cachedReportBuilder = b;
@@ -1605,6 +1606,13 @@ public sealed class ControllerProfile
     /// everything else.</summary>
     internal static HMAxis WhammyAxisOf(HMLayout? layout) =>
         layout is HMGuitarLayout { WhammyAxis: { } axis } ? axis : HMAxis.None;
+
+    /// <summary>The axis of a guitar's tilt, which the axisMap names as the
+    /// right stick's Y. XInput's grows upward, and Windows' Xbox 360 driver
+    /// sends a guitar's the same way in the HID report, where it turns every
+    /// other Y around. None on everything else.</summary>
+    internal static HMAxis TiltAxisOf(HMLayout? layout, Dictionary<string, string>? axisMap) =>
+        layout is HMGuitarLayout ? HMController.ResolveCanonicalAxis(axisMap, "rightsticky", HMAxis.None) : HMAxis.None;
 
     /// <summary>A control of this role rests in the middle of its
     /// travel.</summary>

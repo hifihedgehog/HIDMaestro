@@ -56,12 +56,14 @@ public class HidReportBuilder
     // at when the consumer leaves it out or writes NaN and, for a field its
     // profile centers, the center and the two slopes WireArith.Centered
     // takes. Min and Span are the field's WireArith.Linear terms, so an
-    // input already clamped takes WireArith.Unit.
+    // input already clamped takes WireArith.Unit. IsPlain marks the fields
+    // that take it as it is: one without a center of its own that
+    // SetUpwardAxis does not name.
     // Skip marks a field the combined-trigger pass writes after this one,
     // over every bit of it. Keep marks a key a trigger pass reads, which
     // the per-axis pass keeps for it, so that pass looks it up once.
     private readonly record struct AxisWrite(HMAxis Key, InputField Field, double Rest, int Min, double Span,
-                                             bool IsCentered, int Center, double SlopeLow, double SlopeStep,
+                                             bool IsPlain, bool IsCentered, int Center, double SlopeLow, double SlopeStep,
                                              bool Skip = false, bool Keep = false);
 
     /// <summary>Where a trigger pass reads one key: the per-axis write at
@@ -97,6 +99,7 @@ public class HidReportBuilder
     }
     private FramePlan? _plan;
     private HashSet<HMAxis>? _stickAxes, _endAxes;
+    private HMAxis _upwardAxis;
     private Dictionary<HMAxis, int>? _axisCenters;
 
     /// <summary>The most writes whose lookup a frame keeps: one bit each in
@@ -130,6 +133,16 @@ public class HidReportBuilder
     {
         _endAxes = atEnd;
         SetStickAxes(centered);
+    }
+
+    /// <summary>Names the axis whose value 0, a stick pushed up, is the high
+    /// end of its field: a guitar's tilt
+    /// (<see cref="ControllerProfile.TiltAxisOf"/>). Every other field grows
+    /// with its value. None names no axis.</summary>
+    internal void SetUpwardAxis(HMAxis axis)
+    {
+        _upwardAxis = axis;
+        _plan = CompilePlan();
     }
 
     /// <summary>The value an axis takes when a consumer leaves it out: 0.5,
@@ -242,14 +255,15 @@ public class HidReportBuilder
             double rest = RestOf(key, field);
             int min = field.LogicalMin;
             double span = (long)field.LogicalMax - min;
+            bool upward = key == _upwardAxis;
             if (_axisCenters != null && _axisCenters.TryGetValue(key, out int c))
             {
-                var (low, step) = WireArith.Slopes(field.LogicalMin, c, field.LogicalMax);
-                writes[i++] = new AxisWrite(key, field, rest, min, span, true, c, low, step);
+                var (low, step) = upward ? WireArith.Slopes(field.LogicalMax, c, min) : WireArith.Slopes(min, c, field.LogicalMax);
+                writes[i++] = new AxisWrite(key, field, rest, min, span, false, true, c, low, step);
             }
             else
             {
-                writes[i++] = new AxisWrite(key, field, rest, min, span, false, 0, 0, 0);
+                writes[i++] = new AxisWrite(key, field, rest, min, span, !upward, false, 0, 0, 0);
             }
         }
         return writes;
@@ -1122,8 +1136,9 @@ public class HidReportBuilder
                 }
             }
             if (w.Skip) continue;
-            int raw = w.IsCentered ? WireArith.CenteredUnit(v, w.Center, w.SlopeLow, w.SlopeStep)
-                : unchecked(w.Min + WireArith.Unit(v, w.Span));
+            int raw = w.IsPlain ? unchecked(w.Min + WireArith.Unit(v, w.Span))
+                : w.IsCentered ? WireArith.CenteredUnit(v, w.Center, w.SlopeLow, w.SlopeStep)
+                : unchecked(w.Min + WireArith.Unit(1.0 - v, w.Span));
             WriteBits(report, w.Field.BitOffset + idOffset, w.Field.BitSize, raw);
         }
 
