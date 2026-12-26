@@ -7,12 +7,9 @@ using HIDMaestro;
 
 namespace HIDMaestroTest;
 
-// End-to-end input-latency benchmark, methodology-matched to VIIPER's
-// published E2E figures (docs/testing/e2e_latency.md): a single emulated
-// controller, a single button transition per iteration, and a tight reader
-// loop that detects the state change. VIIPER reads via SDL3 (which on
-// Windows/Xbox360 routes through XInput); this measures the same XInput
-// surface directly so the comparison is like-for-like.
+// End-to-end input-latency benchmark: a single emulated controller, a single
+// button transition per iteration, and a tight loop over XInputGetState that
+// detects the change. docs/testing/latency.md has the results.
 //
 // The clock is shared (one process, one Stopwatch/QPC), so there is no
 // cross-process clock-skew to correct for. We measure from the SubmitState
@@ -27,7 +24,7 @@ namespace HIDMaestroTest;
 // it tracks real propagation independent of packet-number policy.
 //
 //   HIDMaestroTest latency [profile-id] [iterations]
-//     profile-id  default xbox-360-wired (XInput-backed, matches VIIPER)
+//     profile-id  default xbox-360-wired (XInput-backed)
 //     iterations  default 10000
 
 partial class Program
@@ -185,10 +182,6 @@ partial class Program
         Console.WriteLine($"  >1ms samples {over1ms}");
         Console.WriteLine($"  GC in loop  gen0={dg0} gen1={dg1} gen2={dg2}");
         Console.WriteLine($"  timeouts    {timeouts} (>50ms; should be 0)");
-        Console.WriteLine();
-        Console.WriteLine($"  Reference (VIIPER docs/testing/e2e_latency.md, published):");
-        Console.WriteLine($"    Windows / Ryzen 9 3900X  E2E single-press  168.31 us");
-        Console.WriteLine($"    Steam Deck LCD           E2E single-press   89.08 us");
         return 0;
     }
 }
