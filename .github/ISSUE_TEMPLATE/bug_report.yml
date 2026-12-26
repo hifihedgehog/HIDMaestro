@@ -6,57 +6,48 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for the report. HIDMaestro touches Windows PnP, driver install, HID, and (for
-        Xbox/XInput profiles) the XUSB stack directly, so up-front state-and-version detail
-        gets the bug diagnosed faster.
+        [Troubleshooting](https://hidmaestro.org/docs/troubleshooting/) covers the errors people meet most often. Bugs of a program that uses HIDMaestro belong in that program's own tracker.
 
-        Before filing, please confirm the bug also reproduces against the shipped
-        `HIDMaestroTest.exe` from the latest release, or describe what's different about
-        your setup if it doesn't.
+        If you can, try the same thing with `HIDMaestroTest.exe` from the [newest release](https://github.com/hifihedgehog/HIDMaestro/releases/latest). Whether it happens there too says at once where to look.
 
   - type: textarea
     id: description
     attributes:
       label: What happened
-      description: What did the SDK do, and what did you expect instead?
-      placeholder: "First CreateController() succeeds; second one throws InvalidOperationException..."
+      description: What did HIDMaestro do, and what did you expect?
+      placeholder: "The first CreateController() works. The second one throws InvalidOperationException..."
     validations:
       required: true
 
   - type: textarea
     id: repro
     attributes:
-      label: Minimal repro
-      description: |
-        Smallest code snippet that triggers the bug. If it only reproduces against your own
-        application code (not `HIDMaestroTest.exe`), include enough of the call sequence
-        that someone can paste it into a fresh console app and run it.
+      label: Shortest code that shows it
+      description: Code that somebody can paste into a new console program and run. For `HIDMaestroTest.exe`, the command line.
       render: csharp
       placeholder: |
-        var ctx = new HMContext();
+        using var ctx = new HMContext();
         ctx.LoadDefaultProfiles();
         ctx.InstallDriver();
-        var profile = ctx.GetProfile("xbox-360-wired");
-        var c1 = ctx.CreateController(profile);
-        var c2 = ctx.CreateController(profile);  // throws here
+        var profile = ctx.GetProfile("xbox-360-wired")!;
+        using var first = ctx.CreateController(profile);
+        using var second = ctx.CreateController(profile);  // throws here
     validations:
       required: true
 
   - type: textarea
     id: stacktrace
     attributes:
-      label: Exception / stack trace
-      description: |
-        Full text of any thrown exception, including inner exceptions and any output from
-        the underlying tool (pnputil, devcon, etc.) that the SDK surfaced.
+      label: Exception
+      description: The whole text, with inner exceptions.
       render: text
 
   - type: input
     id: hm_version
     attributes:
       label: HIDMaestro version
-      description: Release tag you're testing against. If building from source, the commit SHA.
-      placeholder: "v1.2.0"
+      description: The release, or the commit if you built it yourself.
+      placeholder: "v2.4.3"
     validations:
       required: true
 
@@ -64,61 +55,53 @@ body:
     id: windows_build
     attributes:
       label: Windows build
-      description: Output of `winver` (or Settings → System → About → OS build).
-      placeholder: "10.0.26200.8246"
+      description: Run `winver` to see it. Add whether the computer has an ARM64 processor.
+      placeholder: "10.0.26200.8246, x64"
     validations:
       required: true
 
   - type: input
     id: profile
     attributes:
-      label: Profile in use
-      description: Which embedded profile (or custom-built profile) was being instantiated?
-      placeholder: "xbox-360-wired, dualsense, custom HMProfileBuilder, etc."
+      label: Profile
+      description: The id of the profile, or how you built your own.
+      placeholder: "xbox-360-wired"
     validations:
       required: true
 
   - type: input
     id: count
     attributes:
-      label: Controller count
-      description: How many virtual controllers were active when the bug surfaced?
-      placeholder: "Bug appears on second CreateController(); 6-controller mixed loop; etc."
+      label: Number of controllers
+      description: How many virtual controllers existed when it happened?
+      placeholder: "2, it happens at the second one"
     validations:
       required: true
 
   - type: dropdown
     id: hm_test_repros
     attributes:
-      label: Does HIDMaestroTest.exe reproduce it?
-      description: |
-        Run the shipped `HIDMaestroTest.exe` from the latest release ZIP through whatever
-        scenario is closest to your repro. Does the same bug appear there?
+      label: Does it happen in HIDMaestroTest.exe?
       options:
-        - "Yes, HIDMaestroTest.exe also reproduces"
-        - "No, only my app reproduces"
-        - "Haven't tested HIDMaestroTest.exe"
-        - "Bug is in HIDMaestroTest.exe itself"
+        - "Yes"
+        - "No, only in my program"
+        - "Not tried"
+        - "The bug is in HIDMaestroTest.exe itself"
     validations:
       required: true
 
   - type: textarea
     id: state
     attributes:
-      label: Pre-test state
+      label: Before it happened
       description: |
-        Were there leftover virtual controllers from previous runs? Did you call
-        `HMContext.RemoveAllVirtualControllers()` or similar before the test? Did another
-        tool (HIDMaestroProfileExtractor, PadForge, vJoy, ViGEmBus, HidHide) touch the
-        same VID/PID? Was this first run after a clean reboot?
+        Were there controllers from an earlier run? Is another program with virtual controllers running, or HidHide? Was it the first run after Windows started?
       placeholder: |
-        e.g., "First run after reboot. No other HIDMaestro-using app installed. Ran
-        HIDMaestroTest.exe once successfully, then my app failed on second run."
+        First run after a restart. HIDMaestroTest.exe worked once, then my program failed on its second run.
 
   - type: textarea
     id: additional
     attributes:
-      label: Additional context
+      label: Anything else
       description: |
-        Screenshots, log files, contents of `%TEMP%\HIDMaestro\teardown_diag.log`, or
-        anything else that might help.
+        Screenshots, or the file `%TEMP%\HIDMaestro\teardown_diag.log`. It has every step of every removal.

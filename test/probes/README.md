@@ -1,12 +1,12 @@
 # HIDMaestro Probes
 
-Diagnostic and gate probes. The first ten come from the [WGI Silent Sink investigation (2026-04)](../../docs/investigations/wgi-silent-sink-2026-04/finding.md). The rest are release gates that `test/regression/regression_battery.ps1` invokes as scenarios S24 through S100. Each probe answers a specific "does API X reach device Y with value Z" question for gamepad input/haptic dispatch on Windows. Preserved here as a reusable toolkit for future HIDMaestro profile work or Windows build regressions.
+Small programs that each answer one question: does this interface reach this device, and with which value? The first ten are tools to run by hand. The rest are what `test/regression/regression_battery.ps1` runs as its scenarios from S24 on, before every release.
 
-The probes in the table below target HIDMaestro virtuals by default and work against physical Xbox-family controllers too. Many of the later gate probes are pure encoder or schema checks that create no device at all. Build artifacts (`bin/`, `obj/`, `.pdb`, `.ilk`) are not committed; run `dotnet build` (C#) or the `build_*.cmd` script (C++) to produce executables.
+The probes in the table below target HIDMaestro virtuals by default and work against physical Xbox-family controllers too. Many of the later gate probes are pure encoder or schema checks that create no device at all. Build artifacts (`bin/`, `obj/`, `.pdb`, `.ilk`) are not committed. Run `dotnet build` (C#) or the `build_*.cmd` script (C++) to produce executables.
 
-## Canonical probes by question type
+## Which probe answers which question
 
-| Question | Canonical probe |
+| Question | Probe |
 |---|---|
 | "What is the XUSB wire format on this driver path?" | [xinput_byte_probe](xinput_byte_probe/): deterministic `XInputSetState` with known wLeft/wRight pairs |
 | "Does WGI `put_Vibration` reach this device?" | [wgi_rgc_ffb_probe](wgi_rgc_ffb_probe/) (C#, easier output) |
@@ -63,8 +63,8 @@ The probes in the table below target HIDMaestro virtuals by default and work aga
 
 ## Near-duplicates and when to use which
 
-- **[native_wgi_vibration](native_wgi_vibration/)** (C++ WRL) and **[wgi_rgc_ffb_probe](wgi_rgc_ffb_probe/)** (C# WinRT projection) both call `Gamepad.Vibration = ...` on every enumerated gamepad. **Use the C# one by default**: easier output, faster to iterate. The C++ one exists specifically to rule out CLR/WinRT-projection as a variable in the dispatch path; keep for methodology-debt reasons.
-- **[focus_test](focus_test/)** answers "is the API focus-gated?" **[wgi_vs_xinput_ab](wgi_vs_xinput_ab/)** answers "which API reaches this device?" Different questions, both canonical, both kept.
+- **[native_wgi_vibration](native_wgi_vibration/)** (C++ WRL) and **[wgi_rgc_ffb_probe](wgi_rgc_ffb_probe/)** (C# WinRT projection) both call `Gamepad.Vibration = ...` on every enumerated gamepad. **Use the C# one**, whose output is easier to read. The C++ one shows whether the .NET projection makes a difference.
+- **[focus_test](focus_test/)** answers "is the API focus-gated?" **[wgi_vs_xinput_ab](wgi_vs_xinput_ab/)** answers "which API reaches this device?"
 
 ## Build prerequisites
 
@@ -75,12 +75,6 @@ The probes in the table below target HIDMaestro virtuals by default and work aga
 
 ## Running probes safely
 
-- HID/XInput/WGI/GameInput probes that call `SetRumbleState`/`put_Vibration` will actually move motors on connected physical controllers. Keep them at a reasonable vibration level (these probes use 100%) or run with the controller on a soft surface.
+- HID/XInput/WGI/GameInput probes that call `SetRumbleState`/`put_Vibration` move the motors of connected physical controllers. Keep them at a reasonable vibration level (these probes use 100%) or run with the controller on a soft surface.
 - `focus_test` takes over its Win32 window's foreground focus to satisfy the API's focus gate. Switching away stops rumble dispatch (that's the test design).
 - `wgi_custom_factory` registers a process-scoped custom factory. Registration is cleared on process exit.
-
-## See also
-
-- [finding.md](../../docs/investigations/wgi-silent-sink-2026-04/finding.md): the formal WGI-silent-sink finding these probes produced
-- [investigation-history.md](../../docs/investigations/wgi-silent-sink-2026-04/investigation-history.md): brief-by-brief history including which probe answered which hypothesis
-- [evidence/](../../docs/investigations/wgi-silent-sink-2026-04/evidence/): sample probe outputs preserved as investigation receipts

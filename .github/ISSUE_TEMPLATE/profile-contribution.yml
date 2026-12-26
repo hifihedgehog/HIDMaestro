@@ -1,26 +1,25 @@
 name: Profile contribution
-description: Submit a HIDMaestro profile extracted from a real HID device you own
+description: Send the profile of a controller, wheel, keyboard or mouse that you own
 title: "[Profile] <vendor> <device name>"
 labels: ["profile-contribution"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for contributing a controller profile. This form is for submitting the JSON output from
-        **HIDMaestroProfileExtractor** (shipped in every HIDMaestro release since v1.1.14).
+        This form takes the profile that **HIDMaestroProfileExtractor** writes. The tool only reads the device and changes nothing on it.
 
-        If you haven't extracted it yet:
+        1. Download the newest [release ZIP](https://github.com/hifihedgehog/HIDMaestro/releases/latest) and unpack it.
+        2. Connect the device and start `HIDMaestroProfileExtractor\HIDMaestroProfileExtractor.exe`.
+        3. Pick the device in the list and click **Extract profile**.
+        4. Click **Copy JSON** and paste it below.
 
-        1. Download the latest release ZIP from https://github.com/hifihedgehog/HIDMaestro/releases/latest
-        2. Open `HIDMaestroProfileExtractor/HIDMaestroProfileExtractor.exe`
-        3. Plug the device in, pick it from the dropdown, hit **Extract**
-        4. Copy the **Profile JSON** tab or use **Save as…** and attach below
+        [Contributing profiles](https://hidmaestro.org/docs/profiles/contributing-profiles/) has the details.
 
   - type: input
     id: device_name
     attributes:
       label: Device
-      description: Plain-language name (e.g. "Fanatec CSL DD Pro", "8BitDo SN30 Pro USB")
+      description: The name on the box or on the device.
       placeholder: Logitech G920
     validations:
       required: true
@@ -28,8 +27,8 @@ body:
   - type: input
     id: vid_pid
     attributes:
-      label: VID:PID
-      description: As shown in the extractor dropdown (format `VID_XXXX:PID_YYYY`)
+      label: Vendor and product ID
+      description: As the extractor's list shows them.
       placeholder: "VID_046D:PID_C262"
     validations:
       required: true
@@ -37,8 +36,8 @@ body:
   - type: dropdown
     id: mode
     attributes:
-      label: Connection / mode
-      description: What mode is the device in when you captured this?
+      label: Connection
+      description: How was the device connected when you extracted the profile?
       options:
         - USB
         - Bluetooth
@@ -52,7 +51,7 @@ body:
     id: windows_build
     attributes:
       label: Windows build
-      description: Output of `winver` or the build number from Settings → System → About
+      description: Run `winver` to see it.
       placeholder: 10.0.26200.8246
     validations:
       required: true
@@ -61,9 +60,7 @@ body:
     id: profile_json
     attributes:
       label: Profile JSON
-      description: |
-        Paste the full JSON from the **Profile JSON** tab. Alternatively, upload the
-        saved `.json` file in the attachments area at the bottom of the issue form.
+      description: Everything on the **Profile JSON** tab. You can also save the file and drag it into the notes below.
       render: json
       placeholder: |
         {
@@ -79,21 +76,18 @@ body:
     id: notes
     attributes:
       label: Notes (optional)
-      description: |
-        Anything unusual about the device you'd like to call out: multiple HID interfaces,
-        mode switches, firmware quirks, haptic/rumble behavior, etc.
+      description: A mode switch, several interfaces, the firmware version, or how vibration behaves.
       placeholder: |
-        Device has two HID collections (Joystick + Gamepad). Captured the Gamepad one
-        because that's what Chrome surfaces. DInput mode, firmware 1.04.
+        The device has a joystick and a gamepad interface. This is the gamepad one, in DInput mode, firmware 1.04.
 
   - type: checkboxes
     id: terms
     attributes:
       label: Checklist
       options:
-        - label: I physically own this device and ran the extractor against my own hardware.
+        - label: I own this device and ran the extractor on it myself.
           required: true
-        - label: The JSON above was produced by `HIDMaestroProfileExtractor` without manual edits.
+        - label: The JSON is as `HIDMaestroProfileExtractor` wrote it.
           required: true
-        - label: I'm okay with this profile being redistributed under the HIDMaestro license.
+        - label: This profile may be passed on under HIDMaestro's MIT license.
           required: true

@@ -1,70 +1,25 @@
-# `HMButton.Guide` in test pulse loops: banned by default, allowlist for intentional use
+# The Guide button in test loops
 
-## Why this is enforced
+A test loop does not press `HMButton.Guide`. Windows answers a long press of the Guide button with a
+short vibration on that controller's XInput slot. A loop that keeps pressing it fills every vibration
+log with packets that no game sent.
 
-When a HIDMaestro virtual reports Guide pressed, Windows Xbox UI fires a
-Guide-long-press haptic ack (`hi=0x7F` short burst) to the controller's
-XInput slot. If a continuous test-pulse loop cycles Guide, that haptic ack
-floods any haptic-trace tooling: the shell-emitted SET_STATE bytes
-overlap and mask real haptic dispatch (e.g. browser vibration) under
-investigation.
-
-Two investigation hours were lost to this in 2026-04 when the author
-misread the shell haptic pattern as "driver-side dispatch signal." See
-[docs/investigations/wgi-silent-sink-2026-04/finding.md](../investigations/wgi-silent-sink-2026-04/finding.md)
-methodology note.
-
-## The guard
-
-[`scripts/check_no_guide_in_pulse.ps1`](../../scripts/check_no_guide_in_pulse.ps1)
-scans `example/` and `test/` for any `HMButton.Guide` reference and fails
-if one appears without an explicit allowlist comment on the same line.
-
-## Allowlist syntax
-
-If you legitimately need `HMButton.Guide` in a test: the common case is
-testing Guide-long-press handling itself, or one-shot snapshot frames that
-demonstrate Guide routing: add an `ALLOW-GUIDE:` trailing comment on the
-same line with a short justification:
-
-```cs
-// Single snapshot: Guide button demonstrates the 0x0400 wButtons routing
-// path on Xbox 360 descriptors. Not looped, so no continuous haptic ack.
-Buttons = HMButton.A | HMButton.Guide,  // ALLOW-GUIDE: one-shot tour snapshot, not looped
-```
-
-```cs
-// Test for Guide-long-press handling specifically.
-ctrl.SubmitState(state with { Buttons = HMButton.Guide });  // ALLOW-GUIDE: exercising the Guide-haptic code path on purpose
-Thread.Sleep(2000);
-```
-
-The allowlist comment MUST be on the same line as the `HMButton.Guide`
-reference. Comments on the line above or below do not count: the regex
-is line-scoped to keep the check simple and auditable.
-
-## What you should NOT do
-
-- Do not wrap `HMButton.Guide` in a string / macro / helper that hides
-  the literal token from the guard. If the guard can't see it, future
-  investigations can't see it either, and they end up chasing phantom
-  haptic acks again.
-- Do not disable the guard. It runs as a standalone script (not wired
-  into the main build yet), so it's already opt-in for anyone who
-  remembers to run it. Disabling it would require removing it from
-  `scripts/`, which would show up in code review.
-
-## Running the guard
+`scripts/check_no_guide_in_pulse.ps1` searches `example/` and `test/` for `HMButton.Guide`. It ends
+with 0 when every use has a reason beside it, and with 1 and the lines otherwise:
 
 ```
 powershell -NoProfile -File scripts/check_no_guide_in_pulse.ps1
 ```
 
-Exit 0 on pass, exit 1 on violation. Wire it into your pre-commit hook
-or CI if you want continuous enforcement.
+The build does not run it.
 
-## See also
+## When a test needs the button
 
-- [scripts/check_no_guide_in_pulse.ps1](../../scripts/check_no_guide_in_pulse.ps1): the guard itself (header comment documents the same rules)
-- [docs/investigations/wgi-silent-sink-2026-04/finding.md](../investigations/wgi-silent-sink-2026-04/finding.md#three-standing-rules-that-emerged): investigation that produced this rule
-- [docs/investigations/wgi-silent-sink-2026-04/investigation-history.md](../investigations/wgi-silent-sink-2026-04/investigation-history.md#first-silent-sink-conclusion--retracted): history of the Guide regression and why the strict form of this guard exists
+Write the reason at the end of the same line, after `ALLOW-GUIDE:`.
+
+```cs
+Buttons = HMButton.A | HMButton.Guide,  // ALLOW-GUIDE: one frame of a tour, not a loop
+```
+
+The check reads one line at a time, so a comment above or below does not count. Do not put the name
+into a constant or a helper: the check would no longer find it.

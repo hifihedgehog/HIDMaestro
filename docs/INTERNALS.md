@@ -1,14 +1,14 @@
 # HIDMaestro Internals
 
-Technical reference for HIDMaestro. The [README](../README.md) covers what HIDMaestro is and how to use it. This document covers how it works: the descriptor and enumeration techniques, the device topology, the user-mode rationale, the validation methodology, and the timing characteristics.
+How HIDMaestro works, for work on HIDMaestro itself: the descriptor and enumeration techniques, the device trees, the reason for user mode, and what a create and a removal cost.
 
-For the per-release decision log and investigation notes, see [docs/investigations/](investigations/).
+How to use it is in the [documentation](https://hidmaestro.org/docs/). The design notes of single features are in [docs/design/](design/).
 
 ---
 
 ## Techniques
 
-A few HIDMaestro techniques that are not well documented elsewhere in the virtual controller space.
+Each section covers one mechanism: what Windows or a program expects, and what HIDMaestro does about it.
 
 ### Velocity Usage Descriptor Trick
 
@@ -24,7 +24,7 @@ Sony BT controllers (DualSense, DualSense Edge, DS4 BT) declare their input as a
 
 v1.3.5 makes the byte layout data: profile JSON declares `extendedReport` (input) and `extendedOutputReport` (output) blocks describing every field's type, byte position, and bit range. The SDK becomes a generic codec that walks the field list. Future profiles with vendor blobs (Switch Pro extended, vendor-specific wheels) add the JSON only: no SDK code changes per profile.
 
-The full Sony catalog ships with v1.3.5 data-driven blocks: DS5 BT (`dualsense-bt`, `dualsense-bt-full`, `dualsense-edge-bt`) gain both input + output (Report 0x31, 78-byte BT-format with `[0xA1,0x31]`/`[0xA2,0x31]` CRC32 prefixes); DS4 BT (`dualshock-4-v2-bt`) gets input + output (Report 0x11, `[0xA1,0x11]`/`[0xA2,0x11]` CRC32 prefixes); DS5 USB (`dualsense`, `dualsense-edge`) and DS4 USB (`dualshock-4-v1`, `dualshock-4-v1-full`, `dualshock-4-v2`) gain output blocks (Report 0x02 / Report 0x05; no CRC since USB is reliable). PadForge can drive any of them via `HMOutputEncoder.Encode(profile, fields)` without inline byte-packing.
+Every Sony profile carries such blocks. The Bluetooth DualSense profiles (`dualsense-bt`, `dualsense-bt-full`, `dualsense-edge-bt`) have input and output in report 0x31, 78 bytes with a CRC32 over the prefix `[0xA1,0x31]` or `[0xA2,0x31]`. The Bluetooth DualShock 4 (`dualshock-4-v2-bt`) has both in report 0x11, with the prefixes `[0xA1,0x11]` and `[0xA2,0x11]`. The USB DualSense (`dualsense`, `dualsense-edge`) and DualShock 4 (`dualshock-4-v1`, `dualshock-4-v1-full`, `dualshock-4-v2`) have output in report 0x02 and 0x05, without a CRC. PadForge can drive any of them via `HMOutputEncoder.Encode(profile, fields)` without inline byte-packing.
 
 ```jsonc
 "extendedReport": {
@@ -71,7 +71,7 @@ Where a profile written for 1.x left a key out and got a behavior, the key is re
 
 Every normalized value the SDK writes, on the descriptor path, the XUSB slice, the codec, both Switch packers and the output encoder, is `min + RoundHalfEven(v' x (max - min))` in double, where `v'` is the clamped input or 1 minus it for an inverted field (`WireArith`). Truncation sent a value a consumer normalized from a raw count back one count low on 32,895 of the 65,536 values of a 0..65535 axis and on 252 of 256 XInput trigger bytes. `arith_roundtrip_check` (S90) sends every raw value of every catalog conversion through the SDK's own code and requires it back. A NaN writes the field's resting value, 0.5 for a stick or a centered axis and 0 for a trigger, and never falls through to the key a slot reads when the first is absent. A stick the consumer leaves unwritten rests at its center: the report builder rests the axes the profile's layout names as sticks at 0.5, and every other axis as before, 0.5 when signed and 0 when not. `axisCenters` gives a descriptor-path axis the wire value it carries at 0.5, with two slopes computed at create and the distance from the center rounded once, so 0.5 and PadForge's 32768 / 65535 both land on it: 0x7F on `amazon-luna-usb` and 0x7FFF on `amazon-luna-ble`, where SDL's Luna driver reads zero (`SDL_hidapi_luna.c`). Through float normalization a consumer gets 64 or 65 values just above a 16-bit center back one count low.
 
-DS4 Bluetooth vibration through the browser Gamepad API is fixed in v1.3.5 by setting the device's `HidD_GetAttributes` `VersionNumber` to 0: the value Chromium's `DualShock4Controller::BusTypeFromVersionNumber` checks for the BT-format report header. Pre-v1.3.5 the SDK hardcoded `0x0100` (USB), Chromium picked the wrong wire layout, and the rumble bytes never reached the device. Profiles can now override `versionNumber` in JSON; `dualshock-4-v2-bt.json` ships with `0`. Steam Input never used this gate so v1.3.5 doesn't change Steam behavior either way.
+Chromium tells a DualShock 4 on Bluetooth from one on USB by the `VersionNumber` of `HidD_GetAttributes` (`DualShock4Controller::BusTypeFromVersionNumber`): 0 is Bluetooth, and 0x0100 is USB. A profile sets it with `versionNumber`, and `dualshock-4-v2-bt.json` has 0, so vibration from the browser arrives in the Bluetooth report format.
 
 The HID device a profile presents can carry other attributes than the device itself. Windows' GIP driver makes the HID device of every wired Xbox One and Series pad as 045E:02FF, version 0, "Controller (Xbox One For Windows)", whatever the pad's own PID. Since 2.4.1 a profile says so with `hidPid`, `hidVersionNumber` and `hidProductString`, and the eight wired Xbox One and Series profiles do. On UMDF2 the SDK writes them as the controller's `ProductId`, `VersionNumber` and `ProductString`, which the driver reports from `IOCTL_HID_GET_DEVICE_ATTRIBUTES` and `IOCTL_HID_GET_STRING`, so XInput, DirectInput, hidapi and SDL read what they read from a real pad. The device node's hardware ID keeps `pid` or `driverPid`, and xinputhid binds there as before. On both backends the joy.cpl name and the GameInput table are keyed by the HID device's PID, the key DirectInput, Game Controllers and GameInput read. On USB/IP Windows' own drivers make the HID device, so the GIP form keeps `hidPid` for those keys alone. One reader stays apart: Windows.Gaming.Input reads the HID device's IDs on UMDF2 and reports 02FF there, where on USB/IP it reports the GIP device's, the pad's own PID.
 
@@ -132,11 +132,11 @@ On the USB/IP backend a Bluetooth profile's device sits on a USB port, and a rea
 
 On USB/IP Windows' own drivers bind the device as they bind the real one, and the USB/IP pins equal a real device's reading where a record of one exists (`real-devices.txt`, the Xbox Series pad over Bluetooth LE). UMDF2 reads differently in six ways:
 
-- hidapi names no bus for the 192 USB profiles. The UMDF2 node is root-enumerated, or for a mouse since 2.4.3 a software device, and carries no USB compatible ID. SDL reports those pads as USB on both backends.
+- hidapi names no bus for 199 USB profiles. The UMDF2 node is root-enumerated, or for a mouse since 2.4.3 a software device, and carries no USB compatible ID. SDL reports those pads as USB on both backends.
 - Windows.Gaming.Input shows the profile's product name for 92 profiles. The SDK gives the UMDF2 HID child that name, where a USB device's child keeps Windows' own description.
 - SDL's DirectInput name of 55 profiles carries no manufacturer. The UMDF2 driver answers a manufacturer string request with the product string.
 - The ten Xbox 360 profiles read HID version 0100 and XInput revision 0110. On USB/IP xusb22 makes the HID device, with version 0000, the revision of the pad's own descriptor and xusb22.inf's name.
-- The seven wired Xbox One and Series profiles keep their own IDs and name on the HID device. On USB/IP Windows' GIP driver makes it 045E:02FF, as for a real pad on a cable.
+- The seven wired Xbox One and Series profiles read 045E:02FF to Windows.Gaming.Input. On USB/IP it reads the pad's own IDs from the GIP device. The HID device, XInput and SDL read 045E:02FF on both, as for a real pad on a cable, because Windows' GIP driver makes that device and the profiles carry its IDs for UMDF2 (`hidPid`).
 - The five Bluetooth Xbox profiles read wired to XInput and Windows.Gaming.Input. On UMDF2 xinputhid sits on the HID child, the arrangement of a pad on a cable. On USB/IP it sits on the device's own node, as on a real Bluetooth pad's, and both report the pad wireless. A program that needs the wireless reading on x64 creates the controller with `HMBackend.Usbip`.
 
 ### &IG_ Enumerator Trick
@@ -173,7 +173,7 @@ WGI (`Windows.Gaming.Input.dll`) admits devices into its provider graph through 
 
 HIDMaestro's XUSB companion (`SWD\HIDMAESTRO\<token>`) runs under the System class `{4d36e97d-...}`. That class is not on the pass-list, so before this work WGI silently skipped the companion despite it publishing the XUSB device interface: Chromium's `put_Vibration` went nowhere for Xbox 360 Wired.
 
-The fix writes the string `"xinputhid"` to the companion's `UpperFilters` registry value via the INF's `HKR` AddReg. `xinputhid.sys` is a HID-class filter, so it never actually attaches to the System-class companion; the string sits inert in the registry and WGI's wstring compare passes anyway. The companion enters WGI via the XUSB dispatch path, and `IOCTL_XUSB_SET_STATE` starts reaching the driver with real motor bytes on `put_Vibration`.
+The fix writes the string `"xinputhid"` to the companion's `UpperFilters` registry value via the INF's `HKR` AddReg. `xinputhid.sys` is a HID-class filter, so it never attaches to the System-class companion. The string stays in the registry, where WGI's comparison finds it. The companion enters WGI via the XUSB dispatch path, and `IOCTL_XUSB_SET_STATE` starts reaching the driver with real motor bytes on `put_Vibration`.
 
 The same string gets written per-instance to the HID parent by `DeviceOrchestrator` for XUSB-companion profiles only. That second write blocks WGI's `HidClient::CreateProvider` from synthesizing a duplicate HID-backed Gamepad for the same logical controller, so WGI shows exactly one Gamepad with live input and working vibration instead of two pads splitting the responsibilities.
 
@@ -185,11 +185,11 @@ The companion's other two replies share one header rule: a two-byte XUSBVersion 
 
 Pre-fix, HIDMaestro created its devnodes via `SetupDiCreateDeviceInfoW` under `ROOT\`: the standard root-enumerated path. Windows assigns the null-sentinel ContainerID `{00000000-0000-0000-FFFF-FFFFFFFFFFFF}` to ROOT-enumerated devices unless overridden, and the SetupAPI path provides no way to override it.
 
-Ghidra decomp of `xinput1_4.dll` on Win11 26200 traced the consequence. `FUN_18000de2c` returns 1 when ContainerID matches the null sentinel OR when HardwareIds contains the literal `XINPUT_EMBEDDED_DEVICE` substring. Caller `FUN_18000c728` at `0x18000C8AE` does `test al, al; jne → or dword ptr [rbx], 4`, setting bit 2 on the device struct. `FUN_18000f85c`'s fallback allocator at `0x18000F9C3-C7` skips internal slot 0 for bit-2 devices when Feature Manager flag `0x39EB83D` is on; `FUN_18000f178` then promotes the first bit-2 slot to "primary" and the query-time swap at `FUN_18000f08c` surfaces an empty slot 1 to consumers.
+Ghidra decomp of `xinput1_4.dll` on Win11 26200 traced the consequence. `FUN_18000de2c` returns 1 when ContainerID matches the null sentinel OR when HardwareIds contains the literal `XINPUT_EMBEDDED_DEVICE` substring. Caller `FUN_18000c728` at `0x18000C8AE` does `test al, al; jne → or dword ptr [rbx], 4`, setting bit 2 on the device struct. `FUN_18000f85c`'s fallback allocator at `0x18000F9C3-C7` skips internal slot 0 for bit-2 devices when Feature Manager flag `0x39EB83D` is on. `FUN_18000f178` then promotes the first bit-2 slot to "primary" and the query-time swap at `FUN_18000f08c` surfaces an empty slot 1 to consumers.
 
 The fix is a one-line API switch: use `SwDeviceCreate(pContainerId = real-per-controller-GUID, ...)` instead of `SetupDiCreateDeviceInfoW`. The SwDevice API takes an explicit container GUID, and every controller has its own, the same on each life (`DeviceIdentity.ContainerId`). Without an identity key it is `{48494430-4D41-4553-5452-4F000000<idx:X4>}`, ASCII `HID0MAESTRO` and the 16-bit controller index. Since v1.8.0 a key gives `{48494430-4D41-4553-<hash>}`, whose last eight bytes are the key's 64-bit hash. `de2c` returns 0, bit 2 stays clear, slot allocator fills 0..3 contiguously.
 
-The xinputhid-path profiles (Xbox Series BT etc.) moved fully to `SWD\HIDMAESTRO_VID_<vid>_PID_<pid>&IG_00\` because the SwDevice path is the only reliable way to inject a real ContainerID. Since 2.4.2 the Bluetooth ones are under their transport's segment instead, with `&IG_00` at its end (issue #80). The non-xinputhid Xbox path keeps its main HID device on `ROOT\VID_*&PID_*&IG_00\` (existing INF binding) and moves only the XUSB companion to `SWD\HIDMAESTRO\`. On the xinputhid path the one parent and its HID child are in the controller's container. On the non-xinputhid path the two devnodes are in different ones: the ROOT-enumerated main keeps the null-sentinel container `{00000000-0000-0000-FFFF-FFFFFFFFFFFF}` because SetupAPI provides no override, while its companion carries the per-controller HIDMAESTRO container (measured on 26200, issue #59). No consumer that dedups on container can relate that pair; keeping the 360 family to one WGI entity rests on the xinputhid tripwire instead. Since 2.4.3 a mouse's parent is a software device too, because Windows drops left clicks of a mouse in the null-sentinel container (issue #81, see Keyboards and Mice).
+The xinputhid-path profiles (Xbox Series BT etc.) moved fully to `SWD\HIDMAESTRO_VID_<vid>_PID_<pid>&IG_00\` because the SwDevice path is the only reliable way to inject a real ContainerID. Since 2.4.2 the Bluetooth ones are under their transport's segment instead, with `&IG_00` at its end (issue #80). The non-xinputhid Xbox path keeps its main HID device on `ROOT\VID_*&PID_*&IG_00\` (existing INF binding) and moves only the XUSB companion to `SWD\HIDMAESTRO\`. On the xinputhid path the one parent and its HID child are in the controller's container. On the non-xinputhid path the two devnodes are in different ones: the ROOT-enumerated main keeps the null-sentinel container `{00000000-0000-0000-FFFF-FFFFFFFFFFFF}` because SetupAPI provides no override, while its companion carries the per-controller HIDMAESTRO container (measured on 26200, issue #59). No program that groups devices by container can relate that pair. The xinputhid tripwire keeps the 360 family to one WGI entity instead. Since 2.4.3 a mouse's parent is a software device too, because Windows drops left clicks of a mouse in the null-sentinel container (issue #81, see Keyboards and Mice).
 
 The underscore between VID and PID in the gamepad-companion enumerator (`HIDMAESTRO_VID_045E_PID_02FF&IG_00`, not `...VID_045E&PID_02FF...`) avoids a Windows PnP edge case in which any SWD enumerator name matching the substring `VID_*&PID_*&IG_*` registers in the registry but never enumerates as a live devnode. The LE Bluetooth segment has a revision and an address between the PID and `&IG_00`, and it enumerates. The `&IG_00` suffix is preserved because the HID child inherits its parent's enumerator name as the first segment of its instance path, and HIDAPI/SDL3/Chromium all blocklist `&IG_` substrings to avoid duplicating XInput-claimed devices.
 
@@ -599,7 +599,7 @@ Programs built on 1.x must move to 2.0.0. The 2.0.0 driver takes precedence: a 2
 
 ### The usbip-win2 Install
 
-The SDK installs usbip-win2's host controller from the signed package it carries (`usbip2_ude.inf`, `.sys` and `.cat`) and never runs usbip-win2's installer, which adds the root-hub filter and restarts every USB root hub doing it. Where no host controller is present it registers a `ROOT\USB` devnode with the hardware IDs `ROOT\USBIP_WIN2\UDE` and `ROOT\HIDMAESTRO_UDE`, as `devnode.exe install` does (`userspace/devnode/main.cpp` lines 232-295), under the PnP lock, then puts the package on it through `hmswd force-driver`, out of process with a 90 s timeout. A driver install that fails outright removes the devnode again. One that times out keeps the devnode and its record. When the driver binds afterward, the next composite create finds the transport answering and records the package, when it is of the release the record names and usbip-win2's Apps entry is as the install found it. Another program's package bound to the devnode is never recorded as HIDMaestro's. When it does not, or when a process was killed between the registration and the driver, the devnode stays driverless with HIDMaestro's owner token, and the next composite create installs the package on it again, provided no other host controller is present, since the install goes by hardware id. It adds no Apps entry, program folder, scheduled task, shortcut or VC++ runtime, and writes `HKLM\SOFTWARE\HIDMaestroUsbip`, the install record a full removal reads: the devnode, the owner token written on it, the packages the driver store held before, the published INF, the package's whole DriverVer value, the version, the time and the SDK version. Handheld Companion and VIIPER look for the Apps entry HIDMaestro's install does not write and run usbip-win2's installer, which adds the filter and a second host controller (docs/design/coexistence.md, "The usbip-win2 install").
+The SDK installs usbip-win2's host controller from the signed package it carries (`usbip2_ude.inf`, `.sys` and `.cat`) and never runs usbip-win2's installer, which adds the root-hub filter and restarts every USB root hub doing it. Where no host controller is present it registers a `ROOT\USB` devnode with the hardware IDs `ROOT\USBIP_WIN2\UDE` and `ROOT\HIDMAESTRO_UDE`, as `devnode.exe install` does (`userspace/devnode/main.cpp` lines 232-295), under the PnP lock, then puts the package on it through `hmswd force-driver`, out of process with a 90 s timeout. A driver install that fails outright removes the devnode again. One that times out keeps the devnode and its record. When the driver binds afterward, the next composite create finds the transport answering and records the package, when it is of the release the record names and usbip-win2's Apps entry is as the install found it. Another program's package bound to the devnode is never recorded as HIDMaestro's. When it does not, or when a process was killed between the registration and the driver, the devnode stays driverless with HIDMaestro's owner token, and the next composite create installs the package on it again, provided no other host controller is present, since the install goes by hardware id. It adds no Apps entry, program folder, scheduled task, shortcut or VC++ runtime, and writes `HKLM\SOFTWARE\HIDMaestroUsbip`, the install record a full removal reads: the devnode, the owner token written on it, the packages the driver store held before, the published INF, the package's whole DriverVer value, the version, the time and the SDK version. A program that looks for usbip-win2's Apps entry finds none, since HIDMaestro's install does not write it, and runs usbip-win2's installer, which adds the filter and a second host controller (docs/design/coexistence.md, "The usbip-win2 install").
 
 usbip-win2's root hub filter (`drivers/ude_filter`, `usbip2_filter.sys`) answers the hub's QueryBusTime with `KeQueryInterruptTime` when the stack below it fails the call (`query_interface.cpp`), and tells the host controller about each SELECT_CONFIGURATION and SELECT_INTERFACE. Without it, Windows' USB audio driver takes a USB/IP speaker stream in 20 ms pairs. A shared-mode render's padding alternated 1056 and 96 frames at its 10 ms events without the filter, and read 576 at every event with it, on the same hub ([#76](https://github.com/hifihedgehog/HIDMaestro/issues/76)). The vendor INF adds the filter to every USB 3 root hub (`usbip2_filter.inf`, AddFilter on `USB\ROOT_HUB30`), which restarts each one. The SDK writes the pinned `usbip2_filter.sys`, checked against `UsbipPackage.json`, to `System32\drivers\HIDMaestroUsbipFilter_<hash>.sys`, where `<hash>` is the first eight hex digits of its SHA-256, creates an on-demand kernel driver service, `HIDMaestroUsbipFilter`, for it, and lists that service in the UpperFilters of its own host controller's root hub alone (`CM_Set_DevNode_Registry_PropertyW`). The filter attaches only to a hub whose device belongs to `\Driver\usbip2_ude` (`device.cpp`, `is_above_vhci`). A hub that runs usbip-win2's own filter gets none of HIDMaestro's.
 
@@ -727,7 +727,7 @@ Every `DllImport` is a `LibraryImport`. A declaration that took a string or `cha
 
 ### Build Settings and Embedded Payloads
 
-The environment variables that build the SDK (`HMSkipArm64`, `HMSkipUsbip`, `HM_SDK_ROOT`, `HM_WDK_ROOT`, `HM_WDK_ROOT_ARM64`, `HM_WDK_VERSION`) are in the [README](../README.md#build-settings). `Resources\` is a cache that outlives a build, so a skip build in a tree that once built everything would still find ARM64 and USB/IP files there. The resource items therefore no longer come from globs over it. Each payload file is listed when the project is evaluated with the path the pre-build target stages it at and the name it is embedded under, and the target embeds exactly the files it staged for the settings in force. A glob was also evaluated before the target staged anything, which is why the SDK needed two builds on a fresh tree. It needs one now. `HMBuildInfo` reads the embedded resource names, so it describes the bytes held whatever the settings were, and `build_info_check` (S78) fails an official release build unless `IsComplete`.
+The environment variables that build the SDK (`HMSkipArm64`, `HMSkipUsbip`, `HM_SDK_ROOT`, `HM_WDK_ROOT`, `HM_WDK_ROOT_ARM64`, `HM_WDK_VERSION`) are in [Build and release](https://hidmaestro.org/docs/reference/build-and-release/). `Resources\` is a cache that outlives a build, so a skip build in a tree that once built everything would still find ARM64 and USB/IP files there. The resource items therefore no longer come from globs over it. Each payload file is listed when the project is evaluated with the path the pre-build target stages it at and the name it is embedded under, and the target embeds exactly the files it staged for the settings in force. A glob was also evaluated before the target staged anything, which is why the SDK needed two builds on a fresh tree. It needs one now. `HMBuildInfo` reads the embedded resource names, so it describes the bytes held whatever the settings were, and `build_info_check` (S78) fails an official release build unless `IsComplete`.
 
 Through v2.2.0 the SDK embedded the Windows SDK's signtool, with its side-by-side files, for x64 and ARM64, and the WDK's Inf2Cat with four libraries and its protected-files list, and ran them on the user's machine. HIDMaestro has no license to redistribute those files for that use, so 2.3.0 carries neither. `DriverCatalog` writes each catalog through `wintrust.dll`'s own catalog functions, the calls Inf2Cat's catalog library makes: `CryptCATOpen` for a version 2 catalog, `CryptCATPutCatAttrInfo` for HWID1 to HWIDn and OS, and per file `CryptSIPRetrieveSubjectGuidForCatalogFile`, then `CryptSIPCreateIndirectData` and `CryptCATPutMemberInfo` once for SHA-1 and once for SHA-256, with the attributes File and OSAttr, then `CryptCATPersistStore`. It reads the INFs for the member set and the hardware IDs as Inf2Cat does, and refuses what Inf2Cat refuses: an INF with no models section decorated for the target architecture, and a member outside the package folder. `AuthenticodeSigner` signs the binaries and each catalog through `mssign32.dll`'s `SignerSignEx2` with the certificate whose subject is exactly `CN=HIDMaestroTestCert`, the one HIDMaestro creates and the removal takes: SHA-256, the certificate chain in the signature, SpcSpOpusInfo and SpcStatementType (individual), no timestamp. signtool's `/n` matched the name anywhere in the subject. `driver_catalog_check` (S61) checks every catalog with its own ASN.1 reader. Where the kits are installed it compares the x64 and the ARM64 catalogs of the driver package and of a WinUSB package with Inf2Cat's, element for element, and elevated it signs the files of both architectures and compares each signature with signtool's byte for byte. The catalog no longer needs Inf2Cat's x64 .NET program, so the catalog step runs natively on ARM64.
 
@@ -831,14 +831,11 @@ User-Mode Test App
         └─ Handles GET_STATE/GET_CAPABILITIES/SET_STATE IOCTLs; returns
            29-byte WAIT_FOR_INPUT frames with state[9]=0x00 so WGI's
            XusbInputParser matches the Gamepad template's reportId=0
-
-Both INFs set `UmdfHostProcessSharing = ProcessSharingDisabled`, so every
-device instance gets its own WUDFHost process (~8 MB RSS, ~10 threads).
-With 6 simultaneous controllers that's 8 per-instance hosts in place of
-the default 1 shared host. The per-controller IO paths run in parallel
-instead of serializing through one host's thread pool; idle CPU stays
-near zero and peak throughput scales with controller count.
 ```
+
+Both INFs set `UmdfHostProcessSharing = ProcessSharingDisabled`, so every device has a `WUDFHost.exe` of its own, with about 2 MB of private memory. Six controllers, two of them with an XUSB companion, run in eight processes. Their input runs in parallel, and a worker with nothing to do sleeps.
+
+[Shared memory protocol](https://hidmaestro.org/docs/reference/shared-memory-protocol/) has all seven sections and their events byte by byte.
 
 **Data flows:**
 - **DirectInput** ← HID READ_REPORT ← shared memory (combined Z + Vx/Vy in descriptor)
@@ -853,256 +850,129 @@ near zero and peak throughput scales with controller count.
 
 A common assumption is that virtual game controllers require kernel-mode drivers. Here's why UMDF2 works:
 
-- **HID class driver is already in the kernel.** Windows ships `mshidumdf.sys` which acts as a kernel-mode HID minidriver proxy. Our UMDF2 DLL runs in user mode but the HID class stack sees a real HID device.
+- **HID class driver is already in the kernel.** Windows ships `mshidumdf.sys`, the kernel-mode side of a HID minidriver. Our UMDF2 DLL runs in user mode but the HID class stack sees a real HID device.
 - **XInput discovery uses device interfaces, not bus type.** `xinput1_4.dll` finds controllers through the XUSB device interface GUID. A UMDF2 driver can register this interface from user mode.
-- **GameInput reads HID reports, not driver internals.** WGI/GameInput reads from the HID preparsed data and report descriptors; it does not care whether the underlying driver is kernel or user mode.
+- **GameInput reads HID reports, not driver internals.** WGI/GameInput reads the HID preparsed data and report descriptors, which are the same for a kernel and a user mode driver.
 - **SDL3 and HIDAPI check device paths and attributes.** Bus type, VID/PID, and device path strings are all settable from user mode via SetupDI and CM APIs.
 
 The only things UMDF2 *cannot* do: create PDOs (Physical Device Objects) as children of a bus, or intercept internal kernel IOCTLs. HIDMaestro works around this by using a companion device for XUSB and root-enumerated or software device nodes for the HID stack.
 
-## Validation Results
+## Timing and Teardown
 
-Full per-profile results, device-tree dumps, HIDAPI enumeration logs, and timing characteristics.
+### Create and Dispose
 
-### Startup and Hot-Plug Timing
+Medians of 2.4.2 on a desktop PC with a Ryzen 9 9950X3D. The [performance page](https://hidmaestro.org/performance.html) compares each release with the one before on 20 paths.
 
-The figures in the table were measured on releases before v2.0.0. On the 2.0.0 release build, against v1.12.0 on one machine with logging off over 30 runs a mode, the medians are a DualShock 4 create in 217 ms against 467 ms, process start to the first controller in 553 ms against 725 ms, a DualShock 4 dispose in 59 ms against 72 ms and a DualSense composite dispose in 6 ms against 509 ms.
+| Operation | Median | 95% within |
+|---|---:|---:|
+| Process start to the first controller, a DualShock 4 | 472 ms | 490 ms |
+| `CreateController`, DualShock 4 | 176 ms | 193 ms |
+| `CreateController`, Xbox 360 | 417 ms | 434 ms |
+| `CreateController`, DualSense over USB/IP | 5.8 ms | 6.8 ms |
+| `Dispose`, DualShock 4 | 109 ms | 118 ms |
+| `Dispose`, Xbox 360 | 176 ms | 196 ms |
+| `Dispose`, DualSense over USB/IP | 9.6 ms | 25.6 ms |
 
-| Operation | Measured Time |
-|-----------|--------------|
-| Cold start (first run: cert + sign + install + create 1) | ~18s |
-| Warm start, single controller (drivers cached) | **~200ms** |
-| Warm start, 4 mixed controllers (2 BT + 2 Xbox 360 wired) | **~2.2-2.8s** |
-| Warm start, 6 mixed controllers (sequential) | **~3.5s** |
-| Single dispose: plain HID (DualSense, wheels, etc.) | **~80ms** |
-| Single dispose: Xbox 360 Wired (XUSB companion) | **~135 ms** (was ~5,700 ms pre-v1.3.1) |
-| Single dispose: Xbox Series BT (xinputhid + SwD parent) | **~500 ms** (was ~11 s pre-v1.3.1) |
-| Single create: Xbox 360 Wired | **~200-700 ms** (was 5-15+ s worst-case pre-v1.3.2) |
-| Single create: Xbox Series BT | **~150-600 ms** (was 5-15+ s worst-case pre-v1.3.2) |
-| 4-controller cleanup (batch path, removals overlapping before v2.0.0) | ~1.5 s |
-| 6-controller mixed cleanup (sequential) | ~3-4 s |
+A create over USB/IP returns once the device is attached. Windows builds its functions afterward.
 
-Cold start includes certificate creation, signing, catalog generation, driver package installation, and device creation. This only happens on first run or after SDK updates. Warm start uses event-driven polled waits that exit as soon as PnP is ready. Fixed sleeps remain only in failure retries and one drain: an SWD create that times out retries after 1.5 s and then 3 s, a package removal retries every 500 ms while the package is in use, and a cleanup that signals a controller's stop events sleeps 500 ms once to let the driver hosts drain. That cleanup also runs inside a process's first create, through the reclaim of ended programs, and at exit. Controllers are independently disposable: removing one does not disturb the others.
+A create on UMDF2 ends with three waits, and each one ends when its condition holds: the HID child exists (`WaitForHidChild`, 10 s at most), Windows has started it (`WaitForDeviceStarted`, 5 s), and an Xbox controller has its XInput slot (`WaitForXInputSlotClaim`, 0.5 s). The last one is short because xinputhid publishes a slot within 100 ms or not at all. A controller without a slot works through every other interface.
 
-**Same-boot run-to-run consistency:** every launch matches the fresh-boot Phase-1 timing. The earlier regression where subsequent same-boot runs took 65s (and lost XInput visibility for the XUSB-companion path) came from reconnecting to a half-removed software device; the handle-lifetime teardown removed the cause, and since v1.8.0 every life reuses one fixed instance name. See Techniques: Stable Device Identity.
+`InstallDriver` takes 40 to 60 ms when the installed driver matches. A first install signs the binaries, writes and signs the catalogs and adds the packages. Nothing runs `pnputil /scan-devices`, which does nothing for these INFs.
 
-**Per-step install breakdown** (visible in stdout when `HMContext.InstallDriver` runs): extract ~20ms · remove old packages ~100ms · sign ~130ms · generate catalogs ~840ms (the largest single step, AV-sensitive) · install drivers ~580ms · total ~1.7s on a clean machine. On corporate workstations with hundreds of devices in the PnP tree, total install can stretch to 5-20s; HIDMaestro doesn't run `pnputil /scan-devices` (it's a no-op for our INFs and was the largest variable contributor).
+`HMContext.Dispose()` and `DisposeControllersInParallel(controllers, perControllerCallback)` run each controller's teardown on its own thread and the system-wide HID orphan sweep once at the end. The PnP lock lets one removal run at a time (Registrations and Removals), so the whole takes about the sum of the removals. Six controllers, two of them with an XUSB companion, left in 1.6 s on a Lenovo Legion Pro 7 with 2.4.3. A callback that throws stops nothing: every controller is disposed, the sweep runs, and the exceptions come out afterward in one `AggregateException`, with one controller as with many. A single `HMController.Dispose()` returns only when its devices are gone, because the next create may use the same slot.
 
-**Batch teardown:** `HMContext.Dispose()` and the public `DisposeControllersInParallel(controllers, perControllerCallback)` run each controller's teardown on its own thread and the system-wide HID orphan sweep once at the end instead of per controller. Since v2.0.0 every devnode removal holds the PnP lock (Registrations and Removals), so the removals run one at a time and the wall clock is about the sum of the controllers' removals. The batch path still saves the per-controller orphan sweeps. A `perControllerCallback` that throws stops nothing: every controller is disposed, the orphan sweep runs, and the exceptions come out afterward in one `AggregateException`, with one controller as with many. Before v2.0.0, with the removals overlapping, four to six mixed controllers took 1.5 to 4 s. This release's figure has not been measured. Live profile-switch (single `HMController.Dispose()` mid-session) stays synchronous because slot-allocation determinism requires the old devnode fully gone before the new one is created.
+`InstallDriver` and a process's first create remove the devices of programs that have ended and leave those of running programs alone. `HMContext.RemoveAllVirtualControllers()` is the same sweep as a call. A program that exits without a dispose has its devices removed by the SDK's exit handler.
 
-**Self-healing on init:** `HMContext.InstallDriver` sweeps the devices of programs that have exited before it deploys, so orphans left by a prior crashed session are cleaned up before the new install runs, and it leaves the controllers of running programs alone. The same sweep is public as `HMContext.RemoveAllVirtualControllers()` for consumers who want explicit defensive cleanup (e.g. on app exit). In normal operation, individual `HMController.Dispose()` is sufficient, and a program that exits without disposing has its devices removed by the SDK's exit handler.
+### Device Trees
 
-### Profile Architecture Groups and Teardown Timing
+What a removal costs depends on the drivers in the device stack, since each one takes part in Windows' query, handle release and notification. A dispose first asks Windows to remove a device under `ROOT` as Safely Remove Hardware asks. Only when a program refuses does the driver fail the device. Windows then removes it and its HID children by surprise removal, which no open handle can veto. The profiles fall into three groups on UMDF2.
 
-Disposal speed depends on which kernel-side drivers are in the device stack. Each additional driver in the stack adds its own PnP query-remove handshake, handle release, and notification cascade. Since v2.0.0 a dispose first asks Windows to remove a device under `ROOT` as Safely Remove Hardware asks, and only when a program refuses does the driver fail the device, so Windows removes it and its HID children by surprise removal, which no open handle can veto. HIDMaestro profiles fall into three architecture groups with dramatically different teardown characteristics:
+#### Plain HID
 
-#### 1. Plain HID: generic gamepads, wheels, HOTAS, flight sticks (~200ms)
-
-Profiles with no XInput presentation. Includes DualSense, DualShock 4, all Logitech wheels, Thrustmaster HOTAS, flight sticks, pedals, arcade sticks, and most of the 344-profile catalog.
+Every profile without an XInput presentation: PlayStation and Nintendo controllers, wheels, flight sticks, pedals, arcade sticks, keyboards and mice.
 
 ```
-ROOT\HIDClass\HM_0000               ← our UMDF2 driver (mshidumdf host)
-  └─ HID\HIDCLASS\1&hash&0&0000     ← raw HID PDO, no upper filter; the
-                                       prefix is the identity's, written
-                                       before registration
+ROOT\HIDClass\HM_0000                    HIDMaestro's driver, hosted by mshidumdf
+└─ HID\HIDCLASS\1&hash&0&0000            HID child, no filter
 
-SWD\VID_046D&PID_C08B\HM_0000       ← a mouse since 2.4.3, same driver
-  └─ HID\VID_046D&PID_C08B\1&hash&0&0000
+SWD\VID_046D&PID_C08B\HM_0000            a mouse, the same driver
+└─ HID\VID_046D&PID_C08B\1&hash&0&0000   HID child, no filter
 ```
 
-**Lightest stack.** The dispose's removal query takes the ROOT parent and its HID children, or, when a program refuses it, the driver fails the parent and Windows removes the tree by surprise removal. The removal that follows takes the parent's record. No XUSB companion device, no Microsoft upper filter. A DualShock 4 creates in 217 ms and disposes in 59 ms at the median on the 2.0.0 release build. A mouse's dispose closes its software device instead, with no removal query, and Windows keeps the parent's record.
+The removal query takes the parent and its HID children, or the driver fails the parent and Windows removes the tree. The removal that follows takes the parent's record. A mouse, and a keyboard with a mouse collection, has a software device as its parent since 2.4.3. Its dispose closes that device without a query, and Windows keeps the record. The child's prefix is the identity's, written before the registration (Stable Device Identity Across Lives).
 
-#### 2. Non-xinputhid Xbox: Xbox 360 Wired (~135ms post-v1.3.1)
+#### Xbox 360 Family
 
-Profiles whose `xinput` block names `"xusbCompanion"`, the Xbox 360 family. XInput is delivered via a separate SWD-enumerated XUSB companion device running `HMXInput.dll`. WGI dispatch also runs through that companion, admitted by the xinputhid UpperFilter tripwire described in Techniques.
+Profiles whose `xinput` block names `"xusbCompanion"`. XInput reads a second device, the XUSB companion.
 
 ```
-ROOT\VID_045E&PID_028E&IG_00\HM_0000 ← our UMDF2 driver (main HID device)
-  │                                    UpperFilters += "xinputhid" per-instance
-  │                                    (in the SetupDi property state BEFORE
-  │                                    DIF_REGISTERDEVICE, plus one deliberate
-  │                                    devnode restart after the companion
-  │                                    exists: WGI only honors the tripwire on
-  │                                    a RE-arrival, never at first arrival,
-  │                                    measured both ways on 26200 - issue #59)
-  │                                    (SDK-written; blocks WGI from building
-  │                                    a second HID-backed Gamepad for this
-  │                                    logical controller)
-  └─ HID\VID_045E&PID_028E&IG_00\... ← HID child (raw PDO, input.inf)
-SWD\HIDMAESTRO\HM_0000               ← XUSB companion (HMXInput.dll)
-  │                                    SwDeviceCreate, System class, explicit
-  │                                    per-controller ContainerID (shared with
-  │                                    main HID for xinput1_4 dedup).
-  │                                    UpperFilters = "xinputhid" from INF
-  │                                    (admits the companion to WGI's XUSB
-  │                                    dispatch; xinputhid.sys does not
-  │                                    actually attach, wrong device class).
-  │                                    `HM_0000` = the identity token, the
-  │                                    same on every life of this controller.
-  └─ XUSB interface → XInput slot + WGI Gamepad (one entry, live input +
-                                     working put_Vibration on Chromium)
+ROOT\VID_045E&PID_028E&IG_00\HM_0000     HIDMaestro's driver, UpperFilters "xinputhid"
+└─ HID\VID_045E&PID_028E&IG_00\...       HID child (input.inf)
+
+SWD\HIDMAESTRO\HM_0000                   XUSB companion (HMXInput.dll), class System,
+└─ XUSB interface {EC87F1E3-...}         UpperFilters "xinputhid"
 ```
 
-**Medium stack, fast on both sides post-v1.3.2.** Two device trees to tear down. The XUSB companion runs its own WUDFHost instance hosting `HMXInput.dll`, which needs its own PnP release cycle. v1.3.1's SwD-first ordering brought disposal to ~135 ms (down from ~5,700 ms). v1.3.2's `WaitForXInputSlotClaim` 500 ms cap brought worst-case creation to ~700 ms (typical ~200 ms). Round-trip create + dispose is ~350-850 ms.
+The companion holds the XInput slot and the one Gamepad of Windows.Gaming.Input. The INF writes its `UpperFilters` string, and the SDK writes the one on the HID parent (xinputhid UpperFilter Tripwire). The parent's string goes into the property state before `DIF_REGISTERDEVICE`. Windows.Gaming.Input honors it only when a device arrives again, never at the first arrival, so the SDK restarts the parent once after the companion exists ([#59](https://github.com/hifihedgehog/HIDMaestro/issues/59)). The companion carries the controller's own ContainerID, and the parent under `ROOT` keeps Windows' null container (SWD Migration).
 
-#### 3. xinputhid Xbox: Xbox Series X|S Bluetooth (~500ms post-v1.3.1)
+The companion's driver registers its only device interface when it starts (`companion.c`, `WdfDeviceCreateDeviceInterface`), as xusb22.sys does, and only for a controller whose answers it holds. The INF adds none, as xusb22.inf adds none: an `AddInterface` there fails the install of a companion whose instance has carried the interface before (`DIF_INSTALLINTERFACES`, 0xE0000225). A second interface would give Windows.Gaming.Input a second provider and a second Gamepad.
 
-Profiles with `driverMode: "xinputhid"`. These match `xinputhid.inf [GIP_Hid]` by hardware ID (`HID\VID_045E&PID_0B13&IG_00`), which binds Microsoft's `xinputhid.sys` as an upper filter on the HID child. xinputhid provides XInput delivery + 16-button descriptor synthesis natively: no XUSB companion needed, single Device Manager entry.
+A dispose removes the companion first, then the HID parent.
+
+#### Xbox One, Series, Elite and Adaptive
+
+Profiles with `driverMode: "xinputhid"`. Their hardware ID matches `xinputhid.inf`, which puts Microsoft's `xinputhid.sys` on the HID child. That filter supplies XInput and the 16-button descriptor, so there is no companion.
 
 ```
 SWD\{00001812-...}&Dev&VID_045e&PID_0b13&REV_0523&000000000000&IG_00\HM_0000
-  │                                  ← our UMDF2 driver via SwDeviceCreate
-  │                                    (mshidumdf host). Explicit non-sentinel
-  │                                    ContainerID closes the slot-1-skip
-  │                                    bit-2 path in xinput1_4!FUN_18000de2c.
-  │                                    The segment is a real pad's, with
-  │                                    zeros for the address (issue #80).
-  │                                    `&IG_00` retained because the HID
-  │                                    child inherits this name and HIDAPI/
-  │                                    SDL3/Chromium substring-match `&IG_`.
-  └─ HID\{00001812-...}&Dev&VID_045e&PID_0b13&REV_0523&000000000000&IG_00\...
-        │                            ← HID child (xinputhid.inf, xinputhid
-        │                              upper filter)
-        ├─ xinputhid.sys              ← Microsoft inbox kernel filter
-        ├─ XInput delivery (internal)
-        └─ 16-button HID synthesis
+│                                        HIDMaestro's driver, a software device
+└─ HID\{00001812-...}&Dev&VID_045e&PID_0b13&REV_0523&000000000000&IG_00\...
+                                         HID child, upper filter xinputhid.sys
 ```
 
-**Both sides fast post-v1.3.2.** xinputhid is a Microsoft inbox kernel filter driver. Pre-v1.3.1 *teardown* went through the full PnP query-remove → class installer → filter unload chain on every Dispose because `DeviceManager.RemoveDevice` removed HID children before the SwD parent (each child's `WaitForDeviceRemoval` then timed out at 2,000ms because the children couldn't unwind while the parent's HSWDEVICE refcount was still held). v1.3.1 closes the SwD parent first via `SwdDeviceFactory.Remove` and blocks on `CM_NOTIFY_ACTION_DEVICEINSTANCEREMOVED`; the children cascade automatically once the kernel releases the parent. Disposal ~500ms.
+This is a Bluetooth LE pad. The first segment is a real pad's, with zeros for the address ([#80](https://github.com/hifihedgehog/HIDMaestro/issues/80)), and `&IG_00` stays because the HID child inherits the name, and hidapi, SDL and Chromium look for `&IG_` in it. A wired pad's parent is `SWD\HIDMAESTRO_VID_045E_PID_02FF&IG_00\HM_0000`.
 
-v1.3.2 fixes the *creation* side too. `SetupController` runs three wait budgets after `CreateGamepadCompanion`: `WaitForHidChild` (10 s), `WaitForDeviceStarted` (5 s), and `WaitForXInputSlotClaim` (15 s pre-v1.3.2, **500 ms** post). The slot-claim wait was the dominant cost: distribution is bimodal (xinputhid publishes the slot in <100 ms when healthy, never publishes when xinputhid's allocator is in a stuck state: kernel state issue, prior-session residue), so the prior 15 s budget burned the full duration on every stuck case. PadForge users observed 13-14 s freezes on a single Xbox Series BT create when this hit. The 500 ms cap sits ~5x above the slowest observed healthy claim (giving slow-but-working cases full headroom) and degrades the stuck case to a near-imperceptible pause. Controller stays functional via DI/HIDAPI/Browser/WGI when XInput doesn't pick it up; XInput consumers see the slot appear lazily on their next poll cycle. Creation latency for Xbox Series BT is ~150 ms healthy / ~600 ms worst case post-fix.
+#### Software Devices Go Parent First
 
-#### SwD-first removal ordering (v1.3.1)
+A software device lives as long as the helper's `HSWDEVICE` handle. Its children cannot finish leaving while the parent holds that handle, so `DIF_REMOVE` on a child first only waits for its timeout. For every parent under `SWD\` the SDK closes the handle first (`SwdDeviceFactory.Remove`) and waits for `CM_NOTIFY_ACTION_DEVICEINSTANCEREMOVED` on the parent. The children leave with it, and the SDK then removes any that are left.
 
-Two of the three architecture groups (Xbox 360 Wired and Xbox Series BT) own a SwDevice-enumerated parent, and since 2.4.3 so does a mouse in the first group. SwDevice lifetimes are anchored to the HSWDEVICE handle, not the PnP devnode: children of a SwD parent cannot fully unwind their query-remove cascade until the parent's handle drops its kernel refcount. Pre-v1.3.1, `DeviceManager.RemoveDevice` issued `DIF_REMOVE` on every HID child first (each followed by a 2,000ms `WaitForDeviceRemoval` that timed out because the parent was still holding the lifetime lock), then closed the SwDevice handle. Net cost: ~5,700ms for Xbox 360 Wired, ~11,000ms for Xbox Series BT, scaling worse with more children.
+The wait depends on the size of `CM_NOTIFY_FILTER`, which is 416 bytes. `CM_Register_Notification` refuses any other size with `CR_INVALID_DATA`, and every wait would then return at once. S57 checks in 30 quick cycles that no XInput slot reads connected after a dispose has returned.
 
-v1.3.1 inverts the order: for any `SWD\` parent, close the SwDevice handle FIRST via `SwdDeviceFactory.Remove`, block on `CM_NOTIFY_ACTION_DEVICEINSTANCEREMOVED` for the parent (so callers know the kernel has actually propagated removal, not just that the handle closed), then mop up any HID children that survived the cascade: usually none, because the SwD parent's release fires its children's removal in one cascade.
+A sweep that finds only the record of an old software device deletes the record and does not start the helper.
 
-Until October 2026 that block never happened. `CM_Register_Notification` refused the SDK's filter struct, declared at 432 bytes against the header's 416, with `CR_INVALID_DATA`, so every wait in `DeviceManager` returned at once and `WaitForDeviceRemoval` reported a device that was still present as not removed. Dispose went on while the SwD device was still leaving, and in 12 of 30 quick create-and-dispose cycles an Xbox 360 Wired controller's XInput slot read connected again 8 to 24 ms after Dispose returned, for about 15 ms. With the struct declared as the header defines it, the wait blocks until Windows reports the device gone. In those quick cycles Dispose took about 15 ms longer and no slot came back (S57 checks it). In create-and-dispose timing runs on five profiles, medians moved by no more than run-to-run noise.
+## Checking What Programs Read
 
-A second optimization in the same change: when a HIDMAESTRO sweep walks registry entries that exist only as PHANTOM (registry residue from prior sessions, no live devnode), skip the `hmswd.exe` SwDeviceCreate-reconnect roundtrip entirely. Saves ~50-75ms per stale entry and prevents creep across same-process recreation cycles.
+`HIDMaestroTest.exe emulate <profile-id> ...` creates controllers and moves their sticks and buttons. These tools read them back:
 
-#### Why this matters for consumers
+| What | Tool | How it reads |
+|---|---|---|
+| XInput slots, sticks and triggers | `scripts/verify.py` | `XInputGetState` of `xinput1_4.dll` |
+| DirectInput axes and buttons | `scripts/verify.py` | DirectInput 8 |
+| Identity and bus | `scripts/verify.py` | `hid.enumerate()` of hidapi |
+| Order of creation | `scripts/verify.py` | hidapi, by the serial number `HM-CTL-<index>` |
+| Windows.Gaming.Input | `scripts/verify.py` | `RawGameController` |
+| Browser Gamepad API | `scripts/verify.py` | `navigator.getGamepads()` in a small Edge or Chrome window. The script clicks in it, because a browser gives controllers only to a page someone has used. `--no-browser` leaves it out |
+| The same button in every interface | `scripts/multipad_check` | `build/multipad_check.exe --trigger` |
+| A real device's reports beside a virtual one's | `scripts/hid_capture` | `build/hid_capture.exe <vid> <pid>` |
+| Every reader's name for every profile | `test/probes/identity_fidelity_check` | Identity Readings per Backend |
 
-If your application needs fast profile switching (e.g. remapping a physical controller to a different virtual identity on the fly), the profile architecture group determines the user-perceived latency:
-
-- **Switching between plain HID profiles** (DualSense ↔ DualShock 4, or any non-Xbox pair): ~280 ms round trip (~80 ms dispose + ~200 ms create). Essentially instant.
-- **Switching to/from Xbox 360 Wired**: ~135 ms dispose (down from ~5,700 ms pre-v1.3.1) + ~200-700 ms create (slot-claim wait capped at 500 ms post-v1.3.2). Round-trip ~350-850 ms vs ~6.4 s pre-v1.3.1.
-- **Switching to/from Xbox Series BT**: ~500 ms dispose (down from ~11 s pre-v1.3.1) + ~150-600 ms create (slot-claim wait capped at 500 ms post-v1.3.2). Round-trip ~650-1,100 ms vs ~11+ s pre-v1.3.1. PadForge user-reported: virtually instantaneous create and swap.
-
-### Tool Output Logs
-
-<details>
-<summary>HIDAPI enumeration: Xbox 360 Wired (click to expand)</summary>
-
-```
-VID=0x045E PID=0x028E
-  Product: Controller (XBOX 360 For Windows)
-  Usage: page=0x0001 usage=0x0005
-  Bus type: 1 (USB)
-  Path: \\?\HID#VID_045E&PID_028E&IG_00#...
-  &IG_ in path: True
-```
-</details>
-
-<details>
-<summary>HIDAPI enumeration: Xbox Series BT (click to expand)</summary>
-
-```
-VID=0x045E PID=0x0B13
-  Product: Xbox Wireless Controller
-  Bus type: 2 (Bluetooth)
-  &IG_ in path: True
-```
-</details>
-
-<details>
-<summary>XInput state: Xbox 360 Wired (click to expand)</summary>
-
-```
-Slot 0: Connected  LT=87 RT=87 LX=3080 LY=29988 Buttons=0x1000
-Slot 1: Not connected
-Slot 2: Not connected
-Slot 3: Not connected
-```
-</details>
-
-<details>
-<summary>PnP device tree: Xbox 360 Wired (click to expand)</summary>
-
-```
-Status Class    FriendlyName                  InstanceId
------- -----    ------------                  ----------
-OK     HIDClass Game Controller               ROOT\VID_045E&PID_028E&IG_00\0000
-OK     System   HIDMaestro XInput Companion   SWD\HIDMAESTRO\A7B4_0002
-OK     HIDClass HID-compliant game controller HID\VID_045E&PID_028E&IG_00\...
-```
-
-The `A7B4` prefix on the companion's instance-id suffix in this capture is the per-process session id that releases v1.1.30 through v1.7.3 used; since v1.8.0 the suffix is the identity token. See Techniques: Stable Device Identity.
-</details>
-
-<details>
-<summary>XUSB companion device interfaces + UpperFilters (click to expand)</summary>
-
-```
-XUSB Interface:
-  Path:   \\?\SWD#HIDMAESTRO#A7B4_0002#{ec87f1e3-c13b-4100-b5f7-8b84d54260cb}
-  Device: SWD\HIDMAESTRO\A7B4_0002
-  Status: Enabled
-
-Registry:
-  HKLM\SYSTEM\CurrentControlSet\Enum\SWD\HIDMAESTRO\A7B4_0002
-    UpperFilters = "xinputhid"       ← WGI dispatch tripwire (INF-written)
-    DEVPKEY_Device_ContainerId = {48494430-4D41-4553-5452-4F0000000002}
-                                     ← explicit per-controller GUID via
-                                       SwDeviceCreate's pContainerId,
-                                       shared with the main HID device
-
-Main HID device:
-  HKLM\SYSTEM\CurrentControlSet\Enum\ROOT\VID_045E&PID_028E&IG_00\0000
-    UpperFilters = "xinputhid"       ← prevents duplicate HID-backed
-                                       WGI Gamepad (SDK-written per-instance,
-                                       only for profiles with an XUSB
-                                       companion)
-```
-
-Only one device interface is registered on the XUSB companion, by its driver when it starts (`companion.c`, `WdfDeviceCreateDeviceInterface`), as xusb22.sys registers its own, and only for a controller whose answers the companion holds. The INF adds none, as xusb22.inf adds none. Through v1.12.0 its `AddInterface` failed the install of a companion whose instance had carried the interface in an earlier life (`DIF_INSTALLINTERFACES`, 0xE0000225), and Windows.Gaming.Input listed no gamepad for that life. Publishing a second interface would create a duplicate WGI provider arrival and classifier confusion: the tripwire plus the single XUSB registration is what produces exactly one Gamepad.
-</details>
-
-## How to Reproduce the Validation
-
-Each validation result above was produced with these tools:
-
-| Check | Tool | Command / Method |
-|-------|------|-----------------|
-| DirectInput axes/buttons | Python `ctypes` + DirectInput8 + `winmm.joyGetDevCapsW` | `scripts/verify.py` |
-| XInput slots/triggers | Python `ctypes` + `xinput1_4.XInputGetState` | `scripts/verify.py` |
-| SDL3/HIDAPI identity | Python `hid.enumerate()` | `scripts/verify.py` |
-| Browser Gamepad | Headless Edge/Chrome → `navigator.getGamepads()` | `scripts/verify.py` (via `scripts/browser_check/`) |
-| GameInput / WGI | `winrt.windows.gaming.input.RawGameController` | `scripts/verify.py` |
-| HID enumeration order | Python `hid.enumerate()` filtered by `HM-CTL-` serial | `scripts/verify.py` |
-| Cross-API mark-mode ordering | C++ multi-backend harness (MPT 1:1) | `build/multipad_check.exe --trigger` |
-| Real vs virtual HID stream diff | C++ HID capture tool | `build/hid_capture.exe <vid> <pid>` |
-| Device tree | `Get-PnpDevice` (PowerShell) | Manual |
-| joy.cpl | Windows Game Controllers control panel | Manual |
-
-To reproduce: run `HIDMaestroTest.exe emulate <profile-id>`, then run `python scripts/verify.py` in a separate terminal. For multi-controller validation: `HIDMaestroTest.exe emulate <id1> <id2> ...` then `python scripts/verify.py --controllers N`.
+For several controllers, name several profiles and run `python scripts/verify.py --controllers N`. [Testing and verification](https://hidmaestro.org/docs/reference/testing-and-verification/) lists the 115 scenarios every release passes.
 
 ## Glossary
 
 | Term | Meaning |
 |------|---------|
 | **XUSB** | Xbox USB protocol. The device interface GUID (`{EC87F1E3-...}`) that `xinput1_4.dll` discovers to find Xbox controllers, and the one WGI walks for XUSB-backed Gamepads. |
-| **WinExInput** | Windows Extended Input. A device interface GUID (`{6C53D5FD-...}`) HIDMaestro no longer registers anywhere. Older builds put it on HID parents and the SDK still sweeps those entries away. Ghidra decomp of `Windows.Gaming.Input.dll` (Win11 26200) found zero references to this GUID; it is not actually WGI's `GamepadAdded` source. WGI admission comes from the HIDClass pass-list (plain HID profiles) or the xinputhid UpperFilter tripwire (Xbox XUSB-companion profiles). |
+| **WinExInput** | Windows Extended Input. A device interface GUID (`{6C53D5FD-...}`) HIDMaestro no longer registers anywhere. Older builds put it on HID parents and the SDK still sweeps those entries away. Ghidra decomp of `Windows.Gaming.Input.dll` (Win11 26200) found no reference to this GUID, so it is not WGI's `GamepadAdded` source. WGI admission comes from the HIDClass pass-list (plain HID profiles) or the xinputhid UpperFilter tripwire (Xbox XUSB-companion profiles). |
 | **xinputhid UpperFilter tripwire** | Registry string `"xinputhid"` written to a device's `DEVPKEY_Device_UpperFilters` (via INF HKR AddReg or SetupAPI) to satisfy WGI's `IsDeviceOrAncestorFilteredBy` wstring compare. Does not load `xinputhid.sys`: the filter only attaches to HID-class devices. Admits a System-class device (the XUSB companion at `SWD\HIDMAESTRO`) to WGI's XUSB dispatch path. See Techniques. |
 | **XUSB Companion** | A separate UMDF2 device (`HMXInput.dll`) that handles XUSB IOCTLs for XInput. Lives at `SWD\HIDMAESTRO\<token>`. Needed because `mshidumdf` suppresses XUSB on HID devices. |
-| **SWD enumerator** | "Software-device" PnP enumerator. Devices created via `SwDeviceCreate` (cfgmgr32) appear under `HKLM\SYSTEM\CurrentControlSet\Enum\SWD\<enumerator>\<instance>`. The SwDevice API lets us specify an explicit non-sentinel `pContainerId`, which is the linchpin of the slot-1-skip fix. |
+| **SWD enumerator** | "Software-device" PnP enumerator. Devices created via `SwDeviceCreate` (cfgmgr32) appear under `HKLM\SYSTEM\CurrentControlSet\Enum\SWD\<enumerator>\<instance>`. The SwDevice API lets us specify an explicit non-sentinel `pContainerId`, on which the slot-1-skip fix depends. |
 | **Ownership claim** | A named pipe created with `FILE_FLAG_FIRST_PIPE_INSTANCE` and one instance, under the `ProtectedPrefix\Administrators` pipe prefix, where only an elevated process can create one. A process holds one for itself, and each controller holds one for its transport index and one for its identity. Windows deletes it when the holder ends, so a missing claim is proof the holder is gone. See Techniques: Programs Side by Side. |
 | **Transport index** | The machine-wide number that names a controller's sections, events, owner pipe and registry key and is the `ControllerIndex` the driver reads. Equal to the context's slot when that number is free on the machine. |
 | **Identity token** | The instance-name segment every devnode of one virtual controller carries: `HM_0000` for the default key of index 0, `HM_` plus sixteen hex digits for a consumer key. Fixed across lives so the HID child keeps its path. Replaced the per-process session-id prefix in v1.8.0. See Techniques: Stable Device Identity. |
 | **ParentIdPrefix** | The `level&hash&n` value in a parent's instance key that PnP prepends to the instance id of every child that reports a non-unique id (HID children do). Read from the key when the child first arrives, minted with a fresh counter only when absent. HIDMaestro writes the identity's value so the child path is the same on every life. A ROOT parent whose identity's child record was left without a driver writes the next value, `1&hash&1` to `1&hash&3`. |
 | **ContainerID slot-1 skip** | Pre-fix bug in `xinput1_4!FUN_18000de2c`: a null-sentinel ContainerID `{00000000-...-FFFF-FFFFFFFFFFFF}` triggered a code path that set bit 2 on the device struct, made the fallback slot allocator skip iter 0, and surfaced an empty slot 1 to consumers. The SWD migration's explicit `pContainerId` closes the path. |
 | **GameInput mapping** | Registry entries at `HKLM\...\GameInput\Devices\{VID}{PID}...` that tell WGI how to map HID axes/buttons to the Gamepad interface. Windows ships its own. HIDMaestro writes one only for a code-built game pad of the one shape it fits. |
-| **&IG_** | "Interface Group" marker in Xbox device paths. Chrome and HIDAPI skip devices with this in the path; SDL3 falls through to its RawInput backend. |
-| **Vx/Vy** | HID velocity usages (0x40/0x41). Invisible to DirectInput's axis mapper but enumerated by GameInput; used to carry separate trigger values. |
+| **&IG_** | "Interface Group" marker in Xbox device paths. Chrome and HIDAPI skip devices with this in the path. SDL3 falls through to its RawInput backend. |
+| **Vx/Vy** | HID velocity usages (0x40/0x41). Invisible to DirectInput's axis mapper but enumerated by GameInput. They carry the separate trigger values. |
 | **mshidumdf** | Microsoft's kernel-mode HID minidriver proxy that hosts UMDF2 HID drivers. |
