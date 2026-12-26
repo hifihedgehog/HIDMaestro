@@ -108,6 +108,10 @@ internal static class ProfileCheckTool
         var named = JsonNode.Parse(WithId(text, "tool-model-name"))!.AsObject();
         named["deviceModelFrom"] = "no-such-model";
         File.WriteAllText(Path.Combine(dir, "c-model-name.json"), named.ToJsonString());
+        // A report the descriptor declares at another length.
+        var longer = JsonNode.Parse(WithId(CatalogText("dualsense"), "tool-sent-longer"))!.AsObject();
+        longer["extendedReport"]!["size"] = 65;
+        File.WriteAllText(Path.Combine(dir, "d-sent-longer.json"), longer.ToJsonString());
 
         var (exit, output) = Tool(exe, dir);
         c.Check("a directory with broken files exits 1", exit == 1, $"exit {exit}");
@@ -116,6 +120,7 @@ internal static class ProfileCheckTool
                      ("a-unknown-key.json", "$.inptuReports", "refused"),
                      ("b-twice.json", "$.name", "refused"),
                      ("c-model-name.json", "$.deviceModelFrom", "loaded with a model problem"),
+                     ("d-sent-longer.json", "$.extendedReport.size", "loaded with a model problem"),
                  })
         {
             string line = output.Split('\n').FirstOrDefault(l => l.Contains(file, StringComparison.OrdinalIgnoreCase) && l.Contains(" at ", StringComparison.Ordinal))?.Trim() ?? "";
@@ -138,6 +143,17 @@ internal static class ProfileCheckTool
         var (exit, output) = Tool(exe, file);
         c.Check("a good file exits 0 and loads its profile", exit == 0 && output.Contains("loaded tool-good, device model: ", StringComparison.Ordinal)
                 && output.Contains("load: no issue", StringComparison.Ordinal), $"exit {exit}: {output.Trim().Replace('\n', '|')}");
+        c.Check("a profile with no extendedReport gets no line about one", !output.Contains("extendedReport", StringComparison.Ordinal));
+        // A layout with neither key is no issue, and the tool says that the
+        // device never sends it.
+        var unsent = JsonNode.Parse(WithId(CatalogText("dualsense"), "tool-unsent"))!.AsObject();
+        unsent["extendedReport"]!.AsObject().Remove("alwaysArmed");
+        string layout = Path.Combine(dir, "unsent.json");
+        File.WriteAllText(layout, unsent.ToJsonString());
+        (exit, output) = Tool(exe, layout);
+        c.Check("a layout with neither alwaysArmed nor armOn exits 0, with a line that says it is never sent",
+                exit == 0 && output.Contains("load: no issue", StringComparison.Ordinal)
+                && output.Contains("its extendedReport is never sent", StringComparison.Ordinal), $"exit {exit}: {output.Trim().Replace('\n', '|')}");
     }
 
     static void Cost(Checks c, string exe, string dir)

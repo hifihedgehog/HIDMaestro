@@ -665,15 +665,49 @@ public sealed class ControllerProfile
     {
         CheckExtendedReport(ExtendedReport, "extendedReport", output: false);
         CheckExtendedReport(ExtendedOutputReport, "extendedOutputReport", output: true);
-        var input = ExtendedReport;
-        bool sent = input != null && (input.AlwaysArmed || input.Ports != null || input.ArmOn is { Count: > 0 });
         // 2.4.0: past the extended lane's 80 bytes, the wide frames section
         // carries the report whole, where the device's reader takes it.
-        if (sent && input!.Size > SharedMemoryIO.WIDE_FRAME_CAP)
+        if (SendsExtendedReport && ExtendedReport!.Size > SharedMemoryIO.WIDE_FRAME_CAP)
             throw new InvalidOperationException(
-                $"Profile '{Id}': extendedReport.size {input.Size} is larger than the {SharedMemoryIO.WIDE_FRAME_CAP} " +
+                $"Profile '{Id}': extendedReport.size {ExtendedReport.Size} is larger than the {SharedMemoryIO.WIDE_FRAME_CAP} " +
                 "bytes the input report lane carries.");
         CheckSendRule();
+    }
+
+    /// <summary>Whether the profile's <see cref="ExtendedReport"/> goes out:
+    /// from the first frame, or once the host has asked for it. Without
+    /// either key the layout is never used, and SubmitState fills the
+    /// descriptor's own fields.</summary>
+    [JsonIgnore]
+    internal bool SendsExtendedReport =>
+        ExtendedReport is { } e && (e.AlwaysArmed || e.Ports != null || e.ArmOn is { Count: > 0 });
+
+    /// <summary>Why no program can read the report <see cref="ExtendedReport"/>
+    /// sends, or null. A program gets the input reports the descriptor
+    /// declares, each at its declared length. On 2.4.3 a copy of the
+    /// dualsense profile that sent report 0x77, or its 64-byte report at 63
+    /// or 65 bytes, was created on either backend and delivered nothing.
+    /// <para>The load lists it and keeps the profile. Such a file loaded
+    /// before, and frames from <c>SubmitRawReport</c> can still reach the
+    /// device.</para>
+    /// <para>Nothing is compared where the HID class does not carry this
+    /// report: a profile with no descriptor, a device that builds its
+    /// reports from <c>inputReports</c>, and a device WinUSB is bound to,
+    /// as the GameCube adapter, which declares 38 bytes and sends
+    /// 37.</para></summary>
+    internal (string JsonPath, string Reason)? SentReportProblem()
+    {
+        if (!SendsExtendedReport || !HasDescriptor || BuildsItsOwnReports || UsbConfiguration?.WinUsb != null) return null;
+        byte id = ExtendedReport!.ReportIdByte;
+        var declared = GetOrBuildReportMap().Find(HidReportKind.Input, id);
+        if (declared == null)
+            return ("$.extendedReport.reportId",
+                    $"0x{id:X2} is not an input report of the profile's descriptor, so no program receives it.");
+        if (declared.FrameBytes != ExtendedReport.Size)
+            return ("$.extendedReport.size",
+                    $"{ExtendedReport.Size} is not the length the descriptor declares for input report 0x{id:X2}, which is {declared.FrameBytes} bytes" +
+                    $"{(id != 0 ? " with its ID" : "")}, so no program receives it.");
+        return null;
     }
 
     /// <summary>Issue #72: <c>extendedReport.send</c>. <c>"clock"</c> is
@@ -2564,8 +2598,9 @@ public sealed class ProfileDatabase
 
     /// <summary>Resolves every profile's device model under a registry,
     /// and lists each model a profile named or took by identity that could
-    /// not be taken. A profile whose own keys the resolution refuses was
-    /// refused already by its load checks.</summary>
+    /// not be taken, and each report a profile sends that no program can
+    /// read. A profile whose own keys the resolution refuses was refused
+    /// already by its load checks.</summary>
     private void ResolveAll(ModelRegistry registry, bool outsideCatalog)
     {
         Registry = registry;
@@ -2573,12 +2608,17 @@ public sealed class ProfileDatabase
         // Each profile resolves on its own, in parallel: the registry is
         // read-only here. The issues are listed in the profiles' order.
         var failed = new Exception?[_profiles.Count];
+        var unread = new (string JsonPath, string Reason)?[_profiles.Count];
         System.Threading.Tasks.Parallel.For(0, _profiles.Count, i =>
         {
             var q = _profiles[i];
             q.Registry = registry;
             q.OutsideCatalog = outsideCatalog;
-            try { q.ResolvedCache = ModelRegistry.Resolve(q, registry, outsideCatalog); }
+            try
+            {
+                q.ResolvedCache = ModelRegistry.Resolve(q, registry, outsideCatalog);
+                unread[i] = q.SentReportProblem();
+            }
             catch (Exception e) { failed[i] = e; }
         });
         for (int i = 0; i < _profiles.Count; i++)
@@ -2612,6 +2652,12 @@ public sealed class ProfileDatabase
                 }
                 _issues.Add(new HIDMaestro.HMProfileLoadIssue(r.ProblemFile ?? p.SourceFile ?? p.Id, p.Id, path,
                     r.Problem, HIDMaestro.HMProfileLoadIssueKind.ModelProblem));
+            }
+            if (unread[i] is var (at, why))
+            {
+                if (_texts.TryGetValue(p, out var mine)) at = ProfileDefects.Spell(mine, at);
+                _issues.Add(new HIDMaestro.HMProfileLoadIssue(p.SourceFile ?? p.Id, p.Id, at, why,
+                    HIDMaestro.HMProfileLoadIssueKind.ModelProblem));
             }
         }
         foreach (var p in refused) _profiles.Remove(p);

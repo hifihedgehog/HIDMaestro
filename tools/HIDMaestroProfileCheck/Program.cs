@@ -13,7 +13,9 @@
 // directory's models folder, as "<file> at <JSON path>: <reason>", whether
 // the load refused the file or loaded it with a model problem, and each
 // profile a named file loaded with where each group of its device model
-// came from (HMProfile.DeviceModelSource).
+// came from (HMProfile.DeviceModelSource). A profile whose extendedReport
+// has neither alwaysArmed nor armOn gets a line that says it is never sent,
+// which is no issue.
 //
 // --cost measures each program of each profile a named file loaded: the
 // layouts of inputReports, liveFeatureReports, a report a protocol rule
@@ -117,6 +119,8 @@ internal static class Program
             {
                 string groups = string.Join(", ", p.DeviceModelSource.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"{kv.Key} {kv.Value}"));
                 Console.WriteLine($"  loaded {p.Id}{(isDir ? $" from {Path.GetRelativePath(path, p.Inner.SourceFile!)}" : "")}, device model: {(groups.Length == 0 ? "none" : groups)}");
+                if (p.Inner.ExtendedReport != null && !p.Inner.SendsExtendedReport)
+                    Console.WriteLine("    its extendedReport is never sent, because it has neither alwaysArmed nor armOn");
                 measured.Add((dir, p.Id));
             }
             if (mine.Count == 0 && loaded.Count == 0) Console.WriteLine("  no profile file here");

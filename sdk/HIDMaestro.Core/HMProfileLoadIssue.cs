@@ -12,10 +12,12 @@ public enum HMProfileLoadIssueKind
     /// <summary>The file has no <c>id</c>, so it is not a profile.</summary>
     NotAProfile = 1,
 
-    /// <summary>The profile loaded, but a device model it names was not
-    /// found or does not fit its descriptor. It runs with the model its
-    /// identity gives it, and <see cref="HMProfile.DeviceModelProblem"/>
-    /// says why.</summary>
+    /// <summary>The profile loaded, and its device model has a problem. A
+    /// model it names was not found or does not fit its descriptor: it runs
+    /// with the model its identity gives it, and
+    /// <see cref="HMProfile.DeviceModelProblem"/> says why. Or the report
+    /// its <c>extendedReport</c> sends has an ID or a length its descriptor
+    /// does not declare, which no program receives.</summary>
     ModelProblem = 2,
 }
 

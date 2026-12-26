@@ -330,6 +330,35 @@ internal static class Strict
             new("j-send-submit.json", WithId("user-send-submit", o => o["extendedReport"] = JsonNode.Parse(
                 "{\"reportId\":\"0x01\",\"size\":8,\"idleFrameIntervalMs\":4,\"send\":\"submit\",\"fields\":[]}")), null, null, null, null),
             new("j-good.json", WithId("user-good"), null, null, null, null),
+            // A report the codec sends at an ID or a length the descriptor
+            // does not declare. Through 2.4.3 the file loaded with no issue
+            // and the device it made delivered nothing. It still loads,
+            // since raw frames can reach such a device, and is listed.
+            new("l-sent-id.json", Catalog("sony/dualsense.json", "user-sent-id",
+                o => o["extendedReport"]!["reportId"] = "0x77"), "user-sent-id",
+                "ModelProblem", "$.extendedReport.reportId", "0x77 is not an input report"),
+            new("l-sent-shorter.json", Catalog("sony/dualsense.json", "user-sent-shorter",
+                o => o["extendedReport"]!["size"] = 63), "user-sent-shorter",
+                "ModelProblem", "$.extendedReport.size", "0x01, which is 64 bytes with its ID,"),
+            new("l-sent-longer.json", Catalog("sony/dualsense.json", "user-sent-longer",
+                o => o["extendedReport"]!["size"] = 65), "user-sent-longer",
+                "ModelProblem", "$.extendedReport.size", "0x01, which is 64 bytes with its ID,"),
+            // The same for a report that goes out once the host asked for
+            // it, and for a descriptor that numbers no report.
+            new("l-sent-armed.json", Catalog("sony/dualsense-bt.json", "user-sent-armed",
+                o => o["extendedReport"]!["size"] = 79), "user-sent-armed",
+                "ModelProblem", "$.extendedReport.size", "0x31, which is 78 bytes with its ID,"),
+            new("l-sent-unnumbered.json", Catalog("valve/steam-deck-composite.json", "user-sent-unnumbered",
+                o => o["extendedReport"]!["size"] = 65), "user-sent-unnumbered",
+                "ModelProblem", "$.extendedReport.size", "0x00, which is 64 bytes,"),
+            // A layout that is never sent is compared with nothing, and
+            // neither is one the HID class does not carry.
+            new("j-unsent.json", Catalog("sony/dualsense.json", "user-unsent", o =>
+                {
+                    o["extendedReport"]!["size"] = 63;
+                    o["extendedReport"]!.AsObject().Remove("alwaysArmed");
+                }), null, null, null, null),
+            new("j-sent-winusb.json", Catalog("nintendo/gamecube-adapter.json", "user-sent-winusb", o => { }), null, null, null, null),
         };
     }
 
@@ -389,7 +418,9 @@ internal static class Strict
                     return (ok, string.Join("; ", mine.Select(i => $"{i.Kind} {i.Id} {i.Path} {i.Reason}")));
                 });
                 string? refusedId = IdOf(k.Text);
-                if (refusedId != null && refusedId != BaseId && refusedId != "user-dup")
+                if (k.Kind == "ModelProblem")
+                    c.Check($"{k.File}: {k.Id} is loaded", loaded.Contains(k.Id!));
+                else if (refusedId != null && refusedId != BaseId && refusedId != "user-dup")
                     c.Check($"{k.File}: {refusedId} is not loaded", !loaded.Contains(refusedId));
             }
             c.Run("the catalog's own heusinkveld-ultimate-pedals stays the catalog's", () => ctx.GetProfile(BaseId) is { } b
@@ -406,7 +437,8 @@ internal static class Strict
                     return (m.Orientation == null && m.Layouts.Length == 1 && m.Layouts[0].Program.Spec.StateSize == m.StateSize,
                             $"orientation {(m.Orientation == null ? "none" : "kept")}, {m.Layouts[0].Program.Spec.StateSize} state bytes of {m.StateSize}");
                 });
-            c.Check("LoadProfilesFromDirectory counts the five profiles it added", added == 5, $"{added}");
+            int want = cases.Count(k => k.Kind is null or "ModelProblem");
+            c.Check($"LoadProfilesFromDirectory counts the {want} profiles it added", added == want, $"{added}");
             // A directory loaded again: its own model files and identity
             // entries are not repeats of themselves, and a repeat across
             // loads is listed once. At f00f0482 the second load refused the

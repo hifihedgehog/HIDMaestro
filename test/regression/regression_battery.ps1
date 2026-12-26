@@ -3089,7 +3089,8 @@ function Scenario-Arith-Roundtrip {
 
 # S92: profiles as data, the SDK side. profile_model_check loads the catalog
 # and a user's directory strictly: every defect a file can carry is refused
-# at its JSON path and listed in HMContext.ProfileLoadIssues, a create and a
+# at its JSON path and listed in HMContext.ProfileLoadIssues, a report no
+# program could receive is listed and its profile loads, a create and a
 # build meet one exception type for a bad profile, and the catalog files of
 # every earlier v1.x tag load but for the removed spellings. A feature
 # answer's per-controller bytes come from its value sources and patches,
