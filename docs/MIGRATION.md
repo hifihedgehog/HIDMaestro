@@ -36,7 +36,30 @@ New keys: `min`, `max`, `invert`, `center` on `int16-le`, `scale` with `negate` 
 ## Bytes on the wire
 
 - Every normalized value goes to the wire as `min + RoundHalfEven(v' x (max - min))` in double, where 1.x truncated or multiplied in float. A value can arrive one count higher than under 1.x. An unsigned axis of 2^n - 1 counts rests one count higher (0..255 at 128, 0..65535 at 32768). XInput thumbs rest at 0 and 0, and every XInput trigger byte arrives as passed, where 252 of 256 arrived one lower.
-- A stick the program leaves out of `Axes` rests at its center. 1.x rested a 0..255 or 0..65535 stick at its minimum, full left or up. Other axes keep their old rest.
+- A stick the program leaves out of `Axes` rests at its center. 1.x rested a 0..255 or 0..65535 stick at its minimum, full left or up. Other axes kept their old rest through 2.4.3.
+- Since 2.4.4 every axis the program leaves out rests where its control rests, which the profile's layout and `axisMap` say. A steering wheel, a rudder, a throttle base's mini stick and the sticks of pads whose layout lists none, such as `ibuffalo-snes`, `sega-mega-drive-mini` and `snk-neogeo-mini`, rest at the center, where they rested at the low end, full left or up. A trigger, a pedal, a throttle and a whammy bar rest at 0, where `joypad-generic-hid` and `p5general-activtor` held their triggers half pulled. The one axis both pedals move on `logitech-driving-force`, `logitech-driving-force-pro`, `logitech-gt-force`, `logitech-momo-force`, `logitech-momo-racing` and `logitech-wingman-formula-gp` rests at 0x7F, the device's value for two released pedals. `StandardAxes` with its default values gives the same report as an empty `Axes` on every profile.
+- Since 2.4.4 the Z axis that both triggers of `xbox-360-wired`, `xbox-360-wireless` and `xbox-360-type2` move for DirectInput programs goes the way Windows' own driver moves it on the UMDF2 driver too: 32768 at rest, up to 65408 with the left trigger and down to 128 with the right one. Through 2.4.3 the left trigger moved it down to 0 there and the right one up to 65535. XInput, Windows.Gaming.Input and GameInput read each trigger on its own and see no change. A DirectInput game set up around the old direction needs its triggers assigned again.
+- Since 2.4.4 `HMProfile.Sticks` and `HMProfile.Triggers` name each control on the axis the device has it on, so a program that writes to the listed axes moves the control it means. A mapping made on one of these profiles can need its axes assigned again:
+
+  | Profile | Through 2.4.3 | Since 2.4.4 |
+  |--|--|--|
+  | `logitech-driving-force-gt`, `logitech-formula-vibration`, `logitech-speed-force-wireless` | accelerator Z, no brake | accelerator Y, brake Z |
+  | `logitech-g920`, `logitech-g923-xbox` | accelerator Rx, brake Ry, clutch Y | accelerator Y, brake Z, clutch Rz |
+  | `logitech-g-pro-xbox` | clutch Y | clutch Rz |
+  | `logitech-g-pro-ps` | no pedals | accelerator Z, brake Rz, clutch Y |
+  | `thrustmaster-t150`, `thrustmaster-t248`, `thrustmaster-t300rs-ps3-adv` | accelerator Slider, brake Rz | accelerator Rz, brake Y, clutch Slider |
+  | `steelseries-srws1` | no pedals | accelerator Y, brake Z |
+  | `thrustmaster-t-rudder-pedals` | rudder X | rudder Z |
+  | `phoenixrc-pxrc` | sticks X/Y, Z/Rz and Rx/Dial, throttle Z, rudder Rz | sticks X/Y and Z/Rx, throttle Rz, rudder Ry |
+  | `xbox-360-wheel-v1` | left trigger Z, right trigger Throttle | left trigger, the brake, Throttle, and right trigger, the accelerator, Z |
+  | `xbox-360-wheel-v2` | left trigger Z | left trigger, the brake, Rz, and right trigger, the accelerator, Z. Both move the report's one Z |
+  | `xbox-360-flight-stick` | left trigger Rx, right trigger Ry | left trigger, the rudder, Rz, right trigger, the throttle, Z, and right stick, the hat on the stick, Rx/Ry |
+  | `amazon-luna-usb`, `sinput`, `joypad-generic-hid`, `p5general-activtor` | third stick Rx/Ry | left trigger Rx, right trigger Ry |
+  | `joypad-steam-input` | triggers Vx and Vy, its accelerometer, and third stick Rx/Ry | left trigger Rx, right trigger Ry |
+
+- Since 2.4.4 every steering wheel is in `Sticks`, where 16 were missing. A wheel with no clutch pedal has `HMAxis.None` as its `YAxis`. `logitech-g29-ps4`, `logitech-g920`, `logitech-g923-xbox`, `logitech-g-pro-xbox`, `thrustmaster-t300rs`, `thrustmaster-t80`, `thrustmaster-t-flight-hotas-4`, `thrustmaster-t-flight-hotas-one` and `razer-panthera-ps4` list no third stick any more, since the devices have none.
+- Since 2.4.4 the whammy bar of `xbox-360-guitar-v1` and `xbox-360-guitar-v2` is on Slider and the tilt on Rz, XInput's right stick, and the pickup switch of the first one is on Dial, its left trigger, as Windows' own driver has them.
+- Since 2.4.4 an `axisMap` key can carry its usage page: `0x02BB` is the Simulation page's Throttle. A key up to `0xFF` is a usage of the Generic Desktop page, as before.
 - A NaN in `Axes` writes the axis's resting value on every path and never reads the key a slot falls back to. 1.x wrote whatever each encoding gave a NaN: XInput X full left and Y full up, the codec's and the Switch 2 Pro's sticks at a corner.
 - `amazon-luna-usb` centers its sticks at 0x7F and `amazon-luna-ble` at 0x7FFF, where SDL reads zero.
 - `steam-controller-2`'s report 0x42 timestamp counts elapsed microseconds, where it added 4000 per report whatever the time, and holds still while the host has its IMU off.

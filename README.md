@@ -118,6 +118,7 @@ Without a line of code, `HIDMaestroTest.exe emulate dualsense` from the same ZIP
 - The virtual Switch 2 Pro carries its motion in report 0x09, which Steam's client of December 21, 2026 reads (2.4.3).
 - Every button of the `dualshock-3` profile stands where the real pad sends it, with the D-pad and analog L2 and R2 (2.4.1).
 - 23 Xbox profiles carry the names that Windows' own drivers give the real controllers (2.4.1).
+- The triggers of the Xbox 360 pads, and the pedals, rudders and dials of wheels and flight sticks, move the axes they move on the real devices, and an axis that a program leaves out rests where its control rests (2.4.4).
 - A profile whose extended report no program can receive is listed in `HMContext.ProfileLoadIssues`, and `HIDMaestroProfileCheck` prints it (2.4.4).
 
 The [release notes](https://github.com/hifihedgehog/HIDMaestro/releases) have every other change and how each was tested.
