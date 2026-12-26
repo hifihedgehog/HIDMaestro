@@ -1,109 +1,131 @@
-# joy.cpl / DirectInput OEM-name override
+# OEM name override
 
-`HMOemNameOverride` replaces the label that `joy.cpl` and DirectInput consumers show for a given USB VID:PID. Use it when you want a HIDMaestro virtual (or any device sharing that VID:PID) to display a specific name in joy.cpl and DirectInput, overriding any Windows-shipped pre-populated label for that VID:PID.
+How `HMOemNameOverride` stores, writes and restores the name that `joy.cpl`
+and DirectInput show for a vendor and product ID. How to use it is in the
+[documentation](https://hidmaestro.org/docs/sdk/oem-name-override/).
 
-## Why the override exists
+## The three places
 
-The label is sourced from **three** registry locations, not one, and Windows pre-populates at least one of them for common clone PIDs. Writing just one path isn't enough: the preload in a higher-priority path wins.
+Windows keeps the name in three registry values. All of them are under
+`SYSTEM\CurrentControlSet\Control\MediaProperties\PrivateProperties`.
 
-```
-(1) HKLM\SYSTEM\CurrentControlSet\Control\MediaProperties\PrivateProperties\DirectInput\VID_####&PID_####\OEM\"OEM Name"
-    value name has a SPACE. Read by DirectInput consumers (DIPROP_PRODUCTNAME).
+| | Hive | Key | Value | Read by |
+|---|---|---|---|---|
+| 1 | HKLM | `DirectInput\VID_####&PID_####\OEM` | `OEM Name`, with a space | DirectInput (`DIPROP_PRODUCTNAME`) |
+| 2 | HKLM | `Joystick\OEM\VID_####&PID_####` | `OEMName` | `joy.cpl` |
+| 3 | HKCU | `Joystick\OEM\VID_####&PID_####` | `OEMName` | `joy.cpl`, ahead of the second one |
 
-(2) HKLM\SYSTEM\CurrentControlSet\Control\MediaProperties\PrivateProperties\Joystick\OEM\VID_####&PID_####\"OEMName"
-    value name has NO space. Read by the MME joy.cpl applet.
+Windows fills the third one for common IDs, such as "PC TWIN SHOCK Gamepad" for
+`VID_0079&PID_0006`. On Windows 11 a write to the first one alone changes what
+DirectInput returns, and `joy.cpl` goes on showing the user's value. `Set`
+writes all three, so both agree.
 
-(3) HKCU\SYSTEM\CurrentControlSet\Control\MediaProperties\PrivateProperties\Joystick\OEM\VID_####&PID_####\"OEMName"
-    Per-user. Takes PRECEDENCE over (2) for joy.cpl. Windows preloads this
-    for common clone VID:PIDs (e.g. 0079:0006 -> "PC TWIN SHOCK Gamepad").
-```
+The `productString` of a profile is what `IOCTL_HID_GET_STRING` returns. It
+overrides none of the three.
 
-Empirical finding on Windows 11: writing only (1) updates `DIPROP_PRODUCTNAME` for native DirectInput consumers but leaves joy.cpl showing the HKCU preload. `HMOemNameOverride.Set` writes all three targets in a single transaction so joy.cpl and DirectInput agree.
+## The record
 
-The HID `productString` on a HIDMaestro profile controls what `IOCTL_HID_GET_STRING` returns, but it does not override any of the three OEM table paths. To control the joy.cpl / DirectInput display you have to write those entries directly.
+`Set` saves what it is about to replace, then writes:
 
-## API surface
+1. It reads all three values into
+   `HKLM\SOFTWARE\HIDMaestroOemOverrides\VID_####&PID_####`:
 
-All methods are static. `Set` needs an elevated process and throws `UnauthorizedAccessException` without one. `Clear` and `RecoverOrphans` need one only when a record is pending: with nothing pending they return without taking the lock. `ListActive` takes no lock.
+   | Value | Holds |
+   |---|---|
+   | `OriginalOemName`, `OriginalKeyExisted` | The first place |
+   | `OriginalJoystickOemName_HKLM`, `OriginalJoystickKeyExisted_HKLM` | The second place |
+   | `OriginalJoystickOemName_HKCU`, `OriginalJoystickKeyExisted_HKCU` | The third place |
+   | `WrittenLabel` | The name `Set` last wrote, since 2.0.1 |
+   | `UserSid` | The account whose user value the record holds, since 2.0.1 |
+   | `WrittenUserLabel` | The name last written for that account, since 2.0.1 |
+   | `ClaimedAtFileTime` (REG_QWORD) | When the record was made |
 
-```csharp
-public static class HMOemNameOverride
-{
-    public static void Set(ushort vid, ushort pid, string label);
-    public static void Clear(ushort vid, ushort pid);
-    public static int  RecoverOrphans();
-    public static IReadOnlyList<HMOemNameOverrideEntry> ListActive();
-}
-```
+2. It writes the new name to all three.
 
-- `Set` captures the prior value of each of the three targets into a HIDMaestro-owned pending record, then writes the new label to all three.
-- `Clear` restores each of the three targets independently from the pending record and drops the record. No-op if no prior `Set` is tracked.
-- `RecoverOrphans` replays every pending record from a prior process and restores the corresponding targets. Returns how many were restored.
-- `ListActive` enumerates tracked overrides for diagnostics.
+`Clear` restores each place from the record and deletes the record. Without one
+it does nothing. `RecoverOrphans` does the same for every record and returns how
+many it restored.
 
-## Crash-safe state machine
+When a program dies between the two steps, the record equals what stands in the
+registry, so restoring it changes nothing. When it dies later, the next
+`RecoverOrphans` restores all three.
 
-Every `Set` is a two-phase write:
+A record belongs to the account that made it. While it is there, a `Set` from
+another account writes the two HKLM places alone, and `Clear` or
+`RecoverOrphans` from another account restores those two and leaves the user's
+part for its owner. A record of 2.0.0 names no account. It counts as this
+account's while this account's value is the one HIDMaestro wrote.
 
-1. Capture the existing values of all three target paths into `HKLM\SOFTWARE\HIDMaestroOemOverrides\VID_####&PID_####` with:
-   - `OriginalOemName` / `OriginalKeyExisted` (target 1: DirectInput)
-   - `OriginalJoystickOemName_HKLM` / `OriginalJoystickKeyExisted_HKLM` (target 2)
-   - `OriginalJoystickOemName_HKCU` / `OriginalJoystickKeyExisted_HKCU` (target 3)
-   - `ClaimedAtFileTime` (REG_QWORD)
-2. Write the new label to all three target paths.
+A record of an early build has the first place only. The values it lacks mean
+that nothing has to be restored there, which is right, because that build never
+wrote the other two.
 
-If a consumer crashes between step 1 and step 2, the record's targets match what's already on disk, so `RecoverOrphans` is an idempotent no-op for each field. If a crash happens after step 2, the record drives a full three-way restore on next startup. Every claim, release, and recovery sweep is serialized by the registry ledger's lock, `HIDMaestro.Admin\Ledger`, a mutex in a namespace only an elevated process can open. The lock also takes `Global\HIDMaestro-OEM-Recovery`, the mutex v1.12.0 serializes these writes under, so a v1.12.0 program on the same machine waits for this one. Any program can create that name first. When SYSTEM or Administrators owns it the lock waits for it without a bound. When anyone else owns it, or its owner cannot be read, the lock waits five seconds and goes on without it, and later acquisitions in the same process wait 500 ms until one takes the mutex or finds it owned by SYSTEM or Administrators. The override calls set no bound of their own, so this mutex never makes them throw. While such a program holds the name, a v1.12.0 write can overlap this one.
+The records are beside HIDMaestro's own key, `HKLM\SOFTWARE\HIDMaestro`, and not
+in it. A full removal deletes that key, and the records have to outlive it.
 
-**Backward compatibility**: records written by a previous build that only tracked the DirectInput target are still replayed correctly: missing Joystick fields are treated as "no restore needed" for that target (which is the correct default, since that earlier build did not write those targets to begin with).
+## Rights and locks
 
-**Sibling-path design**: the pending hive lives at `HKLM\SOFTWARE\HIDMaestroOemOverrides`, deliberately NOT under `HKLM\SOFTWARE\HIDMaestro`. The uninstall-grade cleanup deletes the HIDMaestro subtree, which would otherwise drop pending records with it.
+`Set` needs an elevated process and throws `UnauthorizedAccessException` without
+one. `Clear` and `RecoverOrphans` need one when a record is there, and return
+without the lock when none is. `ListActive` takes no lock.
 
-## Usage pattern
+`Set` also takes the program's claim on HIDMaestro. A full removal refuses while
+that program runs, and a `Set` made during another program's removal waits until
+the removal is over.
 
-```csharp
-using HIDMaestro;
+Every write and restore holds the lock of the registry ledger,
+`HIDMaestro.Admin\Ledger`, a mutex in a namespace that only an elevated process
+can open. The lock also takes `Global\HIDMaestro-OEM-Recovery`, the mutex of
+v1.12.0, so a program built on v1.12.0 waits for this one.
 
-// Once at consumer startup, before creating any virtuals:
-int recovered = HMOemNameOverride.RecoverOrphans();
+Any program can create that second name first. When SYSTEM or Administrators own
+it, the lock waits for it without a limit. When somebody else does, or its owner
+cannot be read, the lock waits five seconds and goes on without it. Later calls
+in the same process wait 500 ms, until one gets the mutex or finds it owned by
+SYSTEM or Administrators. The calls of `HMOemNameOverride` set no limit of their
+own, so this mutex never makes them throw. While such a program holds the name,
+a write by v1.12.0 can overlap this one.
 
-using var ctx = new HMContext();
-ctx.LoadDefaultProfiles();
-ctx.InstallDriver();
+## The name a controller gets without an override
 
-var profile = ctx.GetProfile("generic-dinput-gamepad")!;
-using var ctrl = ctx.CreateController(profile);
+Creating a controller writes the second place alone. The name is the profile's
+`joystickName`, else its `deviceDescription`, else its `productString`. The key
+is that of the controller's HID device (`HMProfile.HidProductId`), which is the
+profile's `hidPid`, else its `pid`. The wired Xbox One and Series profiles set
+`hidPid` to 0x02FF, as Windows does for the real pads, so their name goes under
+`VID_045E&PID_02FF`, and an override for one of them takes that ID. When the
+last controller with these IDs is gone, HIDMaestro puts back what stood there
+before.
 
-// Override joy.cpl / DirectInput label while the virtual is live
-HMOemNameOverride.Set(profile.VendorId, profile.HidProductId, "My Custom Label");
+The user's value is never written there. It would replace the name Windows came
+with, and without a record nothing could bring it back.
 
-// ... run ...
+Two deletions in the user's key do happen, and each takes only a name that is
+HIDMaestro's own. The first time `joy.cpl` or DirectInput meets a device the
+user's key has no name for, Windows copies the second place into the third and
+reads the copy from then on.
 
-// Restore on clean teardown
-HMOemNameOverride.Clear(profile.VendorId, profile.HidProductId);
-```
+- A profile lists the names of earlier releases in `replacesJoystickNames`. Creating a controller of that profile deletes the user's `OEMName` for the same IDs when it is exactly one of them.
+- When the user's key held no `OEMName` at the create, removing the controller deletes the copy Windows made. The name does not stay behind for a real device with the same IDs.
 
-If the process is force-killed before `Clear` runs, the next startup's `RecoverOrphans` call restores all three target paths to their pre-override state. Safe to call `RecoverOrphans` unconditionally at every startup.
+Each deletion removes the `OEMName` value alone, and Windows then copies the name
+that the second place holds. A value that differs stays, and so does a name that
+was there before the create or one that an active `HMOemNameOverride` holds.
+Nothing is put back afterward.
 
-## Interaction with default HIDMaestro profile behavior
+So for IDs whose name Windows ships in the user's key, that name shows in
+`joy.cpl` until the program calls `Set`.
 
-When a virtual is created, `DeviceOrchestrator` writes **only** the HKLM Joystick\OEM path using the profile's `joystickName ?? deviceDescription ?? productString` as the label, under the VID:PID of the controller's HID device (`HMProfile.HidProductId`: the profile's `hidPid`, else its `pid`), the one DirectInput and Game Controllers read. The wired Xbox One and Series profiles set `hidPid` 0x02FF, as Windows makes a real pad's HID device, so their name goes under VID_045E&PID_02FF. An override for such a profile takes the same PID. It does NOT write HKCU, because that would destructively overwrite the Windows-shipped preload without the capture-and-restore machinery that this class provides: and there is no obvious lifecycle trigger for when to restore it (a virtual can be disposed without the consumer intending the joy.cpl label to revert).
+## Limits
 
-Two HKCU changes do happen, and each deletes only a name that is HIDMaestro's own. Windows copies the HKLM `OEMName` into the user's HKCU key the first time Game Controllers or DirectInput meets a device the user's key names nothing for, keeps the copy, and reads it ahead of HKLM. A profile lists the names earlier releases wrote in `replacesJoystickNames`, and the create of a virtual of that profile deletes the user's HKCU `OEMName` for the same VID:PID when it is exactly one of them. When the user's key held no `OEMName` at the create, the release deletes Windows' copy of the name the virtual wrote, so that name does not stay behind as the name of a real device with the same IDs. Each deletion removes the `OEMName` value alone, and Windows copies the name HKLM holds then. A value that differs, a name the user's key held before the create, and one an active `HMOemNameOverride` holds stay. Nothing is put back afterwards.
+- The third place belongs to the user who called `Set`. Other users of the computer go on seeing their own value in `joy.cpl`. The first place holds the override for all of them.
+- The name belongs to the IDs and not to one device. A real device with the same IDs shows it too while the override is active.
+- `joy.cpl` and DirectInput read a name once for each process. A window or a game that was open before the change shows the old name until it starts again.
+- `RecoverOrphans` takes every record for a leftover. A second running copy of the same program would undo the first one's names, so such a program allows one copy at a time.
 
-The consequence: for any VID:PID where Windows has an HKCU preload (e.g. "PC TWIN SHOCK Gamepad" for VID_0079&PID_0006), the preload keeps winning for joy.cpl purposes unless the consumer calls `HMOemNameOverride.Set` explicitly. If the label your profile wants is different from the HKCU preload, `Set` is the mechanism.
+## Check it by hand
 
-Historical note: v1.1.10 briefly had DeviceOrchestrator write HKCU by default. That was reverted in v1.1.11 because it silently overwrote Windows preloads with no way to restore them on virtual disposal.
-
-## Caveats
-
-- **Scope of the HKCU write**: per-calling-user. On a single-user workstation this is invisible. On a multi-user machine, only the user who called `Set` sees the joy.cpl label change; other users still see their own HKCU preloads. The HKLM DirectInput path still carries the override for DirectInput consumers regardless of user.
-- **Global scope of the HKLM writes**: per VID:PID, not per device instance. If a real device with the same VID:PID is plugged in while the override is active, DirectInput consumers see the override label for it too. That is usually fine, because the VID:PID is why both devices share a label anyway.
-- **Caching**: joy.cpl and DirectInput cache OEM names per-process on first device enumeration. A joy.cpl window that was already open when the override changes keeps showing the stale label until it is closed and re-opened. Games that were already running behave the same way. Set before opening joy.cpl or launching a game.
-- **Multi-instance consumers**: `RecoverOrphans` assumes every pending record on startup is stale. If a second instance of the consumer could be running concurrently, it would clobber the first instance's overrides. Enforce single-instance execution in the consumer (named mutex) and the situation cannot arise.
-
-## Verifying from the CLI
-
-The `HIDMaestroTest` binary exposes the same API for smoke testing:
+`HIDMaestroTest` has the same calls:
 
 ```
 HIDMaestroTest oem set 0x0079 0x0006 "My Custom Label"
@@ -112,7 +134,7 @@ HIDMaestroTest oem clear 0x0079 0x0006
 HIDMaestroTest oem recover
 ```
 
-After `set`, check all three paths:
+After `set`, all three places have the name:
 
 ```
 reg query "HKLM\SYSTEM\CurrentControlSet\Control\MediaProperties\PrivateProperties\DirectInput\VID_0079&PID_0006\OEM" /v "OEM Name"
@@ -120,4 +142,4 @@ reg query "HKLM\SYSTEM\CurrentControlSet\Control\MediaProperties\PrivateProperti
 reg query "HKCU\SYSTEM\CurrentControlSet\Control\MediaProperties\PrivateProperties\Joystick\OEM\VID_0079&PID_0006" /v OEMName
 ```
 
-All three should show your label. Open joy.cpl (after closing any pre-existing window) and it will reflect the HKCU value. `clear` reverts all three to their captured originals.
+`clear` puts all three back.
