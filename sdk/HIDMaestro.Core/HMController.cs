@@ -779,13 +779,13 @@ public sealed partial class HMController : IDisposable
         (HMAxis First, HMAxis Else) RightAxis(bool x)
         {
             if (_cachedSticks.Count > 1) return (x ? _cachedSticks[1].XAxis : _cachedSticks[1].YAxis, HMAxis.None);
-            HMAxis usual = x ? HMAxis.Rx : HMAxis.Ry, sony = x ? HMAxis.Z : HMAxis.Rz;
+            HMAxis usual = x ? HMAxis.Rx : HMAxis.Ry, other = x ? HMAxis.Z : HMAxis.Rz;
             HMAxis named = ResolveCanonicalAxis(axisMap, x ? "rightstickx" : "rightsticky", HMAxis.None);
             if (named != HMAxis.None) return (named, usual == named ? HMAxis.None : usual);
-            bool trigger = sony == _slotLtField || sony == _slotRtField
-                || sony == ResolveCanonicalAxis(axisMap, "lefttrigger", HMAxis.None)
-                || sony == ResolveCanonicalAxis(axisMap, "righttrigger", HMAxis.None);
-            return (usual, trigger ? HMAxis.None : sony);
+            bool trigger = other == _slotLtField || other == _slotRtField
+                || other == ResolveCanonicalAxis(axisMap, "lefttrigger", HMAxis.None)
+                || other == ResolveCanonicalAxis(axisMap, "righttrigger", HMAxis.None);
+            return (usual, trigger ? HMAxis.None : other);
         }
         (_slotRx, _slotRxElse) = RightAxis(true);
         (_slotRy, _slotRyElse) = RightAxis(false);
