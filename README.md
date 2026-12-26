@@ -21,7 +21,7 @@
 
 <p align="center">HIDMaestro is a C# library that creates game controllers, keyboards, mice, touchscreens and pens that do not exist. Games, Steam and browsers read the name, the IDs and the layout of the real device. What they send back, from rumble to sound, reaches your code.</p>
 
-<p align="center"><b>344</b> device profiles · <b>62</b> projects on the adopter list · <b>80 µs</b> from your call to the game · <b>x64</b> and <b>ARM64</b> · <b>$0</b></p>
+<p align="center"><b>344</b> device profiles · <b>62</b> projects on the adopter list · <b>82 µs</b> from your call to the game · <b>x64</b> and <b>ARM64</b> · <b>$0</b></p>
 
 <p align="center">
   <a href="https://github.com/hifihedgehog/HIDMaestro/releases/latest"><img src="docs/readme/download.png" alt="Download the SDK" height="56"></a>
@@ -59,9 +59,9 @@ Rumble, force feedback, trigger effects, lightbar and player lights reach your c
 
 51 keyboards and 52 mice have the report descriptor of the real device. Touchscreens take up to 20 contacts in one report, touchpads turn on Windows' own gestures, and pens have pressure and tilt. A mouse keeps its clicks while a key is down, and when a program ends with a key or a finger down, the driver lets go of it. [Keyboards and mice](https://hidmaestro.org/docs/sdk/keyboards-and-mice/) · [Touch and pen](https://hidmaestro.org/docs/sdk/touch-and-pen/)
 
-## 80 µs from your call to the game.
+## 82 µs from your call to the game.
 
-<a href="https://hidmaestro.org/performance.html"><img src="docs/readme/speed.jpg" alt="80 µs from your call to the game, beside one frame at 240 Hz, which takes 4,167 µs" width="100%"></a>
+<a href="https://hidmaestro.org/performance.html"><img src="docs/readme/speed.jpg" alt="82 µs from your call to the game, beside one frame at 240 Hz, which takes 4,167 µs" width="100%"></a>
 
 That is the median of 10,000 button presses with version 2.4.3 on a laptop, from `SubmitState` until XInput reads the button. One command times your own PC: `HIDMaestroTest.exe latency xbox-360-wired`. Every release is timed beside the one before it on 20 paths, and the slower steps are published too. [How it is measured](docs/testing/latency.md) · [Performance, release by release](https://hidmaestro.org/performance.html)
 
@@ -69,14 +69,14 @@ That is the median of 10,000 button presses with version 2.4.3 on a laptop, from
 
 <a href="https://hidmaestro.org/docs/start/platform-support/"><img src="docs/readme/flow.jpg" alt="Your program calls CreateController and SubmitState and listens to OutputReceived. HIDMaestro, one DLL with two drivers, stands in the middle. DirectInput, XInput, SDL3, Raw Input, GameInput, Windows.Gaming.Input, Steam and browsers read the controller, and rumble, force feedback, lights and sound go back." width="100%"></a>
 
-Most profiles on x64 run on HIDMaestro's own driver. It stays in user mode, where a bug cannot crash Windows, and `InstallDriver()` signs it on the PC itself: no test mode, no purchased certificate, no restart. Controllers with sound, and every device on Windows on ARM64, run on the host controller of [usbip-win2](https://github.com/vadimgrn/usbip-win2), a signed kernel-mode driver that HIDMaestro carries and installs the first time it is needed. Programs that use HIDMaestro run side by side, and `HIDMaestroUninstall.exe` takes everything off again. [Installation](https://hidmaestro.org/docs/start/installation/) · [Platform support](https://hidmaestro.org/docs/start/platform-support/) · [Programs side by side](https://hidmaestro.org/docs/sdk/programs-side-by-side/) · [Removing HIDMaestro](https://hidmaestro.org/docs/start/removing-hidmaestro/)
+Most profiles on x64 run on HIDMaestro's own driver. It stays in user mode, where a bug cannot crash Windows, and `InstallDriver()` signs it on the PC itself, without test mode and without a restart. Controllers with sound, and every device on Windows on ARM64, run on the host controller of [usbip-win2](https://github.com/vadimgrn/usbip-win2), a signed kernel-mode driver that HIDMaestro carries and installs the first time it is needed. Programs that use HIDMaestro run side by side, and `HIDMaestroUninstall.exe` takes everything off again. [Installation](https://hidmaestro.org/docs/start/installation/) · [Platform support](https://hidmaestro.org/docs/start/platform-support/) · [Programs side by side](https://hidmaestro.org/docs/sdk/programs-side-by-side/) · [Removing HIDMaestro](https://hidmaestro.org/docs/start/removing-hidmaestro/)
 
 ## Controllers with more to say
 
-| | |
+| Controller | What it has |
 |:--|:--|
-| [Steam Deck](https://hidmaestro.org/docs/sdk/usb-audio-composite/) | All five interfaces of a real unit. Steam files it under Valve's own hardware, with gyro and trackpads |
-| [Both Steam Controllers](https://hidmaestro.org/docs/sdk/usb-audio-composite/) | The one from 2015 and the one from 2026, each virtual unit with a serial number of its own |
+| [Steam Deck](https://hidmaestro.org/docs/sdk/steam-devices/) | All five interfaces of a real unit. Steam files it under Valve's own hardware, with gyro and trackpads |
+| [Both Steam Controllers](https://hidmaestro.org/docs/sdk/steam-devices/) | The one from 2015 and the one from 2026, each virtual unit with a serial number of its own |
 | [Switch 2 Pro Controller](https://hidmaestro.org/docs/sdk/switch2-pro/) | Both USB interfaces. Steam and SDL start it with its own commands and read its motion |
 | [GameCube adapter](https://hidmaestro.org/docs/sdk/gamecube-adapter/) | Four ports for Dolphin and Slippi, and no Zadig |
 | [DualShock 3](https://hidmaestro.org/docs/sdk/dualshock-3/) | Pressure from 0 to 255 on the face buttons, the shoulder buttons and the D-pad |
@@ -196,7 +196,7 @@ A dash means that the project's documentation does not list the feature. Each wa
 - A profile answers the feature reports in its table. Any other goes unanswered.
 - A keyboard's or a mouse's profile carries the interface that types or points, not the ones that a vendor's settings program talks to.
 
-The [questions](https://hidmaestro.org/specs.html#questions) on the website go on from here, and [Troubleshooting](https://hidmaestro.org/docs/troubleshooting/) helps when something does not work.
+The [questions](https://hidmaestro.org/specs.html#faq) on the website go on from here, and [Troubleshooting](https://hidmaestro.org/docs/troubleshooting/) helps when something does not work.
 
 ## Build it yourself
 
