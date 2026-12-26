@@ -2751,14 +2751,14 @@ function Scenario-Protected-Staging {
 # stamped host controller, its package and the install record, HIDMaestro's
 # own filter service on that host controller's root hub alone, and nothing of
 # usbip-win2's installer: no filter package, Apps entry, folder, task or
-# shortcut. The composite enumerates and carries input. A planted uninstall entry does not stop the
-# install and its uninstaller never runs. Two programs whose first composites
-# arrive together install once. S45's and S65's probes then run in the same
-# sandbox, all but audio content, which the sandbox's audio engine
-# silences. Then a fresh sandbox for each of eight
-# profiles, five on ARM64, has that profile be the first game controller its
-# Windows installs: Windows restarts that controller's HID collection at its
-# install, and first_create_check checks that what the create handed back
+# shortcut. The composite enumerates and carries input. A planted uninstall
+# entry does not stop the install and its uninstaller never runs. Two programs
+# whose first composites arrive together install once. S45's and S65's probes
+# then run in the same sandbox, all but audio content, which the sandbox's
+# audio engine silences. Then a fresh sandbox for each of eight profiles, five
+# on ARM64, has that profile be the first game controller its Windows installs:
+# Windows restarts that controller's HID collection at its install, and
+# first_create_check checks that what the create handed back
 # stays as it is. A last sandbox runs the usbip-win2 part of a full removal,
 # an install cut short among its cases. Exit 2 when Windows Sandbox is not
 # available. The sandboxes are machines of their own, so the battery starts
