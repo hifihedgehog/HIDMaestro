@@ -87,6 +87,11 @@ internal static class HeldRemoval
         /// <summary>The holder lets go once it has refused this many removal
         /// queries, 0 for never.</summary>
         public int LetGoAfter;
+        /// <summary>Windows gives a parent whose driver failed it neither
+        /// DN_WILL_BE_REMOVED nor a problem while a holder keeps its child, as
+        /// build 26200.9974 does (2026-12-26). In October 2026 it flagged
+        /// it.</summary>
+        public bool Unflagged;
         /// <summary>The removal queries the holder has refused.</summary>
         public int Refusals;
         /// <summary>The clock each removal query is timed on, and each
@@ -119,6 +124,25 @@ internal static class HeldRemoval
         public bool IsDown(string id)
         {
             lock (_gate) return !Nodes.TryGetValue(id, out var n) || !n.InTree || n.Failed;
+        }
+
+        /// <summary>What Windows' own status says of it: down as
+        /// <see cref="IsDown"/>, unless this Windows sets no flag
+        /// (<see cref="Unflagged"/>).</summary>
+        public bool SaysDown(string id)
+        {
+            lock (_gate) return !Nodes.TryGetValue(id, out var n) || !n.InTree || (n.Failed && !Unflagged);
+        }
+
+        static long s_arrivals;
+        readonly long _arrived = Interlocked.Add(ref s_arrivals, 1000);
+        /// <summary>Whether the devnode is started and when this life of it
+        /// arrived, null out of the tree. No two machines and no two lives
+        /// share a time.</summary>
+        public (bool Started, long Arrived)? LifeOf(string id)
+        {
+            lock (_gate)
+                return Nodes.TryGetValue(id, out var n) && n.InTree ? (n.Started, _arrived + Life) : null;
         }
 
         /// <summary>The devnode's state as DevnodeState reads it, null out of
@@ -277,7 +301,8 @@ internal static class HeldRemoval
             Close = m.Close,
             Fallbacks = m.Fallbacks,
             Query = m.Query,
-            Down = m.IsDown,
+            Down = m.SaysDown,
+            Life = m.LifeOf,
             State = m.StateOf,
         };
         try { return act(); }
@@ -418,6 +443,56 @@ internal static class HeldRemoval
             cancels += m.CancelLocates;
             tally.Add(($"{(fast ? "fast" : "SetupDiRemoveDevice")}, failed on request", m, 0));
         }
+
+        // The same where Windows flags nothing on the parent its driver
+        // failed: out of the tree goes only the held child, and the parent
+        // stays, not started, with neither DN_WILL_BE_REMOVED nor a problem.
+        // Until 2.4.4 the removal waited its 5 s for the flag and left the
+        // device and its record, and a dispose of a held controller took 10 s.
+        foreach (bool fast in new[] { true, false })
+        {
+            string kind = fast ? "fast removal (the full cleanup's)" : "SetupDiRemoveDevice removal (the sweeps')";
+            string delete = fast ? "uninstall" : "remove";
+            var m = new Machine(holder: true) { Unflagged = true };
+            var r = Remove(m, Parent, fast, () => m.Fail(Parent));
+            check($"{kind}: the driver fails its device on request and Windows flags nothing on it -> down once the child has left the tree and the device is not started, both records go, removed",
+                  m.Violations.Count == 0 && r.Removed
+                  && m.Calls.SequenceEqual(new[] { $"query {Parent}", $"fail {Parent}", $"{delete} {Child}", $"{delete} {Parent}" })
+                  && !m.Nodes[Parent].Record && !m.Nodes[Child].Record,
+                  Describe(m, r));
+            cancels += m.CancelLocates;
+            tally.Add(($"{(fast ? "fast" : "SetupDiRemoveDevice")}, failed on request with no flag", m, 0));
+
+            // A dispose asks the driver and waits itself, and its removal is a
+            // call of its own after that. A later life under the same id is
+            // not down: its removal asks first.
+            var own = new Machine(holder: true) { Unflagged = true };
+            bool waited = Hooked(own, () => { own.Fail(Parent); return DeviceManager.WaitSurpriseRemoval(Parent, new[] { Child }, 2000); });
+            var rd = Remove(own, Parent, fast);
+            bool disposed = waited && own.Violations.Count == 0 && rd.Removed
+                            && own.Calls.SequenceEqual(new[] { $"fail {Parent}", $"{delete} {Child}", $"{delete} {Parent}" });
+            string first = Describe(own, rd);
+            own.Life++;
+            own.Calls.Clear();
+            own.OutsideQuery = true;
+            foreach (string id in new[] { Parent, Child }) (own.Nodes[id].InTree, own.Nodes[id].Started, own.Nodes[id].Record, own.Nodes[id].Failed) = (true, false, true, false);
+            var rl = Remove(own, Parent, fast);
+            check($"{kind} after a dispose's own request and wait, with no flag -> no query, both records go. The next life of the id, not started while another program's query runs -> asked first, and its refusal leaves both records",
+                  disposed && own.Violations.Count == 0 && !rl.Removed && own.Calls.SequenceEqual(new[] { $"query {Parent}" })
+                  && Kept(own.Nodes[Parent]) && Kept(own.Nodes[Child]),
+                  $"{first}; the next life: {Describe(own, rl)}");
+            cancels += own.CancelLocates;
+        }
+
+        // The driver answers, the parent stops, and the child is still in the
+        // tree when the wait ends, as while a query is under way.
+        var halfway = new Machine(holder: true) { Unflagged = true };
+        bool halfDown = Hooked(halfway, () =>
+        {
+            halfway.Nodes[Parent].Started = false;
+            return DeviceManager.WaitSurpriseRemoval(Parent, new[] { Child }, 300);
+        });
+        check("WaitSurpriseRemoval: a parent not started while its child is still in the tree -> not down when the 300 ms bound ends", !halfDown, $"down {halfDown}");
 
         // The driver answers, and Windows leaves the device started.
         var stuck = new Machine(holder: true);

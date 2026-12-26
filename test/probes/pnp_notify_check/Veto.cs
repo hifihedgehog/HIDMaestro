@@ -91,6 +91,14 @@ internal static class Veto
         ctx.LoadDefaultProfiles();
         ctx.InstallDriver();
         var profile = ctx.GetProfile(ProfileId) ?? throw new InvalidOperationException($"no {ProfileId}");
+        // A controller on the USB/IP backend is unplugged, which no handle
+        // refuses.
+        using (var first = ctx.CreateController(profile))
+            if (first.Backend == HMBackend.Usbip)
+            {
+                Console.WriteLine($"  [SKIP] {ProfileId}: the SDK's removal test: on USB/IP the Dispose unplugs the device, and no program's handle refuses that");
+                return 0;
+            }
         string run = $"pnp-notify-veto-{Environment.ProcessId:x}-{Environment.TickCount64:x}";
 
         var times = new List<long>();

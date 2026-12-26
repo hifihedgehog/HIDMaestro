@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -252,8 +253,11 @@ public static partial class DeviceManager
     /// PnP manager sets CM_PROB_FAILED_POST_START and queues the removal
     /// (ReactOS PiUpdateDeviceState), CM_PROB_DEVICE_NOT_THERE for a device
     /// reported gone. A devnode surprise removed while a program holds a
-    /// handle below it stays in the tree flagged DN_WILL_BE_REMOVED until the
-    /// handle closes (measured 2026-10-19). Not started alone is not down:
+    /// handle below it stays in the tree until the handle closes: flagged
+    /// DN_WILL_BE_REMOVED in October 2026 (measured 2026-10-19), with no flag
+    /// and no problem on Windows build 26200.9974 (measured 2026-12-26), so
+    /// one this process had its driver fail is known by its life
+    /// (<see cref="TakenDown"/>). Not started alone is not down:
     /// DN_STARTED is clear as well while another program's removal query is
     /// under way (ReactOS PiIsDevNodeStarted), and a holder that refuses that
     /// query leaves the device started with its record still needed.</summary>
@@ -263,7 +267,35 @@ public static partial class DeviceManager
         if (CM_Get_DevNode_Status(out uint status, out uint problem, d, 0) != CR_SUCCESS) return false;
         return (status & DN_WILL_BE_REMOVED) != 0
             || ((status & DN_HAS_PROBLEM) != 0
-                && problem is CM_PROB_FAILED_POST_START or CM_PROB_WILL_BE_REMOVED or CM_PROB_DEVICE_NOT_THERE);
+                && problem is CM_PROB_FAILED_POST_START or CM_PROB_WILL_BE_REMOVED or CM_PROB_DEVICE_NOT_THERE)
+            || TakenDown(instanceId, null);
+    }
+
+    /// <summary>The devnodes whose driver failed them for this process and
+    /// whose children were then seen out of the tree
+    /// (<see cref="WaitSurpriseRemoval"/>), each with the time that life of
+    /// it arrived.</summary>
+    static readonly ConcurrentDictionary<string, long> s_takenDown = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The devnode is still in the life its driver ended for this
+    /// process, and not started. A device failed with
+    /// WdfDeviceFailedNoRestart never starts again in that life, so its
+    /// records may go. A later life under the same id arrived at another
+    /// time.</summary>
+    static bool TakenDown(string instanceId, RemovalCalls? calls) =>
+        s_takenDown.TryGetValue(instanceId, out long arrived)
+        && LifeOf(instanceId, calls) is { Started: false } life && life.Arrived == arrived;
+
+    /// <summary>Whether a devnode is started, and when this life of it
+    /// arrived (DEVPKEY_Device_LastArrivalDate, 0 when Windows gives none),
+    /// through the removal hook when one is set. Null for a devnode that is
+    /// not in the tree.</summary>
+    static (bool Started, long Arrived)? LifeOf(string instanceId, RemovalCalls? calls)
+    {
+        if (calls != null) return calls.Life?.Invoke(instanceId);
+        if (CM_Locate_DevNodeW(out uint d, instanceId, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) return null;
+        if (CM_Get_DevNode_Status(out uint status, out _, d, 0) != CR_SUCCESS) return null;
+        return ((status & DN_STARTED) != 0, ArrivedAt(d));
     }
 
     /// <summary>How often a wait re-checks its condition between
@@ -545,6 +577,11 @@ public static partial class DeviceManager
         /// (<see cref="DevnodeState(string)"/>). Null in the checks written
         /// before it, which then remember none.</summary>
         public Func<string, string?>? State;
+        /// <summary>Whether the devnode is started and when this life of it
+        /// arrived (<see cref="LifeOf"/>), null out of the tree. Null in the
+        /// checks written before it, whose devnodes are down by
+        /// <see cref="Down"/> alone.</summary>
+        public Func<string, (bool Started, long Arrived)?>? Life;
     }
 
     static uint Locate(string instanceId, uint flags)
@@ -2627,12 +2664,18 @@ public static partial class DeviceManager
         if (calls != null) return calls.State?.Invoke(instanceId);
         if (CM_Locate_DevNodeW(out uint d, instanceId, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) return null;
         if (CM_Get_DevNode_Status(out uint status, out uint problem, d, 0) != CR_SUCCESS) return null;
+        return $"{status:X8}/{problem}/{ArrivedAt(d)}";
+    }
+
+    /// <summary>When this life of a devnode arrived
+    /// (DEVPKEY_Device_LastArrivalDate), 0 when Windows gives none.</summary>
+    static long ArrivedAt(uint devInst)
+    {
         var key = DEVPKEY_Device_LastArrivalDate;
         uint size = 8;
         var buf = new byte[8];
-        long arrived = CM_Get_DevNode_PropertyW(d, ref key, out uint type, buf, ref size, 0) == CR_SUCCESS && type == DEVPROP_TYPE_FILETIME
+        return CM_Get_DevNode_PropertyW(devInst, ref key, out uint type, buf, ref size, 0) == CR_SUCCESS && type == DEVPROP_TYPE_FILETIME
             ? BitConverter.ToInt64(buf, 0) : 0;
-        return $"{status:X8}/{problem}/{arrived}";
     }
 
     /// <summary>A removal that leaves the device in the tree: counted on
@@ -2732,15 +2775,24 @@ public static partial class DeviceManager
     /// <summary>Waits until a device whose driver failed it is down: every
     /// devnode in <paramref name="childIds"/> out of the tree, and
     /// <paramref name="parentId"/> down (<see cref="IsDown"/>). A failed
-    /// device's parent can stay in the tree, failed and flagged
-    /// DN_WILL_BE_REMOVED, until the last handle to its children closes, and
-    /// the records of both may go then (DeleteRecordOnceDown). False when
+    /// device can stay in the tree until the last handle to its children
+    /// closes, and the records of both may go then (DeleteRecordOnceDown).
+    /// Windows need not flag it (IsDown), so once its children are out of the
+    /// tree and it is no longer started it counts as down for the rest of
+    /// this life (<see cref="TakenDown"/>). A removal query under way
+    /// takes no child out of the tree. False when
     /// <paramref name="budgetMs"/> (scaled) runs out first.</summary>
     internal static bool WaitSurpriseRemoval(string parentId, IReadOnlyList<string> childIds, int budgetMs)
     {
         var calls = RemovalCallsHook;
-        return WaitUntil(() => Down(parentId, calls) && childIds.All(c => Locate(c, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS),
-                         NeverSignaled, budgetMs, recheckMs: 10);
+        return WaitUntil(() =>
+        {
+            if (!childIds.All(c => Locate(c, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS)) return false;
+            if (Down(parentId, calls)) return true;
+            if (childIds.Count == 0 || LifeOf(parentId, calls) is not { Started: false, Arrived: not 0 } life) return false;
+            s_takenDown[parentId] = life.Arrived;
+            return true;
+        }, NeverSignaled, budgetMs, recheckMs: 10);
     }
 
     /// <summary>Asks Windows to remove a device and the devices below it the
@@ -3354,7 +3406,7 @@ public static partial class DeviceManager
     /// <summary>The devnode is down (<see cref="IsDown"/>), through the
     /// removal hook when one is set.</summary>
     static bool Down(string instanceId, RemovalCalls? calls) =>
-        calls != null ? calls.Down?.Invoke(instanceId) ?? true : IsDown(instanceId);
+        calls != null ? (calls.Down?.Invoke(instanceId) ?? true) || TakenDown(instanceId, calls) : IsDown(instanceId);
 
     /// <summary>The removal query (<see cref="QueryRemoveSubtree"/>), through
     /// the removal hook when one is set. True when the devnode left the tree

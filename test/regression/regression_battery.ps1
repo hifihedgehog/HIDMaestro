@@ -2822,7 +2822,10 @@ function Scenario-Json-Parity {
 # device installation time-out and fail when stopped. It shows as well that
 # the removal of HIDMaestro's packages waits for this process's cleanup of
 # removed devices' records, and runs a delete again when a record went during
-# it. Its slow helper runs at scale 0.25, 5 s.
+# it. Its slow helper runs at scale 0.25, 5 s. Last, on the UMDF2 backend, a
+# controller is disposed while a second handle keeps its HID child open, once
+# with a holder that never reads and once with one that closes at its read
+# error: the device must go, and the next create at its identity must start.
 function Scenario-Pnp-Notify {
     Invoke-Probe -Dir 'pnp_notify_check' -Exe 'PnpNotifyCheck.exe' -Arguments 'offline' -Tag 'offline' `
                  -Message 'the removal test or the registration gate answered before a removal was complete (see probe stdout)'
@@ -2830,6 +2833,8 @@ function Scenario-Pnp-Notify {
                  -Message 'a software device create or remove stopped hmswd.exe before the SDK''s bounds, ran it more than once, or misstated why it failed, a stopped pnputil add passed, or a package delete ran into the cleanup of removed devices (see probe stdout)'
     Invoke-Probe -Dir 'pnp_notify_check' -Exe 'PnpNotifyCheck.exe' `
                  -Message 'PnP notifications stopped reaching the SDK''s waits (see probe stdout)' -SkipCodes 2
+    Invoke-Probe -Dir 'pnp_notify_check' -Exe 'PnpNotifyCheck.exe' -Arguments 'veto' -Tag 'veto' `
+                 -Message 'a controller whose HID child another program keeps open was not removed, or its records were broken (see probe stdout)' -SkipCodes 2
 }
 
 # S78: what a build of the SDK carries. The release build must carry the

@@ -46,7 +46,7 @@
 // "measure4 [cycles]" times four controllers of each type disposed together
 // (Measure.cs, elevated, through the bench only). "veto" disposes
 // controllers while another holder keeps their HID children open (Veto.cs,
-// elevated, through the bench only).
+// elevated).
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
