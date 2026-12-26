@@ -18,6 +18,7 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("AxisAddressingCheck")]
 [assembly: InternalsVisibleTo("SonyBtAxisRoleCheck")]
 [assembly: InternalsVisibleTo("XboxGipTriggerResolverCheck")]
+[assembly: InternalsVisibleTo("XboxCombinedTriggerCheck")]
 [assembly: InternalsVisibleTo("SwitchProCheck")]
 [assembly: InternalsVisibleTo("Switch2ProCheck")]
 [assembly: InternalsVisibleTo("SwitchDescriptorIdleCheck")]

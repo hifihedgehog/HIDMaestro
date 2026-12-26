@@ -125,8 +125,12 @@ internal static class Program
             }
             foreach (var t in p.Triggers)
             {
+                // The racing wheel's brake has no field of its own: it moves
+                // the accelerator's, and a program writes it to Rz, the axis
+                // its axisMap names.
+                bool shared = p.Id == "xbox-360-wheel-v2" && t.Axis == HMAxis.Rz;
                 Check($"{p.Id}: Triggers[].Axis declared in descriptor",
-                      p.AvailableAxes.Contains(t.Axis),
+                      p.AvailableAxes.Contains(t.Axis) != shared,
                       $"axis={t.Axis}");
             }
         }

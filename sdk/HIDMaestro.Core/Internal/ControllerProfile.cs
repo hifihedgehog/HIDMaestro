@@ -1252,9 +1252,11 @@ public sealed class ControllerProfile
         _stateBlockSpec ??= new ExtendedReportSpec { Size = StateBlock!.Size, Fields = StateBlockFields ?? new List<FieldSpec>() };
 
     /// <summary>
-    /// Whether triggers are combined into a single Z axis (true for Xbox on Windows).
-    /// Combined: Z centers at 50%, LT pulls toward 0%, RT pulls toward 100%.
-    /// Separate: Z and Rz each go 0-100% independently.
+    /// Whether both triggers move one axis, Z on the Xbox 360 profiles. It
+    /// rests at the center. The trigger whose axis it is, the left one
+    /// unless the profile's axisMap says otherwise, moves it up and the
+    /// other moves it down, as Windows' own driver does. Separate triggers
+    /// move an axis each, from 0 to 100%.
     /// </summary>
     [JsonIgnore]
     public bool HasCombinedTriggers => TriggerMode?.Equals("combined", StringComparison.OrdinalIgnoreCase) == true;
@@ -1496,7 +1498,9 @@ public sealed class ControllerProfile
             HMLayoutValidator.Validate(Layout, b);
             b.ApplyLayoutSemantics(Layout);
         }
-        b.SetStickAxes(StickAxesOf(Layout, b));
+        if (HasCombinedTriggers) b.ShareTriggerField();
+        var (centered, atEnd) = RestingAxesOf(Layout, b);
+        b.SetRestingAxes(centered, atEnd);
         try { b.SetAxisCenters(ParseAxisCenters()); }
         catch (InvalidOperationException e) { throw new InvalidOperationException($"Profile '{Id}': {e.Message}", e); }
         _cachedReportBuilder = b;
@@ -1520,31 +1524,93 @@ public sealed class ControllerProfile
         return centers;
     }
 
-    /// <summary>The axes the layout names as sticks, whose fields rest at
-    /// their center when a consumer leaves them unwritten. A layout of a
-    /// kind with sticks names them. A profile with no layout takes the
-    /// sticks the descriptor's classifier found, as
-    /// <see cref="HMProfile.Sticks"/> lists them. Wheels, pedals and the
-    /// other kinds name none.</summary>
-    internal static List<HMAxis> StickAxesOf(HMLayout? layout, HidReportBuilder b)
+    /// <summary>Where the descriptor's axes rest, for the fields a consumer
+    /// leaves unwritten. At their center, 0.5: a stick, a steering wheel, a
+    /// rudder and a throttle base's mini stick. At the end of their travel,
+    /// 0: a trigger, a pedal, a throttle, a knob and a guitar's whammy bar.
+    /// An axis is what <see cref="HMProfile.Sticks"/> or
+    /// <see cref="HMProfile.Triggers"/> lists it as, unless the layout says
+    /// otherwise, as it does for a wheel's clutch, listed as the stick's Y,
+    /// and for a rudder, listed as a trigger. A name in the profile's
+    /// axisMap outranks both: the rudder of the Xbox 360 flight stick is
+    /// XInput's left trigger. An axis nothing names is in neither
+    /// set.</summary>
+    internal static (HashSet<HMAxis> Centered, HashSet<HMAxis> AtEnd) RestingAxesOf(HMLayout? layout, HidReportBuilder b)
     {
-        var axes = new List<HMAxis>();
-        void Add(HMStick s) { axes.Add(s.XAxis); axes.Add(s.YAxis); }
-        void Slot(HidReportBuilder.InputField? f) { if (f != null) axes.Add((HMAxis)((f.UsagePage << 8) | f.Usage)); }
+        HashSet<HMAxis> centered = new(), atEnd = new();
+        void Put(HMAxis axis, bool center)
+        {
+            if (axis == HMAxis.None) return;
+            (center ? centered : atEnd).Add(axis);
+            (center ? atEnd : centered).Remove(axis);
+        }
+        void Slot(HidReportBuilder.InputField? f, bool center) { if (f != null) Put((HMAxis)((f.UsagePage << 8) | f.Usage), center); }
+        void Stick(HMStick s) { Put(s.XAxis, true); Put(s.YAxis, true); }
+        void Role(HMAxis axis, HMAxisRole role) => Put(axis, IsCentered(role));
+
+        // Half a stick is in no list. With no layout to say what the axis is,
+        // it still rests at its center: the pads whose fifth axis is unused
+        // hold it there.
+        bool named = layout is not (null or HMUnspecifiedLayout);
+        void Pair(HidReportBuilder.InputField? x, HidReportBuilder.InputField? y)
+        {
+            if (named && (x == null || y == null)) return;
+            Slot(x, true); Slot(y, true);
+        }
+
+        Slot(b.LeftStickX, true); Slot(b.LeftStickY, true);
+        Pair(b.RightStickX, b.RightStickY); Pair(b.ThirdStickX, b.ThirdStickY); Pair(b.FourthStickX, b.FourthStickY);
+        Slot(b.LeftTrigger, false); Slot(b.RightTrigger, false);
         switch (layout)
         {
-            case HMGamepadLayout g: foreach (var s in g.Sticks) Add(s); break;
-            case HMJoystickLayout j: Add(j.Stick); break;
-            case HMFlightStickLayout f: Add(f.Stick); break;
-            case HMHotasLayout h: Add(h.Stick); break;
-            case null:
-            case HMUnspecifiedLayout:
-                Slot(b.LeftStickX); Slot(b.LeftStickY); Slot(b.RightStickX); Slot(b.RightStickY);
-                Slot(b.ThirdStickX); Slot(b.ThirdStickY); Slot(b.FourthStickX); Slot(b.FourthStickY);
+            case HMGamepadLayout g:
+                foreach (var t in g.Triggers) Put(t.Axis, false);
+                foreach (var s in g.Sticks) Stick(s);
                 break;
+            case HMJoystickLayout j:
+                Stick(j.Stick);
+                if (j.Throttle is { } jt) Put(jt.Axis, false);
+                if (j.Rudder is { } jr) Put(jr.Axis, true);
+                break;
+            case HMFlightStickLayout f:
+                Stick(f.Stick);
+                if (f.Throttle is { } ft) Put(ft.Axis, false);
+                if (f.Rudder is { } fr) Put(fr.Axis, true);
+                break;
+            case HMHotasLayout h:
+                Stick(h.Stick);
+                if (h.ThrottlePrimary is { } tp) Put(tp.Axis, false);
+                foreach (var t in h.ThrottleSecondary) Role(t.Axis, t.Role);
+                if (h.StickRudder is { } hr) Put(hr.Axis, true);
+                if (h.RudderModule is { } hm) Put(hm.Axis, true);
+                break;
+            case HMWheelLayout w:
+                Put(w.Wheel.Axis, true);
+                foreach (var pedal in w.Pedals) Role(pedal.Axis, pedal.Role);
+                foreach (var e in w.RotaryEncoders) Role(e.Axis, e.Role);
+                break;
+            case HMPedalsLayout p: foreach (var pedal in p.Pedals) Role(pedal.Axis, pedal.Role); break;
+            case HMSingleAxisAccessoryLayout a: Role(a.Axis, a.Role); break;
         }
-        return axes;
+        foreach (var role in new[] { "leftstickx", "leftsticky", "rightstickx", "rightsticky" })
+            Put(HMController.ResolveCanonicalAxis(b.AxisMap, role, HMAxis.None), true);
+        Put(HMController.ResolveCanonicalAxis(b.AxisMap, "lefttrigger", HMAxis.None), false);
+        Put(HMController.ResolveCanonicalAxis(b.AxisMap, "righttrigger", HMAxis.None), false);
+        Put(WhammyAxisOf(layout), false);
+        return (centered, atEnd);
     }
+
+    /// <summary>The axis of a guitar's whammy bar, which XInput gives the
+    /// right stick's X and which rests at the end of its travel. None on
+    /// everything else.</summary>
+    internal static HMAxis WhammyAxisOf(HMLayout? layout) =>
+        layout is HMGuitarLayout { WhammyAxis: { } axis } ? axis : HMAxis.None;
+
+    /// <summary>A control of this role rests in the middle of its
+    /// travel.</summary>
+    private static bool IsCentered(HMAxisRole role) => role is HMAxisRole.LeftStickX or HMAxisRole.LeftStickY
+        or HMAxisRole.RightStickX or HMAxisRole.RightStickY or HMAxisRole.Wheel or HMAxisRole.Rudder or HMAxisRole.TwistRudder
+        or HMAxisRole.Aileron or HMAxisRole.Elevator or HMAxisRole.MiniStickX or HMAxisRole.MiniStickY;
 }
 
 /// <summary>v1.3.5: vendor-blob report layout (input or output direction).

@@ -100,6 +100,18 @@ internal static class WireArith
         return (low, high - low);
     }
 
+    /// <summary>The wire value of one field that both triggers move, as
+    /// Windows' Xbox 360 driver (xusb22) fills it: the middle of the field's
+    /// range plus <paramref name="steps"/> steps of 1/512 of it.
+    /// <paramref name="steps"/> is the difference of the two XInput
+    /// triggers, -255 to 255. A 16-bit field rests at 32768 and ends at
+    /// 65408 and 128, the values measured on Windows 11 26H1.</summary>
+    public static int Shared(int steps, int min, int max)
+    {
+        double size = (long)max - min + 1;
+        return unchecked(min + (int)(long)Math.Clamp(Math.Round((256 + steps) * size / 512.0), 0.0, size - 1.0));
+    }
+
     /// <summary>A calibrated value, g or degrees per second, as signed
     /// 16-bit counts: <c>RoundHalfEven(v x numerator / denominator)</c> in
     /// double, clamped to the int16 range. A ratio such as 13371/936 is one

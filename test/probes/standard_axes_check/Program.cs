@@ -8,7 +8,9 @@
 //
 //   offline            every catalog profile: each stick axis StandardAxes
 //                      returns holds the stick's value, and the trigger
-//                      values land only on axes no stick holds
+//                      values land only on axes no stick holds. Then what
+//                      each control is called and where each axis rests
+//                      (Controls.cs)
 //   live <backend>     the five, created on the backend: the right stick
 //                      submitted hard right reads back hard right in the
 //                      HID input report, on the presented descriptor's
@@ -94,7 +96,9 @@ internal static class Program
             profiles++;
             if (p.Triggers.Count == 0) noTriggers++;
             var axes = HMGamepadStateHelpers.StandardAxes(p, LX, LY, RX, RY, LT, RT);
-            var want = new List<(HMAxis Axis, float Value)> { (sticks[0].XAxis, LX), (sticks[0].YAxis, LY) };
+            // A wheel's clutch is listed as the stick's Y and rests at 0. The
+            // stick's travel past its middle presses it.
+            var want = new List<(HMAxis Axis, float Value)> { (sticks[0].XAxis, LX), (sticks[0].YAxis, p.AsWheel() != null ? 2 * LY - 1 : LY) };
             if (sticks.Count > 1) { want.Add((sticks[1].XAxis, RX)); want.Add((sticks[1].YAxis, RY)); }
             foreach (var (axis, value) in want)
             {
@@ -125,6 +129,7 @@ internal static class Program
                   p.Triggers.Count == 0 && right != null && axes.GetValueOrDefault(right.XAxis, -1) == RX && axes.GetValueOrDefault(right.YAxis, -1) == RY,
                   string.Join(" ", axes.Select(kv => $"{kv.Key}={kv.Value}")));
         }
+        Controls.Run(ctx, Check);
     }
 
     // ── live, through the HID report ─────────────────────────────────────

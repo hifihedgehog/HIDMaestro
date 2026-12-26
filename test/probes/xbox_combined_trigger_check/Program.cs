@@ -19,16 +19,19 @@
 //
 // Assertions:
 //   - With state.Axes[Z]=1.0, state.Axes[Rz]=0.0 (LT pulled, RT idle):
-//       Z wire byte == LogicalMin (combined formula → 0)
+//       Z == 65408, the end the left trigger pulls it to
 //       Vx wire byte == LogicalMax (full LT)
 //       Vy wire byte == LogicalMin (RT idle)
 //   - With state.Axes[Z]=0.0, state.Axes[Rz]=1.0 (RT pulled, LT idle):
-//       Z wire byte == LogicalMax (combined formula → 1)
+//       Z == 128, the end the right trigger pulls it to
 //       Vx wire byte == LogicalMin (LT idle)
 //       Vy wire byte == LogicalMax (full RT)
 //   - With state.Axes[Z]=0.0, state.Axes[Rz]=0.0 (both idle):
-//       Z wire byte == LogicalMidpoint (combined → 0.5)
+//       Z == 32768, its middle
 //       Vx, Vy == LogicalMin
+// Z's three values are those of Windows' own Xbox 360 driver, which
+// XboxControls.cs measures the rest of these profiles against. Until 2.4.4
+// the two triggers pulled Z the other way.
 //
 // Exit 0 on PASS, 1 on FAIL.
 
@@ -125,7 +128,9 @@ internal sealed class Program
 
             int zMin = b.CombinedTrigger.LogicalMin;
             int zMax = b.CombinedTrigger.LogicalMax;
-            int zMid = (zMin + zMax) / 2;
+            // Each of a trigger's 255 steps is 128 of Z, up for the left one.
+            const int zRest = 32768, zLeft = zRest + 255 * 128, zRight = zRest - 255 * 128;
+            Check($"{id}: Z runs from 0 to 65535", zMin == 0 && zMax == 65535, $"got {zMin} to {zMax}");
             int vxMin = b.LeftTrigger.LogicalMin;
             int vxMax = b.LeftTrigger.LogicalMax;
             int vyMin = b.RightTrigger.LogicalMin;
@@ -138,8 +143,8 @@ internal sealed class Program
             // canonical user-facing positions (HMAxis.Z for LT, HMAxis.Rz
             // for RT: what PadForge's ResolveAxisByRole defaults to when
             // the profile carries no axisMap).
-            // Case A: LT=1.0, RT=0.0 → expect combined Z at LogicalMin,
-            // Vx full-scale, Vy zero.
+            // Case A: LT=1.0, RT=0.0 → Z at the left trigger's end, Vx
+            // full-scale, Vy zero.
             {
                 var axes = new Dictionary<HMAxis, float>
                 {
@@ -152,16 +157,16 @@ internal sealed class Program
                 int z  = ReadField(report, b.CombinedTrigger, b.InputReportId);
                 int vx = ReadField(report, b.LeftTrigger,     b.InputReportId);
                 int vy = ReadField(report, b.RightTrigger,    b.InputReportId);
-                Check($"{id}: LT=1.0 RT=0.0 → Z = LogicalMin (combined 0)",
-                      z == zMin, $"got Z={z}, expected {zMin}");
+                Check($"{id}: LT=1.0 RT=0.0 → Z = {zLeft}",
+                      z == zLeft, $"got Z={z}, expected {zLeft}");
                 Check($"{id}: LT=1.0 RT=0.0 → Vx = LogicalMax (full LT)",
                       vx == vxMax, $"got Vx={vx}, expected {vxMax}");
                 Check($"{id}: LT=1.0 RT=0.0 → Vy = LogicalMin (idle RT)",
                       vy == vyMin, $"got Vy={vy}, expected {vyMin}");
             }
 
-            // Case B: LT=0.0, RT=1.0 → expect combined Z at LogicalMax,
-            // Vx zero, Vy full-scale.
+            // Case B: LT=0.0, RT=1.0 → Z at the right trigger's end, Vx
+            // zero, Vy full-scale.
             {
                 var axes = new Dictionary<HMAxis, float>
                 {
@@ -174,15 +179,15 @@ internal sealed class Program
                 int z  = ReadField(report, b.CombinedTrigger, b.InputReportId);
                 int vx = ReadField(report, b.LeftTrigger,     b.InputReportId);
                 int vy = ReadField(report, b.RightTrigger,    b.InputReportId);
-                Check($"{id}: LT=0.0 RT=1.0 → Z = LogicalMax (combined full)",
-                      z == zMax, $"got Z={z}, expected {zMax}");
+                Check($"{id}: LT=0.0 RT=1.0 → Z = {zRight}",
+                      z == zRight, $"got Z={z}, expected {zRight}");
                 Check($"{id}: LT=0.0 RT=1.0 → Vx = LogicalMin (idle LT)",
                       vx == vxMin, $"got Vx={vx}, expected {vxMin}");
                 Check($"{id}: LT=0.0 RT=1.0 → Vy = LogicalMax (full RT)",
                       vy == vyMax, $"got Vy={vy}, expected {vyMax}");
             }
 
-            // Case C: LT=0.0 RT=0.0 → Z at midpoint, Vx Vy zero.
+            // Case C: LT=0.0 RT=0.0 → Z in the middle, Vx Vy zero.
             {
                 var axes = new Dictionary<HMAxis, float>
                 {
@@ -195,14 +200,16 @@ internal sealed class Program
                 int z  = ReadField(report, b.CombinedTrigger, b.InputReportId);
                 int vx = ReadField(report, b.LeftTrigger,     b.InputReportId);
                 int vy = ReadField(report, b.RightTrigger,    b.InputReportId);
-                Check($"{id}: LT=0 RT=0 → Z = LogicalMidpoint",
-                      Math.Abs(z - zMid) <= 1, $"got Z={z}, expected ~{zMid}");
+                Check($"{id}: LT=0 RT=0 → Z = {zRest}",
+                      z == zRest, $"got Z={z}, expected {zRest}");
                 Check($"{id}: LT=0 RT=0 → Vx = LogicalMin",
                       vx == vxMin, $"got Vx={vx}, expected {vxMin}");
                 Check($"{id}: LT=0 RT=0 → Vy = LogicalMin",
                       vy == vyMin, $"got Vy={vy}, expected {vyMin}");
             }
         }
+
+        XboxControls.Run(ctx, Check);
 
         Console.WriteLine($"\n=== {s_total - s_failures}/{s_total} {(s_failures == 0 ? "PASS" : "FAIL")} ===");
         return s_failures == 0 ? 0 : 1;

@@ -79,10 +79,14 @@ public class HidReportBuilder
         public required AxisWrite[] Writes { get; init; }
         /// <summary>Some write keeps its lookup.</summary>
         public bool Keeps { get; init; }
-        /// <summary>The combined-Z synthesis runs on these three fields.</summary>
+        /// <summary>The field both triggers move, and each trigger's own
+        /// field where the descriptor has one beside it.</summary>
         public InputField? Combined { get; init; }
         public InputField? LeftField { get; init; }
         public InputField? RightField { get; init; }
+        /// <summary>The right trigger moves <see cref="Combined"/> up and the
+        /// left one down. False is the other way around.</summary>
+        public bool RightMovesUp { get; init; }
         public TriggerKey CanonLt { get; init; }
         public TriggerKey CanonRt { get; init; }
         /// <summary>The LeftTrigger and RightTrigger fields' own keys, read
@@ -92,7 +96,7 @@ public class HidReportBuilder
         public TriggerKey FieldRt { get; init; }
     }
     private FramePlan? _plan;
-    private HashSet<HMAxis>? _stickAxes;
+    private HashSet<HMAxis>? _stickAxes, _endAxes;
     private Dictionary<HMAxis, int>? _axisCenters;
 
     /// <summary>The most writes whose lookup a frame keeps: one bit each in
@@ -109,14 +113,34 @@ public class HidReportBuilder
 
     /// <summary>The axes the profile's layout names as sticks. One that the
     /// consumer leaves out of <see cref="HMGamepadState.Axes"/> rests at
-    /// 0.5, its center, as a real stick at rest does. Other axes rest as
-    /// before: 0.5 for a signed field and 0 for an unsigned one. Null, the
-    /// default, treats only signed fields as centered.</summary>
+    /// 0.5, its center, as a real stick at rest does, and so does one that
+    /// <see cref="SetAxisCenters"/> gives a center. Other axes rest at 0.5
+    /// in a signed field and at 0 in an unsigned one. Null, the default,
+    /// treats only signed fields as centered.</summary>
     public void SetStickAxes(IEnumerable<HMAxis>? sticks)
     {
         _stickAxes = sticks == null ? null : new HashSet<HMAxis>(sticks);
         _plan = CompilePlan();
     }
+
+    /// <summary>Both sets of <see cref="ControllerProfile.RestingAxesOf"/>:
+    /// the axes that rest at their center, and those that rest at 0 in a
+    /// signed field too.</summary>
+    internal void SetRestingAxes(HashSet<HMAxis> centered, HashSet<HMAxis> atEnd)
+    {
+        _endAxes = atEnd;
+        SetStickAxes(centered);
+    }
+
+    /// <summary>The value an axis takes when a consumer leaves it out: 0.5,
+    /// its center, or 0, the end of its travel. Null for one the descriptor
+    /// does not declare.</summary>
+    internal double? RestOf(HMAxis axis) => AxisFields.TryGetValue(axis, out var f) ? RestOf(axis, f) : null;
+
+    private double RestOf(HMAxis axis, InputField f) =>
+        _endAxes?.Contains(axis) == true ? 0.0
+        : f.LogicalMin < 0 || _stickAxes?.Contains(axis) == true || _axisCenters?.ContainsKey(axis) == true ? 0.5
+        : 0.0;
 
     /// <summary>The profile's <c>axisCenters</c>: for a device whose hosts
     /// read a stick at rest somewhere other than its field's midpoint, the
@@ -142,7 +166,6 @@ public class HidReportBuilder
     private FramePlan CompilePlan()
     {
         var writes = CompileAxisWrites();
-        static HMAxis FieldKey(InputField f) => (HMAxis)((f.UsagePage << 8) | f.Usage);
         // A key a trigger pass reads, kept by the write that looks it up,
         // when its index fits the found mask.
         TriggerKey Read(HMAxis key)
@@ -162,6 +185,7 @@ public class HidReportBuilder
         var none = new TriggerKey(HMAxis.None, -1);
         TriggerKey fieldLt = none, fieldRt = none, canonLt = none, canonRt = none;
         InputField? combined = null;
+        bool rightMovesUp = false;
         if (hasFieldKeys)
         {
             // Only the combined pass and the trigger-button pass read the
@@ -170,23 +194,32 @@ public class HidReportBuilder
             HMAxis lk = FieldKey(LeftTrigger!), rk = FieldKey(RightTrigger!);
             fieldLt = read ? Read(lk) : new TriggerKey(lk, -1);
             fieldRt = read ? Read(rk) : new TriggerKey(rk, -1);
-            if (CombinedTrigger != null)
+        }
+        if (CombinedTrigger != null && (hasFieldKeys || _sharedLeft != HMAxis.None))
+        {
+            // Shares HMController.ResolveCanonicalAxis so both lanes
+            // resolve identically (the v1.3.17 lesson: fix all readers
+            // in lockstep).
+            combined = CombinedTrigger;
+            HMAxis lt = HMController.ResolveCanonicalAxis(AxisMap, "lefttrigger", HMAxis.Z);
+            HMAxis rt = HMController.ResolveCanonicalAxis(AxisMap, "righttrigger", HMAxis.Rz);
+            canonLt = Read(lt);
+            canonRt = Read(rt);
+            // Two triggers with no field of their own have no second key.
+            if (!hasFieldKeys) { fieldLt = canonLt; fieldRt = canonRt; }
+            // The field moves up with the trigger whose axis it is: the left
+            // one's Z on the Xbox 360 pads, and on the racing wheel, whose
+            // axisMap says so, the right one's, the accelerator.
+            HMAxis own = FieldKey(CombinedTrigger);
+            rightMovesUp = rt == own && lt != own;
+            // The combined pass writes these fields after the per-axis
+            // pass, over every bit of each, so their per-axis writes never
+            // reach the report.
+            for (int i = 0; i < writes.Length; i++)
             {
-                // Shares HMController.ResolveCanonicalAxis so both lanes
-                // resolve identically (the v1.3.17 lesson: fix all readers
-                // in lockstep).
-                combined = CombinedTrigger;
-                canonLt = Read(HMController.ResolveCanonicalAxis(AxisMap, "lefttrigger", HMAxis.Z));
-                canonRt = Read(HMController.ResolveCanonicalAxis(AxisMap, "righttrigger", HMAxis.Rz));
-                // The combined pass writes these three fields after the
-                // per-axis pass, over every bit of each, so their per-axis
-                // writes never reach the report.
-                for (int i = 0; i < writes.Length; i++)
-                {
-                    var f = writes[i].Field;
-                    if (ReferenceEquals(f, CombinedTrigger) || ReferenceEquals(f, LeftTrigger) || ReferenceEquals(f, RightTrigger))
-                        writes[i] = writes[i] with { Skip = true };
-                }
+                var f = writes[i].Field;
+                if (ReferenceEquals(f, CombinedTrigger) || ReferenceEquals(f, LeftTrigger) || ReferenceEquals(f, RightTrigger))
+                    writes[i] = writes[i] with { Skip = true };
             }
         }
         return new FramePlan
@@ -194,6 +227,7 @@ public class HidReportBuilder
             Writes = writes,
             Keeps = Array.Exists(writes, w => w.Keep),
             Combined = combined, LeftField = combined != null ? LeftTrigger : null, RightField = combined != null ? RightTrigger : null,
+            RightMovesUp = rightMovesUp,
             CanonLt = canonLt, CanonRt = canonRt,
             HasFieldKeys = hasFieldKeys, FieldLt = fieldLt, FieldRt = fieldRt,
         };
@@ -205,8 +239,7 @@ public class HidReportBuilder
         int i = 0;
         foreach (var (key, field) in AxisFields)
         {
-            bool stick = _stickAxes != null && _stickAxes.Contains(key);
-            double rest = stick || field.LogicalMin < 0 ? 0.5 : 0.0;
+            double rest = RestOf(key, field);
             int min = field.LogicalMin;
             double span = (long)field.LogicalMax - min;
             if (_axisCenters != null && _axisCenters.TryGetValue(key, out int c))
@@ -266,7 +299,27 @@ public class HidReportBuilder
     public InputField? FourthStickY { get; private set; }
     public InputField? LeftTrigger { get; private set; }
     public InputField? RightTrigger { get; private set; }
-    public InputField? CombinedTrigger { get; private set; } // Z axis for DI combined trigger
+    /// <summary>The field both triggers move, which DirectInput programs
+    /// read: Z on every Xbox 360 profile that has one. Beside it the pads
+    /// carry a field for each trigger, Vx and Vy, and the racing wheel's
+    /// second descriptor carries none
+    /// (<see cref="ShareTriggerField"/>).</summary>
+    public InputField? CombinedTrigger { get; private set; }
+
+    private static HMAxis FieldKey(InputField f) => (HMAxis)((f.UsagePage << 8) | f.Usage);
+
+    // The axes of two triggers that share CombinedTrigger and have no field
+    // of their own. None for every other builder.
+    private HMAxis _sharedLeft = HMAxis.None, _sharedRight = HMAxis.None;
+
+    /// <summary>The axis a program writes the left trigger to: its field's,
+    /// or for two triggers on one field the one the profile's axisMap names,
+    /// Z by default. None for a profile with no left trigger.</summary>
+    internal HMAxis LeftTriggerAxis => LeftTrigger != null ? FieldKey(LeftTrigger) : _sharedLeft;
+
+    /// <summary><see cref="LeftTriggerAxis"/> for the right trigger, whose
+    /// default is Rz.</summary>
+    internal HMAxis RightTriggerAxis => RightTrigger != null ? FieldKey(RightTrigger) : _sharedRight;
     public InputField? HatSwitch { get; private set; }
     public List<InputField> Buttons { get; } = new();
 
@@ -351,24 +404,29 @@ public class HidReportBuilder
     /// / <see cref="HMProfile.TriggerCount"/> see the authored truth
     /// rather than the descriptor-shape heuristic.
     ///
-    /// <para>Mapping rules per kind:
+    /// <para>Mapping rules per kind. Every kind but gamepad clears the
+    /// slots the classifier filled and fills those it names:
     /// <list type="bullet">
     /// <item>gamepad: leave classifier output alone (already author-aligned)</item>
     /// <item>joystick / flight_stick: stick.x/y → LeftStick, throttle.axis → LeftTrigger,
-    ///       rudder.axis → RightTrigger; clear right stick</item>
+    ///       rudder.axis → RightTrigger</item>
     /// <item>hotas: stick.x/y → LeftStick, throttle_primary.axis → LeftTrigger,
-    ///       stick_rudder.axis → RightTrigger; clear right stick</item>
+    ///       stick_rudder.axis → RightTrigger,
+    ///       throttle_secondary[role=mini_stick_x|mini_stick_y] → ThirdStick</item>
     /// <item>wheel: wheel.axis → LeftStickX, pedal[role=clutch] → LeftStickY,
     ///       pedal[role=accelerator|throttle] → LeftTrigger,
-    ///       pedal[role=brake] → RightTrigger; clear right stick</item>
+    ///       pedal[role=brake] → RightTrigger</item>
     /// <item>pedals: pedal[role=accelerator|throttle] → LeftTrigger,
-    ///       pedal[role=brake] → RightTrigger; clear sticks</item>
-    /// <item>handbrake / single_axis_accessory: axis → LeftTrigger; clear
-    ///       sticks and right trigger</item>
+    ///       pedal[role=brake] → RightTrigger</item>
+    /// <item>handbrake / single_axis_accessory: axis → LeftTrigger</item>
     /// <item>arcade_stick / dance_pad / guitar / motion_wand / remote /
-    ///       controller_adapter / shifter: clear sticks and triggers
-    ///       (these devices don't fit the simple-slot framework)</item>
+    ///       controller_adapter / shifter: none (these devices don't fit
+    ///       the simple-slot framework)</item>
     /// </list></para>
+    ///
+    /// <para>Where the profile has an axisMap too, the names it gives
+    /// outrank the order above: XInput reads the accelerator of the Xbox 360
+    /// racing wheel as the right trigger, and its axisMap says so.</para>
     ///
     /// <para>Buttons are left untouched: descriptor's button array is the
     /// truth and ButtonMap remaps as before. Layout's button-role
@@ -376,7 +434,9 @@ public class HidReportBuilder
     /// without affecting the encoder.</para></summary>
     public void ApplyLayoutSemantics(HMLayout layout)
     {
-        if (layout is HMUnspecifiedLayout) return;
+        // A gamepad's layout names what the classifier and the axisMap
+        // found already.
+        if (layout is HMUnspecifiedLayout or HMGamepadLayout) return;
 
         InputField? FindByAxis(HMAxis axis) =>
             AxisFields.TryGetValue(axis, out var f) ? f : null;
@@ -389,70 +449,65 @@ public class HidReportBuilder
             return null;
         }
 
+        InputField? FindSecondary(IReadOnlyList<HMRotaryEncoder> axes, HMAxisRole role)
+        {
+            foreach (var a in axes)
+                if (a.Role == role) return FindByAxis(a.Axis);
+            return null;
+        }
+
+        // Every other layout names all of its controls, so the classifier's
+        // go, a third and a fourth stick among them.
+        LeftStickX = null; LeftStickY = null;
+        RightStickX = null; RightStickY = null;
+        ThirdStickX = null; ThirdStickY = null;
+        FourthStickX = null; FourthStickY = null;
+        LeftTrigger = null; RightTrigger = null;
+        CombinedTrigger = null;
+
         switch (layout)
         {
-            case HMGamepadLayout:
-                // Author-aligned; classifier already correct.
-                return;
-
             case HMJoystickLayout j:
                 LeftStickX  = FindByAxis(j.Stick.XAxis);
                 LeftStickY  = FindByAxis(j.Stick.YAxis);
-                RightStickX = null; RightStickY = null;
                 LeftTrigger  = j.Throttle is { } jt ? FindByAxis(jt.Axis) : null;
                 RightTrigger = j.Rudder   is { } jr ? FindByAxis(jr.Axis) : null;
-                CombinedTrigger = null;
                 break;
 
             case HMFlightStickLayout f:
                 LeftStickX  = FindByAxis(f.Stick.XAxis);
                 LeftStickY  = FindByAxis(f.Stick.YAxis);
-                RightStickX = null; RightStickY = null;
                 LeftTrigger  = f.Throttle is { } ft ? FindByAxis(ft.Axis) : null;
                 RightTrigger = f.Rudder   is { } fr ? FindByAxis(fr.Axis) : null;
-                CombinedTrigger = null;
                 break;
 
             case HMHotasLayout h:
                 LeftStickX  = FindByAxis(h.Stick.XAxis);
                 LeftStickY  = FindByAxis(h.Stick.YAxis);
-                RightStickX = null; RightStickY = null;
+                ThirdStickX = FindSecondary(h.ThrottleSecondary, HMAxisRole.MiniStickX);
+                ThirdStickY = FindSecondary(h.ThrottleSecondary, HMAxisRole.MiniStickY);
                 LeftTrigger  = h.ThrottlePrimary is { } hp ? FindByAxis(hp.Axis) : null;
                 RightTrigger = h.StickRudder    is { } hr ? FindByAxis(hr.Axis) : null;
-                CombinedTrigger = null;
                 break;
 
             case HMWheelLayout w:
                 LeftStickX  = FindByAxis(w.Wheel.Axis);
                 LeftStickY  = FindPedal(w.Pedals, HMAxisRole.Clutch);
-                RightStickX = null; RightStickY = null;
                 LeftTrigger  = FindPedal(w.Pedals, HMAxisRole.Accelerator, HMAxisRole.Throttle);
                 RightTrigger = FindPedal(w.Pedals, HMAxisRole.Brake);
-                CombinedTrigger = null;
                 break;
 
             case HMPedalsLayout p:
-                LeftStickX = null; LeftStickY = null;
-                RightStickX = null; RightStickY = null;
                 LeftTrigger  = FindPedal(p.Pedals, HMAxisRole.Accelerator, HMAxisRole.Throttle);
                 RightTrigger = FindPedal(p.Pedals, HMAxisRole.Brake);
-                CombinedTrigger = null;
                 break;
 
             case HMHandbrakeLayout hb:
-                LeftStickX = null; LeftStickY = null;
-                RightStickX = null; RightStickY = null;
                 LeftTrigger  = FindByAxis(hb.Axis);
-                RightTrigger = null;
-                CombinedTrigger = null;
                 break;
 
             case HMSingleAxisAccessoryLayout sa:
-                LeftStickX = null; LeftStickY = null;
-                RightStickX = null; RightStickY = null;
                 LeftTrigger  = FindByAxis(sa.Axis);
-                RightTrigger = null;
-                CombinedTrigger = null;
                 break;
 
             case HMArcadeStickLayout:
@@ -465,18 +520,47 @@ public class HidReportBuilder
                 // None of these map onto the simple stick/trigger framework.
                 // Consumers that need to drive them read AvailableAxes /
                 // ExtraAxes / per-kind layout accessors directly.
-                LeftStickX = null; LeftStickY = null;
-                RightStickX = null; RightStickY = null;
-                LeftTrigger = null; RightTrigger = null;
-                CombinedTrigger = null;
-                break;
+                _plan = CompilePlan();
+                return;
         }
+        if (AxisMap != null) AssignAxisMap(AxisMap);
         // The trigger passes read the slots just set.
+        _plan = CompilePlan();
+    }
+
+    /// <summary>Gives both triggers the one field the descriptor has for
+    /// them, for a profile whose <c>triggerMode</c> is "combined". The Xbox
+    /// 360 racing wheel's second descriptor is one: the accelerator and the
+    /// brake share Z, as Windows' own driver has it. The field is a trigger
+    /// already, by the layout or the classifier, and the axis of one of the
+    /// two triggers, while the other's axis has no field. Every other
+    /// descriptor keeps what it has.</summary>
+    internal void ShareTriggerField()
+    {
+        if (CombinedTrigger != null || (LeftTrigger == null) == (RightTrigger == null)) return;
+        var field = (LeftTrigger ?? RightTrigger)!;
+        HMAxis lt = HMController.ResolveCanonicalAxis(AxisMap, "lefttrigger", HMAxis.Z);
+        HMAxis rt = HMController.ResolveCanonicalAxis(AxisMap, "righttrigger", HMAxis.Rz);
+        HMAxis own = FieldKey(field);
+        if (own != lt && own != rt || AxisFields.ContainsKey(lt) == AxisFields.ContainsKey(rt)) return;
+        CombinedTrigger = field;
+        LeftTrigger = null; RightTrigger = null;
+        _sharedLeft = lt; _sharedRight = rt;
         _plan = CompilePlan();
     }
 
     /// <summary>The names an axisMap value takes, in any case.</summary>
     static readonly string[] AxisMapNames = { "leftStickX", "leftStickY", "rightStickX", "rightStickY", "leftTrigger", "rightTrigger" };
+
+    /// <summary>The axis an axisMap key names: a usage up to 0xFF is one of
+    /// the Generic Desktop page's, "0x32" for Z, and a longer one carries
+    /// its page, "0x02BB" for the Simulation page's Throttle, as
+    /// <see cref="HMController.ResolveCanonicalAxis"/> reads it.</summary>
+    private static ushort AxisOf(string key)
+    {
+        ushort usage = Convert.ToUInt16(key, 16);
+        return usage <= 0xFF ? (ushort)(0x0100 | usage) : usage;
+    }
 
     /// <summary>Override semantic axis assignments from an explicit map.
     /// Keys are hex usage codes (e.g. "0x32"), values are semantic names
@@ -502,9 +586,10 @@ public class HidReportBuilder
             {
                 throw new ProfileDefectException(HMLayoutValidator.Member("$.axisMap", kvp.Key), $"the key is not a 16-bit hex usage such as \"0x32\": {e.Message}");
             }
-            if (keyOf.TryGetValue(usage, out var first))
+            ushort axis = AxisOf(kvp.Key);
+            if (keyOf.TryGetValue(axis, out var first))
                 throw new ProfileDefectException(HMLayoutValidator.Member("$.axisMap", kvp.Key), $"names usage 0x{usage:X2}, which the key \"{first}\" names too.");
-            keyOf[usage] = kvp.Key;
+            keyOf[axis] = kvp.Key;
             if (!Array.Exists(AxisMapNames, n => string.Equals(n, kvp.Value, StringComparison.OrdinalIgnoreCase)))
                 throw new ProfileDefectException(HMLayoutValidator.Member("$.axisMap", kvp.Key),
                     $"\"{kvp.Value}\" is not one of {string.Join(", ", AxisMapNames)}.");
@@ -513,13 +598,19 @@ public class HidReportBuilder
                     $"names {kvp.Value}, which the key \"{named}\" gives its usage. A name takes one usage.");
             keyOfName[kvp.Value] = kvp.Key;
         }
-        // Build a lookup from usage code → InputField
+        AssignAxisMap(map);
+    }
+
+    /// <summary><see cref="ApplyAxisMap"/>'s assignment, for a map it
+    /// checked.</summary>
+    void AssignAxisMap(Dictionary<string, string> map)
+    {
+        // Build a lookup from page and usage to InputField
         var fieldByUsage = new Dictionary<ushort, InputField>();
         foreach (var f in InputFields)
         {
-            if (f.IsConstant || f.UsagePage != 0x01) continue;
-            if (!fieldByUsage.ContainsKey(f.Usage))
-                fieldByUsage[f.Usage] = f;
+            if (f.IsConstant || f.UsagePage is not (0x01 or 0x02)) continue;
+            fieldByUsage.TryAdd((ushort)((f.UsagePage << 8) | f.Usage), f);
         }
 
         // v1.3.15 (#124): collect every InputField that the axisMap is about
@@ -533,8 +624,7 @@ public class HidReportBuilder
         var assignedFields = new HashSet<InputField>();
         foreach (var kvp in map)
         {
-            ushort usage = Convert.ToUInt16(kvp.Key, 16);
-            if (fieldByUsage.TryGetValue(usage, out var f))
+            if (fieldByUsage.TryGetValue(AxisOf(kvp.Key), out var f))
                 assignedFields.Add(f);
         }
         if (LeftStickX  != null && assignedFields.Contains(LeftStickX))  LeftStickX  = null;
@@ -551,8 +641,7 @@ public class HidReportBuilder
         // Apply the overrides
         foreach (var kvp in map)
         {
-            ushort usage = Convert.ToUInt16(kvp.Key, 16);
-            if (!fieldByUsage.TryGetValue(usage, out var field)) continue;
+            if (!fieldByUsage.TryGetValue(AxisOf(kvp.Key), out var field)) continue;
             switch (kvp.Value.ToLowerInvariant())
             {
                 case "leftstickx":  LeftStickX = field; break;
@@ -921,16 +1010,15 @@ public class HidReportBuilder
         double leftTrigger = 0.0, double rightTrigger = 0.0)
     {
         var d = new Dictionary<HMAxis, float>();
-        static HMAxis Key(InputField f) => (HMAxis)((f.UsagePage << 8) | f.Usage);
-        if (LeftStickX  != null) d[Key(LeftStickX)]  = (float)leftX;
-        if (LeftStickY  != null) d[Key(LeftStickY)]  = (float)leftY;
-        if (RightStickX != null) d[Key(RightStickX)] = (float)rightX;
-        if (RightStickY != null) d[Key(RightStickY)] = (float)rightY;
+        if (LeftStickX  != null) d[FieldKey(LeftStickX)]  = (float)leftX;
+        if (LeftStickY  != null) d[FieldKey(LeftStickY)]  = (float)leftY;
+        if (RightStickX != null) d[FieldKey(RightStickX)] = (float)rightX;
+        if (RightStickY != null) d[FieldKey(RightStickY)] = (float)rightY;
         // A trigger value never lands on a field a stick holds, so a
         // descriptor whose trigger slot resolves to a stick's axis keeps
         // the stick.
-        if (LeftTrigger != null) d.TryAdd(Key(LeftTrigger), (float)leftTrigger);
-        if (RightTrigger!= null) d.TryAdd(Key(RightTrigger), (float)rightTrigger);
+        if (LeftTriggerAxis != HMAxis.None) d.TryAdd(LeftTriggerAxis, (float)leftTrigger);
+        if (RightTriggerAxis != HMAxis.None) d.TryAdd(RightTriggerAxis, (float)rightTrigger);
         return d;
     }
 
@@ -1039,37 +1127,25 @@ public class HidReportBuilder
             WriteBits(report, w.Field.BitOffset + idOffset, w.Field.BitSize, raw);
         }
 
-        // Combined-Z trigger synthesis (Xbox 360 wired with Vx/Vy hidden pair):
-        // when CombinedTrigger (Z) is declared alongside Vx/Vy as separate
-        // triggers, dinput sees combined Z; XInput / WGI see the separate
-        // Vx/Vy. PadForge#130 / v1.3.17: the v1.3.9 state.Axes refactor sourced
-        // lt / rt from state.Axes[LeftTrigger.Usage] / state.Axes[RightTrigger.Usage]
-        //: i.e. state.Axes[Vx] / state.Axes[Vy]. Consumers (PadForge's
-        // ResolveAxisByRole, every HMGamepadStateHelpers caller) write
-        // state.Axes[HMAxis.Z] = leftTrigger and state.Axes[HMAxis.Rz] =
-        // rightTrigger when the profile has no axisMap, so Vx / Vy stayed at
-        // their seed values and the synthesis always landed on combined =
-        // 0.5. All Xbox 360 profiles silently lost their split-trigger
-        // workaround. The fix: read trigger values from the CANONICAL
-        // user-facing positions (axisMap-declared or HMAxis.Z / HMAxis.Rz
-        // default), then write both the combined Z byte AND the separate
-        // Vx / Vy bytes so dinput sees the combined value and WGI sees the
-        // raw triggers.
+        // The field both triggers move (Z on the Xbox 360 profiles), which
+        // DirectInput programs read, and beside it each trigger's own field
+        // where the descriptor has one, the Vx and Vy that WGI reads. The
+        // two values come from the axes a program writes triggers to, the
+        // axisMap's or Z and Rz (PadForge#130: reading Vx and Vy first left
+        // both triggers at the value a program fills every axis with).
         if (plan.Combined != null)
         {
-            // Canonical trigger positions, resolved once per plan (issue
-            // #34) from AxisMap. Source the trigger values from the
-            // canonical (user-facing) position first: PadForge /
-            // HMGamepadStateHelpers write here. Fall back to the wire
-            // field's own Usage so the test-fixture path
-            // (HidReportBuilder.StandardAxes writes to LeftTrigger.Usage =
-            // Vx) keeps working without a canonical entry.
+            // A trigger the program wrote to its own field's axis instead,
+            // as StandardAxes does, is read there.
             double lt = TryRead(plan.CanonLt, kept, found, axes, out var cl) ? WireArith.Normalized(cl, 0.0)
                       : TryRead(plan.FieldLt, kept, found, axes, out var fl) ? WireArith.Normalized(fl, 0.0) : 0.0;
             double rt = TryRead(plan.CanonRt, kept, found, axes, out var cr) ? WireArith.Normalized(cr, 0.0)
                       : TryRead(plan.FieldRt, kept, found, axes, out var fr) ? WireArith.Normalized(fr, 0.0) : 0.0;
-            double combined = Math.Clamp(0.5 + (rt - lt) * 0.5, 0.0, 1.0);
-            WriteField(plan.Combined, combined);
+            // From the two XInput triggers, as Windows' driver makes it.
+            int steps = WireArith.Unit(lt, 255) - WireArith.Unit(rt, 255);
+            if (plan.RightMovesUp) steps = -steps;
+            WriteBits(report, plan.Combined.BitOffset + idOffset, plan.Combined.BitSize,
+                      WireArith.Shared(steps, plan.Combined.LogicalMin, plan.Combined.LogicalMax));
             WriteField(plan.LeftField,  lt);
             WriteField(plan.RightField, rt);
         }

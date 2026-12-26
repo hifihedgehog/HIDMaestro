@@ -23,11 +23,13 @@ public struct HMGamepadState
 {
     /// <summary>Drive any descriptor-declared analog axis by HID usage.
     /// Each value normalizes to <c>[0.0 .. 1.0]</c>; the SDK scales into
-    /// the descriptor field's <c>LogicalMin..LogicalMax</c>. For signed
-    /// centered axes (sticks, twist rudders), <c>0.5</c> = center.
-    /// For unsigned axes (triggers, throttles, sliders, pedals),
-    /// <c>0.0</c> = released. Axes the consumer doesn't write default
-    /// to centered (signed) or released (unsigned) automatically.
+    /// the descriptor field's <c>LogicalMin..LogicalMax</c>. A stick, a
+    /// steering wheel and a rudder are centered at <c>0.5</c>, and rest
+    /// there when the consumer doesn't write them. A trigger, a pedal, a
+    /// throttle and a slider rest at <c>0.0</c>, the low end of their axis.
+    /// Many real wheels, the Logitech G29 among them, report a released
+    /// pedal at the high end, so a program that drives one of those writes
+    /// <c>1.0</c> for a released pedal.
     ///
     /// <para>Discovery: <see cref="HMProfile.Sticks"/> /
     /// <see cref="HMProfile.Triggers"/> list which axes this profile
@@ -294,16 +296,20 @@ public static class HMGamepadStateHelpers
         var axes = new Dictionary<HMAxis, float>();
         var sticks = profile.Sticks;
         var triggers = profile.Triggers;
-        if (sticks.Count > 0)
+        // A value at rest, 0.5 for a stick and 0 for a trigger, leaves its
+        // axis at rest, and one at its end puts the axis there. The two
+        // differ on a wheel's clutch, listed as its stick's Y, which rests
+        // at 0, and on a rudder, listed as a trigger, which rests at its
+        // center. The first value written to an axis stays.
+        void Write(HMAxis axis, float value, float rest)
         {
-            axes[sticks[0].XAxis] = leftStickX;
-            if (sticks[0].YAxis != HMAxis.None) axes[sticks[0].YAxis] = leftStickY;
+            if (axis == HMAxis.None) return;
+            double at = profile.RestOf(axis) ?? rest;
+            axes.TryAdd(axis, at == rest ? value : at > rest ? 0.5f + value / 2 : Math.Max(0f, 2 * value - 1));
         }
-        if (sticks.Count > 1)
-        {
-            axes[sticks[1].XAxis] = rightStickX;
-            if (sticks[1].YAxis != HMAxis.None) axes[sticks[1].YAxis] = rightStickY;
-        }
+        void Stick(HMAxis axis, float value) => Write(axis, value, 0.5f);
+        if (sticks.Count > 0) { Stick(sticks[0].XAxis, leftStickX); Stick(sticks[0].YAxis, leftStickY); }
+        if (sticks.Count > 1) { Stick(sticks[1].XAxis, rightStickX); Stick(sticks[1].YAxis, rightStickY); }
         // A trigger value never lands on an axis a stick holds: a profile
         // whose layout declares no triggers and whose right stick sits on
         // the canonical trigger axes (switch-pro-usb, logitech-f310: Z and
@@ -313,7 +319,8 @@ public static class HMGamepadStateHelpers
         // them as L2 and R2.
         void Trigger(HMAxis axis, float value)
         {
-            if (axis != HMAxis.None) axes.TryAdd(axis, value);
+            foreach (var s in sticks) if (s.XAxis == axis || s.YAxis == axis) return;
+            Write(axis, value, 0f);
         }
         if (triggers.Count > 0) Trigger(triggers[0].Axis, leftTrigger);
         if (triggers.Count > 1) Trigger(triggers[1].Axis, rightTrigger);
@@ -322,11 +329,15 @@ public static class HMGamepadStateHelpers
         // above write nothing and the caller submits an empty dict. The
         // controller then centers all six analog inputs and the device looks
         // alive but frozen. Fall back to the canonical usages, which is what
-        // SubmitState resolves against in the same situation.
+        // SubmitState resolves against in the same situation: the axes the
+        // profile's axisMap names, as a guitar's names Slider and Rz for its
+        // whammy bar and tilt, else X, Y, Rx and Ry.
         if (sticks.Count == 0)
         {
-            axes[HMAxis.X]  = leftStickX;  axes[HMAxis.Y]  = leftStickY;
-            axes[HMAxis.Rx] = rightStickX; axes[HMAxis.Ry] = rightStickY;
+            void Named(string role, HMAxis usual, float value) =>
+                Stick(HMController.ResolveCanonicalAxis(profile.Inner.AxisMap, role, usual), value);
+            Named("leftstickx", HMAxis.X, leftStickX);   Named("leftsticky", HMAxis.Y, leftStickY);
+            Named("rightstickx", HMAxis.Rx, rightStickX); Named("rightsticky", HMAxis.Ry, rightStickY);
         }
         // The trigger axes are the ones SubmitState reads: the profile's
         // axisMap roles when it names them, else Z and Rz. The Switch 2 Pro

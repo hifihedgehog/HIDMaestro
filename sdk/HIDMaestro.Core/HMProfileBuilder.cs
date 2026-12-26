@@ -339,6 +339,8 @@ public sealed class HMProfileBuilder
 
     /// <summary>Set axis semantic override map. Keys are hex HID usage codes
     /// (e.g. "0x32"), values are semantic names (leftStickX, rightStickY, etc.).
+    /// A key up to 0xFF is a usage of the Generic Desktop page, and a longer
+    /// one carries its page: "0x02BB" is the Simulation page's Throttle.
     /// Sony: { "0x32": "rightStickX", "0x35": "rightStickY", "0x33": "leftTrigger", "0x34": "rightTrigger" }</summary>
     public HMProfileBuilder AxisMap(Dictionary<string, string>? map) { _axisMap = map; return this; }
 

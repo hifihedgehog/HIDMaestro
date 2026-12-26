@@ -550,7 +550,7 @@ internal static partial class Program
         var profiles = ctx.AllProfiles
             .Where(p => p.IsDeployable && !p.RequiresUsbipBackend)
             .Where(p => !string.Equals(p.DriverMode, "xinputhid", StringComparison.OrdinalIgnoreCase)
-                     && !string.Equals(p.TriggerMode, "combined", StringComparison.OrdinalIgnoreCase))
+                     && !string.Equals(p.XInput?.Via, "xusbCompanion", StringComparison.OrdinalIgnoreCase))
             .Where(p => only == null || only.Split(',').Contains(p.Id))
             .OrderBy(p => p.Id, StringComparer.Ordinal)
             .ToList();

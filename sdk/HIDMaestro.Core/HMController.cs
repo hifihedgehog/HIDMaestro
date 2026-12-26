@@ -488,11 +488,15 @@ public sealed partial class HMController : IDisposable
     private readonly System.Collections.Generic.IReadOnlyList<HMSimpleTrigger> _cachedTriggers;
 
     // The simple slots' keys, read from the cached layout once: the left
-    // stick's (X and Y without a declared stick), the right stick's when the
-    // layout declares a second one, and each declared trigger field's.
-    // ResolveSimpleSlots reads the dictionary at these and touches no list.
-    private readonly HMAxis _slotLx, _slotLy, _slotRx, _slotRy, _slotLtField, _slotRtField;
-    private readonly bool _slotRightDeclared, _slotLtDeclared, _slotRtDeclared;
+    // stick's (X and Y without a declared stick), the right stick's with the
+    // axis read when a program leaves the first out (None for none), and
+    // each declared trigger field's. ResolveSimpleSlots reads the dictionary
+    // at these and touches no list.
+    private readonly HMAxis _slotLx, _slotLy, _slotRx, _slotRy, _slotRxElse, _slotRyElse, _slotLtField, _slotRtField;
+    private readonly bool _slotLtDeclared, _slotRtDeclared;
+    // The right stick's X at rest: 0.5, and 0 on a guitar, whose whammy bar
+    // it is.
+    private readonly double _slotRxRest;
 
     // Companion input doorbell (perf audit 2026-07-21): signaled per
     // GIP-carrying frame so the XUSB companion can complete a parked
@@ -756,10 +760,7 @@ public sealed partial class HMController : IDisposable
         _cachedSticks = profile.Sticks;
         _cachedTriggers = profile.Triggers;
         _slotLx = _cachedSticks.Count > 0 ? _cachedSticks[0].XAxis : HMAxis.X;
-        _slotLy = _cachedSticks.Count > 0 ? _cachedSticks[0].YAxis : HMAxis.Y;
-        _slotRightDeclared = _cachedSticks.Count > 1;
-        _slotRx = _slotRightDeclared ? _cachedSticks[1].XAxis : HMAxis.None;
-        _slotRy = _slotRightDeclared ? _cachedSticks[1].YAxis : HMAxis.None;
+        _slotLy = _cachedSticks.Count > 0 && _cachedSticks[0].YAxis != HMAxis.None ? _cachedSticks[0].YAxis : HMAxis.Y;
         _slotLtDeclared = _cachedTriggers.Count > 0;
         _slotRtDeclared = _cachedTriggers.Count > 1;
         _slotLtField = _slotLtDeclared ? _cachedTriggers[0].Axis : HMAxis.None;
@@ -767,8 +768,28 @@ public sealed partial class HMController : IDisposable
 
         // Resolve the canonical trigger axes once (issue #34): axisMap-
         // declared override wins, else the Z/Rz defaults PadForge writes.
-        _canonicalLt = ResolveCanonicalAxis(profile.Inner.AxisMap, "lefttrigger", HMAxis.Z);
-        _canonicalRt = ResolveCanonicalAxis(profile.Inner.AxisMap, "righttrigger", HMAxis.Rz);
+        var axisMap = profile.Inner.AxisMap;
+        _canonicalLt = ResolveCanonicalAxis(axisMap, "lefttrigger", HMAxis.Z);
+        _canonicalRt = ResolveCanonicalAxis(axisMap, "righttrigger", HMAxis.Rz);
+        // The right stick is the second stick the profile lists, or the axes
+        // its axisMap names, as a guitar's does for its whammy bar and tilt.
+        // A profile with neither takes Rx and Ry, or Sony's Z and Rz when a
+        // program writes those instead, but never the axis of a trigger the
+        // profile lists or names: a wheel's pedals are not its right stick.
+        (HMAxis First, HMAxis Else) RightAxis(bool x)
+        {
+            if (_cachedSticks.Count > 1) return (x ? _cachedSticks[1].XAxis : _cachedSticks[1].YAxis, HMAxis.None);
+            HMAxis usual = x ? HMAxis.Rx : HMAxis.Ry, sony = x ? HMAxis.Z : HMAxis.Rz;
+            HMAxis named = ResolveCanonicalAxis(axisMap, x ? "rightstickx" : "rightsticky", HMAxis.None);
+            if (named != HMAxis.None) return (named, usual == named ? HMAxis.None : usual);
+            bool trigger = sony == _slotLtField || sony == _slotRtField
+                || sony == ResolveCanonicalAxis(axisMap, "lefttrigger", HMAxis.None)
+                || sony == ResolveCanonicalAxis(axisMap, "righttrigger", HMAxis.None);
+            return (usual, trigger ? HMAxis.None : sony);
+        }
+        (_slotRx, _slotRxElse) = RightAxis(true);
+        (_slotRy, _slotRyElse) = RightAxis(false);
+        _slotRxRest = _slotRx != HMAxis.None && _slotRx == ControllerProfile.WhammyAxisOf(profile.Inner.Layout) ? 0.0 : 0.5;
         // The descriptor path reads the state's axes by key itself
         // (BuildReportInto), so a presented form that puts a stick or trigger
         // on other axes than Profile gets the keys moved to its own, once per
@@ -1436,14 +1457,15 @@ public sealed partial class HMController : IDisposable
     /// <see cref="HMGamepadState.Axes"/> through the profile's declared
     /// sticks and triggers. v1.3.9: a single unified Axes dict drives every
     /// analog input. Auto-default: 0.5 (centered) for sticks, 0.0
-    /// (released) for triggers.</summary>
+    /// (released) for triggers and a guitar's whammy bar.</summary>
     private void ResolveSimpleSlots(in HMGamepadState state, out double mlx, out double mly,
                                     out double mrx, out double mry, out double mlt, out double mrt)
     {
         var axes = state.Axes;
         if (axes == null)
         {
-            mlx = mly = mrx = mry = 0.5;
+            mlx = mly = mry = 0.5;
+            mrx = _slotRxRest;
             mlt = mrt = 0.0;
             return;
         }
@@ -1460,16 +1482,8 @@ public sealed partial class HMController : IDisposable
         // The right stick accepts either convention: Rx/Ry, or Sony's Z/Rz.
         mlx = SlotAxis(axes, _slotLx, 0.5);
         mly = SlotAxis(axes, _slotLy, 0.5);
-        if (_slotRightDeclared)
-        {
-            mrx = SlotAxis(axes, _slotRx, 0.5);
-            mry = SlotAxis(axes, _slotRy, 0.5);
-        }
-        else
-        {
-            mrx = axes.TryGetValue(HMAxis.Rx, out var rx) ? WireArith.Normalized(rx, 0.5) : SlotAxis(axes, HMAxis.Z, 0.5);
-            mry = axes.TryGetValue(HMAxis.Ry, out var ry) ? WireArith.Normalized(ry, 0.5) : SlotAxis(axes, HMAxis.Rz, 0.5);
-        }
+        mrx = SlotAxis(axes, _slotRx, _slotRxElse, _slotRxRest);
+        mry = SlotAxis(axes, _slotRy, _slotRyElse, 0.5);
         // Triggers resolve canonical-first, then fall back to the descriptor's
         // declared trigger field, as ResolveTrigger does. PadForge writes
         // axes[Z]/axes[Rz] via ResolveAxisByRole (canonical defaults when no
@@ -1484,6 +1498,12 @@ public sealed partial class HMController : IDisposable
 
     private static double SlotAxis(Dictionary<HMAxis, float> axes, HMAxis key, double rest) =>
         axes.TryGetValue(key, out var v) ? WireArith.Normalized(v, rest) : rest;
+
+    /// <summary>The value at <paramref name="key"/>, or without one the value
+    /// at <paramref name="other"/>, when there is another axis to
+    /// read.</summary>
+    private static double SlotAxis(Dictionary<HMAxis, float> axes, HMAxis key, HMAxis other, double rest) =>
+        axes.TryGetValue(key, out var v) || (other != HMAxis.None && axes.TryGetValue(other, out v)) ? WireArith.Normalized(v, rest) : rest;
 
     /// <summary>The six simple-slot values as the port encoders take them.</summary>
     internal void ResolveSlots(in HMGamepadState state, out float lx, out float ly, out float rx,

@@ -177,7 +177,7 @@
         "object",
         "null"
       ],
-      "description": "Maps HID usage (hex-string key) to a role name (e.g. 'leftTrigger'), overriding descriptor-derived axis roles. The names are leftStickX, leftStickY, rightStickX, rightStickY, leftTrigger and rightTrigger, in any case, each usage is named once and each name given to one usage: a key in another spelling of a usage already named, a name another usage has, or any other name, is refused."
+      "description": "Maps HID usage (hex-string key) to a role name (e.g. 'leftTrigger'), overriding descriptor-derived axis roles. A key up to 0xFF is a usage of the Generic Desktop page, '0x32' for Z, and a longer one carries its page, '0x02BB' for the Simulation page's Throttle. The names are leftStickX, leftStickY, rightStickX, rightStickY, leftTrigger and rightTrigger, in any case, each usage is named once and each name given to one usage: a key in another spelling of a usage already named, a name another usage has, or any other name, is refused."
     },
     "axisCenters": {
       "type": [
@@ -187,7 +187,7 @@
       "additionalProperties": {
         "type": "integer"
       },
-      "description": "The wire value a descriptor-path axis carries at 0.5, by axis name (X, Y, Z, Rz and the other HMAxis names), for a device whose hosts read its sticks at rest somewhere other than the field's midpoint. Each value lies inside its field's logical range. The field runs from its logical minimum at 0 through the center at 0.5 to its logical maximum at 1, each half on its own slope, rounded once as a distance from the center. The two Luna profiles set it, because SDL reads a Luna stick byte of exactly 0x7F as zero."
+      "description": "The wire value a descriptor-path axis carries at 0.5, by axis name (X, Y, Z, Rz and the other HMAxis names), for a device whose hosts read its sticks at rest somewhere other than the field's midpoint. Each value lies inside its field's logical range. The field runs from its logical minimum at 0 through the center at 0.5 to its logical maximum at 1, each half on its own slope, rounded once as a distance from the center. An axis named here rests at its center when a program leaves it unwritten. The two Luna profiles set it, because SDL reads a Luna stick byte of exactly 0x7F as zero, and so do six Logitech wheels whose accelerator and brake share one axis, which a real wheel holds at 0x7F with both pedals up."
     },
     "sdlMapping": {
       "type": [
@@ -201,7 +201,7 @@
         "string",
         "null"
       ],
-      "description": "Descriptor trigger encoding hint (e.g. 'combined', 'separate'). Describes wire encoding, not DirectInput presentation."
+      "description": "How the triggers go out in the report. 'combined' is one axis that both move, as on a real Xbox 360 pad: it rests at its center, the trigger whose axis it is moves it up, the left one unless the axisMap says otherwise, and the other moves it down. 'separate' is an axis for each. Null is what the descriptor gives."
     },
     "driverMode": {
       "type": [

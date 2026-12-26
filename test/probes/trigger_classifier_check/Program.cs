@@ -258,20 +258,20 @@ internal sealed class Program
             Check("Xbox shape: LeftTrigger from Vx", b.LeftTrigger != null && b.LeftTrigger.Usage == 0x40);
             Check("Xbox shape: RightTrigger from Vy", b.RightTrigger != null && b.RightTrigger.Usage == 0x41);
 
-            // Combined-Z formula at LT=1, RT=0 → Z = 0.5 - 0.5 = 0 (LogicalMin).
+            // Z as Windows' own Xbox 360 driver has it: 32768 at rest, 128
+            // for each of a trigger's 255 steps, up for the left trigger and
+            // down for the right (xbox_combined_trigger_check).
             byte[] r = b.BuildReport(b.StandardAxes(leftTrigger: 1.0, rightTrigger: 0.0));
             int z = ReadField(r, b.CombinedTrigger!, b.InputReportId);
             int vx = ReadField(r, b.LeftTrigger!, b.InputReportId);
             int vy = ReadField(r, b.RightTrigger!, b.InputReportId);
-            Check("Combined Z at LT=1, RT=0 → 0",
-                  z == b.CombinedTrigger!.LogicalMin, $"got {z}, expected {b.CombinedTrigger.LogicalMin}");
+            Check("Combined Z at LT=1, RT=0 → 65408", z == 65408, $"got {z}");
             Check("Vx at LT=1, RT=0 → full-scale", vx == b.LeftTrigger!.LogicalMax);
             Check("Vy at LT=1, RT=0 → 0", vy == 0);
 
             byte[] r2 = b.BuildReport(b.StandardAxes(leftTrigger: 0.0, rightTrigger: 1.0));
             int z2 = ReadField(r2, b.CombinedTrigger!, b.InputReportId);
-            Check("Combined Z at LT=0, RT=1 → full-scale",
-                  z2 == b.CombinedTrigger.LogicalMax, $"got {z2}, expected {b.CombinedTrigger.LogicalMax}");
+            Check("Combined Z at LT=0, RT=1 → 128", z2 == 128, $"got {z2}");
         }
 
         // ── Case 6: Custom Extended (PadForge BEEF:F000): read live profile ──

@@ -450,16 +450,19 @@ public sealed class HMProfile
 
     /// <summary>Every analog 2-axis stick the profile exposes, in order.
     /// Variable count: typical gamepad has 2; flight stick / wheel /
-    /// HOTAS has 1; pedals-only device has 0.</summary>
+    /// HOTAS has 1; pedals-only device has 0. A steering wheel's
+    /// <see cref="HMSimpleStick.YAxis"/> is its clutch pedal, or
+    /// <see cref="HMAxis.None"/> when the profile has none.</summary>
     public IReadOnlyList<HMSimpleStick> Sticks => GetSimpleSticks();
 
-    /// <summary>Every analog trigger-shaped axis the profile exposes,
-    /// in order. Variable count: 3-pedal sim set has 3, gamepad has 2,
-    /// handbrake has 1, stick-only device has 0. The first two entries
-    /// are also written through the encoder via the descriptor's standard
-    /// trigger fields; additional triggers are encoder-reachable only
-    /// via <see cref="HMGamepadState.Axes"/> indexed by the entry's
-    /// <c>Axis</c>.</summary>
+    /// <summary>The analog trigger-shaped axes the profile exposes, the
+    /// left trigger first: two on a gamepad, one on a handbrake, none on a
+    /// stick-only device. A wheel lists its accelerator and its brake, a
+    /// flight stick its throttle and its rudder, and a device's further
+    /// pedals are in its layout (<see cref="AsPedals"/>). A program writes
+    /// each to <see cref="HMGamepadState.Axes"/> at the entry's
+    /// <c>Axis</c>. Each rests at 0, the low end of its axis, and a rudder
+    /// at its center, 0.5.</summary>
     public IReadOnlyList<HMSimpleTrigger> Triggers => GetSimpleTriggers();
 
     /// <summary>Number of analog 2-axis sticks the profile exposes (alias
@@ -467,8 +470,8 @@ public sealed class HMProfile
     public int StickCount => Sticks.Count;
 
     /// <summary>Number of analog trigger-shaped axes the profile exposes
-    /// (alias for <c>Triggers.Count</c>). Variable: 0 for stick-only
-    /// devices, 1 for handbrake, 2 for gamepad, 3 for 3-pedal sim sets.</summary>
+    /// (alias for <c>Triggers.Count</c>): 0 for stick-only devices, 1 for a
+    /// handbrake, 2 for a gamepad.</summary>
     public int TriggerCount => Triggers.Count;
 
     private List<HMSimpleStick> GetSimpleSticks()
@@ -476,11 +479,13 @@ public sealed class HMProfile
         var l = GetLayout();
         if (l == null) return new List<HMSimpleStick>();
         var sticks = new List<HMSimpleStick>();
-        if (l.LeftStickX != null && l.LeftStickY != null)
+        // A steering wheel with no clutch pedal moves on X alone and has no
+        // Y (HMAxis.None).
+        if (l.LeftStickX != null)
         {
             sticks.Add(new HMSimpleStick {
                 XAxis = (HMAxis)((l.LeftStickX.UsagePage << 8) | l.LeftStickX.Usage),
-                YAxis = (HMAxis)((l.LeftStickY.UsagePage << 8) | l.LeftStickY.Usage),
+                YAxis = l.LeftStickY == null ? HMAxis.None : (HMAxis)((l.LeftStickY.UsagePage << 8) | l.LeftStickY.Usage),
                 Label = "Left stick"
             });
         }
@@ -524,15 +529,15 @@ public sealed class HMProfile
         var l = GetLayout();
         if (l == null) return new List<HMSimpleTrigger>();
         var triggers = new List<HMSimpleTrigger>();
-        if (l.LeftTrigger != null)
+        if (l.LeftTriggerAxis != HMAxis.None)
             triggers.Add(new HMSimpleTrigger {
-                Axis = (HMAxis)((l.LeftTrigger.UsagePage << 8) | l.LeftTrigger.Usage),
+                Axis = l.LeftTriggerAxis,
                 Role = HMAxisRole.LeftTrigger,
                 Label = "Left trigger"
             });
-        if (l.RightTrigger != null)
+        if (l.RightTriggerAxis != HMAxis.None)
             triggers.Add(new HMSimpleTrigger {
-                Axis = (HMAxis)((l.RightTrigger.UsagePage << 8) | l.RightTrigger.Usage),
+                Axis = l.RightTriggerAxis,
                 Role = HMAxisRole.RightTrigger,
                 Label = "Right trigger"
             });
@@ -559,6 +564,12 @@ public sealed class HMProfile
     // never disagree. Profiles with no axisMap and no layout fall
     // through to the unchanged heuristic.
     private HidReportBuilder? _layout;
+
+    /// <summary>The value an axis takes at rest: 0.5 for a stick, a steering
+    /// wheel or a rudder, 0 for a trigger or a pedal, and null for an axis
+    /// the descriptor does not declare.</summary>
+    internal double? RestOf(HMAxis axis) => GetLayout()?.RestOf(axis);
+
     private HidReportBuilder? GetLayout()
     {
         if (_layout != null) return _layout;

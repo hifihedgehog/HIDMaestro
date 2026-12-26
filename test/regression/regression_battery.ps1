@@ -2243,15 +2243,17 @@ function Scenario-Foreign-Devnode-Survival-Check {
                  -Message 'HM sweep mutated a foreign root devnode (issue #28; see probe stdout)'
 }
 
-# S40: Xbox 360 combined-Z + split-trigger regression (v1.3.17, PadForge #130).
-# Loads the real xbox-360-wired profile and asserts the v1.3.9 state.Axes
-# refactor's combined-Z synthesis sources trigger values from the canonical
-# user-facing positions (HMAxis.Z / HMAxis.Rz or axisMap-declared), then
-# writes BOTH the combined Z byte AND the separate Vx / Vy bytes so
-# joy.cpl sees the dinput-combined trigger and WGI sees the raw LT / RT.
+# S40: where each control of an Xbox 360 profile lands (v1.3.17, PadForge
+# #130, and 2.4.4), with no device. Z, the axis both triggers move, which
+# joy.cpl and DirectInput programs read, rests at 32768, goes up with the
+# left trigger and down with the right one, as Windows' own driver has it,
+# and Vx and Vy beside it carry each trigger alone. The trigger values come
+# from the axes a program writes, Z and Rz or the ones the axisMap names.
+# Then every control of the pads, the racing wheels, the flight stick and
+# the guitars moved alone, in the HID report and in XInput.
 function Scenario-Xbox-Combined-Trigger-Check {
     Invoke-Probe -Dir 'xbox_combined_trigger_check' -Exe 'XboxCombinedTriggerCheck.exe' `
-                 -Message 'Xbox 360 split-trigger workaround regressed (PadForge#130; see probe stdout)'
+                 -Message 'an Xbox 360 control is not where Windows'' own driver puts it, or a trigger lost its value (PadForge#130; see probe stdout)'
 }
 
 # Companion to S40. S40 exercises the HID descriptor lane (BuildReportInto's
@@ -3222,14 +3224,16 @@ function Scenario-Xusb-Wgi-Family {
 # S112: HMGamepadStateHelpers.StandardAxes keeps every stick's axes
 # when a profile's layout declares no triggers (switch-pro-usb,
 # dualshock-3, hori-horipad-switch, logitech-f310, logitech-f710). Offline
-# every catalog profile with a stick, live the right stick in the HID
-# report on the backend the run resolves to, then through SDL 3.4.18's
-# release DLL for this architecture beside the tree, as S108 reads it.
+# every catalog profile with a stick, and since 2.4.4 what Sticks and
+# Triggers call each control and where each axis rests over the catalog.
+# Live the right stick in the HID report on the backend the run resolves
+# to, then through SDL 3.4.18's release DLL for this architecture beside
+# the tree, as S108 reads it.
 function Scenario-Standard-Axes {
     $failed = @()
     foreach ($a in @('offline'), @('live', 'auto')) {
         try { Invoke-Probe -Dir 'standard_axes_check' -Exe 'StandardAxesCheck.exe' -Arguments ($a -join ' ') -Tag $a[0] `
-                           -Message 'a stick lost its value to the trigger values (see probe stdout)' } catch { $failed += $_.Exception.Message }
+                           -Message 'a stick lost its value to the trigger values, or a control has the wrong name or rest (see probe stdout)' } catch { $failed += $_.Exception.Message }
     }
     $sdl = Join-Path (Split-Path $repoRoot) ('SDL3-release-3.4.18' + $(if ((Get-MachineArch) -eq 'arm64') { '-arm64' } else { '' }))
     try { Invoke-Probe -Dir 'standard_axes_check' -Exe 'StandardAxesCheck.exe' -Arguments "sdl auto `"$sdl`"" -Tag 'sdl' `
