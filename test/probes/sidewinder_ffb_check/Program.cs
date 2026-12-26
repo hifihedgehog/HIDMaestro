@@ -67,8 +67,7 @@ internal static class Program
         // Verify the descriptor is the v1.3.12 shipping shape: 1221 bytes,
         // Block Load + Pool Feature collections stripped, all FFB RIDs
         // canonical (Set Effect / Effect Operation / Block Free / Device
-        // Control / Create New Effect 0x11-0x1E). See memory:
-        // project-piddll-single-feature-trap.md for the rationale.
+        // Control / Create New Effect 0x11-0x1E).
         var desc = profile.GetDescriptorBytes();
         Check("Descriptor is the v1.3.12 shipping shape (~1221 bytes, fully canonical FFB RIDs)",
               desc != null && desc.Length > 1100 && desc.Length < 1300,

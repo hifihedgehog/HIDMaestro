@@ -15,9 +15,8 @@
 
     <!-- Single source of truth for version across every managed project
          in the tree. Must match the 2 driver INFs' DriverVer
-         major.minor.patch (see driver/*.inf). Bump this plus the INFs
-         together. See memory:feedback-bump-versions-on-release.md for
-         the full checklist. -->
+         major.minor.patch (see driver/*.inf). Bump this and the INFs
+         together. -->
     <Version>2.4.3</Version>
 
     <!-- The architecture a native-dependent project builds for. The probe

@@ -999,8 +999,7 @@ NTSTATUS CompanionDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT Devic
      * XUSB path (LAB_18005f241). Publishing additional interfaces (WinExInput,
      * speculative WGI_UNK1) produces extra PnpDevice arrivals that confuse WGI
      * into classifying our one logical controller as multiple WGI entities
-     * the known hang mode documented in
-     * memory:feedback-one-wgi-device-per-controller.md. */
+     * (docs/INTERNALS.md, Device Trees: Xbox 360 Family). */
     if (GetCompanionCtx(device)->Contract)
         WdfDeviceCreateDeviceInterface(device, (LPGUID)&XUSB_GUID, NULL);
 

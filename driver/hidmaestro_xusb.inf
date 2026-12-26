@@ -19,7 +19,7 @@ Signature   = "$WINDOWS NT$"
 ; {EC87F1E3} interfaces directly and does NOT filter by setup class, so
 ; HIDMAESTRO remains XInput-discoverable through the interface its driver
 ; registers (companion.c).
-; See memory:feedback-one-wgi-device-per-controller.md.
+; See docs/INTERNALS.md, Device Trees: Xbox 360 Family.
 Class       = System
 ClassGuid   = {4D36E97D-E325-11CE-BFC1-08002BE10318}
 Provider    = %ProviderName%
@@ -73,7 +73,8 @@ HKR,,"XusbMode",0x00010001,1
 ;
 ; xinputhid.sys is a HID-class filter. It won't actually attach to this
 ; System-class device, so no 16-button descriptor rewrite. This is a pure
-; registry-string tripwire. See memory:project-wgi-pnp-device-settings-registry.md.
+; registry-string tripwire. See docs/INTERNALS.md, xinputhid UpperFilter
+; Tripwire.
 HKR,,"UpperFilters",0x00010008,"xinputhid"
 HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;WD)"
 
@@ -88,7 +89,7 @@ HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;WD)"
 ; (verified via full decomp of 3,449 functions on 2026-04-23). Registering
 ; both XUSB and WinExInput on this one device causes WGI to see two distinct
 ; WGI entities for one virtual controller and hang the entire subsystem.
-; See memory:feedback-one-wgi-device-per-controller.md.
+; See docs/INTERNALS.md, Device Trees: Xbox 360 Family.
 
 [XUSB_Install.NT.Services]
 AddService = WUDFRd,0x000001fa,WUDFRD_Service

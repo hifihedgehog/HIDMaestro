@@ -3162,10 +3162,9 @@ public static partial class DeviceManager
                 catch { }
             }
 
-            // Step 3.5: devcon fallback: per feedback-devcon-for-cleanup, the
-            // CM/SetupDi APIs sometimes leave a phantom that pnputil also can't
-            // shift (observed during this session on ROOT\HIDMAESTRO\0000 and
-            // ROOT\VID_045E...). `devcon remove @<id>` bypasses both paths and
+            // Step 3.5: devcon fallback. The CM and SetupDi APIs sometimes leave
+            // a phantom that pnputil also can't remove (seen on
+            // ROOT\HIDMAESTRO\0000 and ROOT\VID_045E...). `devcon remove @<id>` bypasses both paths and
             // tears the node out cleanly in most of those cases. Only run if
             // devcon is locatable: it ships with the WDK, not the OS, so
             // users without the WDK silently skip this step.

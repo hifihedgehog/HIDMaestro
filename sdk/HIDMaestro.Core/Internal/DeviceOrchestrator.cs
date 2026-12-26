@@ -1924,8 +1924,7 @@ internal static partial class DeviceOrchestrator
         // HW IDs, verified), bit 2 stays clear, and multi-controller
         // setups fill slots 0..3 contiguously.
         //
-        // See memory:project-slot-1-skip-swd-migration-plan.md for the
-        // full disassembly + path trace.
+        // docs/INTERNALS.md, SWD Migration, has the disassembly and the path.
         //
         // Hardware IDs exactly match the previous SetupDi path so the
         // existing hidmaestro_xusb.inf [Models] entries (root\VID_045E&
@@ -2454,7 +2453,7 @@ internal static partial class DeviceOrchestrator
 
             // Profiles with an HIDMAESTRO XUSB companion need the HID parent
             // gated out of WGI's HidClient classifier via xinputhid tripwire
-            // (see memory:project-xinputhid-upperfilter-tripwire.md). Without
+            // (docs/INTERNALS.md, xinputhid UpperFilter Tripwire). Without
             // this, WGI creates TWO Gamepads for the same virtual: one HID-
             // backed with input but no vibration channel, one XUSB-backed with
             // vibration but no input. Setting UpperFilters="xinputhid" on the
@@ -4003,8 +4002,8 @@ internal static partial class DeviceOrchestrator
         // DLLs like WUDFx02000.dll, WUDFPlatform.dll). Any WUDFHost that
         // hosts ANOTHER third-party UMDF driver (e.g.
         // microsoft.bluetooth.profiles.hidovergatt.dll for a real BT Xbox
-        // controller) is skipped entirely: that's what the NEVER-kill-
-        // WUDFHost rule in feedback-never-kill-wudfhost.md is about.
+        // controller) is skipped entirely, since ending it would take that
+        // driver's devices away.
         if (!skipWudfSteps && !left.LeavesDriverHosts)
             calls.DrainHosts();
         phase("wudf-drain");

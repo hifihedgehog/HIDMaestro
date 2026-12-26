@@ -28,8 +28,8 @@ namespace HIDMaestro.Internal;
 /// which (a) skips internal slot 0 during fallback allocation and (b) marks
 /// the device for a primary-swap that makes slot 1 present as empty. Giving
 /// our virtuals a real ContainerId via SwDeviceCreate's explicit
-/// <c>pContainerId</c> bypasses both. See memory:
-/// project-slot-1-skip-swd-migration-plan.md.</para>
+/// <c>pContainerId</c> bypasses both. See
+/// docs/INTERNALS.md, SWD Migration.</para>
 ///
 /// <para><b>Device identity:</b> none of the properties consumers care about
 /// are affected by the ROOT→SWD switch. HardwareIds, CompatibleIds, VID/PID,

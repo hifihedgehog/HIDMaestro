@@ -100,7 +100,7 @@ UmdfFsContextUsePolicy      = CanUseFsContext2
 ; one shared WUDFHost and contention between writer threads + concurrent
 ; XInputGetState reader threads causes non-linear CPU saturation when
 ; 2+ virtuals co-exist with a real xinputhid device in the same host. See
-; issue #3 and docs/investigations/issue3-dual-xinputhid-saturation-2026-04/.
+; issue #3.
 UmdfHostProcessSharing      = ProcessSharingDisabled
 ; A UMDF HID client driver may run its host at high priority (Learn,
 ; "Specifying WDF Directives in INF Files", UmdfHostPriority, UMDF 2.15
