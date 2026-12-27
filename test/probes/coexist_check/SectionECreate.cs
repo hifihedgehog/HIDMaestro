@@ -166,12 +166,18 @@ internal static partial class Program
         var versions = new List<string>();
         foreach (string dir in Directory.GetDirectories(FileRepository, inf + "_*"))
         {
-            string file = Path.Combine(dir, inf);
-            if (!File.Exists(file)) continue;
-            var m = Regex.Match(File.ReadAllText(file), @"(?m)^\s*DriverVer\s*=\s*[^,\r\n]+,\s*([0-9.]+)");
-            if (m.Success) versions.Add(m.Groups[1].Value);
+            if (DriverVerOf(Path.Combine(dir, inf)) is { } version) versions.Add(version);
         }
         return versions;
+    }
+
+    /// <summary>An INF file's DriverVer version, or null when there is no
+    /// such file or line.</summary>
+    static string? DriverVerOf(string file)
+    {
+        if (!File.Exists(file)) return null;
+        var m = Regex.Match(File.ReadAllText(file), @"(?m)^\s*DriverVer\s*=\s*[^,\r\n]+,\s*([0-9.]+)");
+        return m.Success ? m.Groups[1].Value : null;
     }
 
     /// <summary>The binary UMDF loads for the HIDMaestro service: one

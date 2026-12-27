@@ -84,6 +84,7 @@ internal static class Native
     static DEVPROPKEY Key(string g, uint pid) => new() { fmtid = new Guid(g), pid = pid };
     static readonly DEVPROPKEY DEVPKEY_Device_InstanceId = Key("78c34fc8-104a-4aca-9ea4-524d52996e57", 256);
     static readonly DEVPROPKEY DEVPKEY_Device_DriverVersion = Key("a8b865dd-2e3d-4094-ad97-e593a70c75d6", 3);
+    static readonly DEVPROPKEY DEVPKEY_Device_Stack = Key("540b947e-8b40-45bc-a8a2-6a0b894cbda2", 14);
 
     internal static IEnumerable<string> InterfaceList(Guid guid, string? deviceId)
     {
@@ -187,12 +188,15 @@ internal static class Native
 
     /// <summary>Neither live nor phantom: what DeviceManager.RemoveDevice ends with.
     /// A USB/IP persona leaves by a bus unplug, after which Windows keeps a
-    /// not-present record of the USB device and each devnode below it, so
-    /// for a devnode of a USB device's tree (<see cref="Subtree"/>) gone means
+    /// not-present record of the USB device and each devnode below it, and
+    /// SwDeviceClose keeps the record of a software device, which the
+    /// phantom cleanup of a later program deletes. So for a devnode of a USB
+    /// device's tree (<see cref="Subtree"/>) and for one under SWD gone means
     /// not present.</summary>
     internal static bool IsGone(string instanceId)
     {
         if (CM_Locate_DevNodeW(out _, instanceId, 0) == 0) return false;
+        if (instanceId.StartsWith(@"SWD\", StringComparison.OrdinalIgnoreCase)) return true;
         lock (s_usbTree) if (s_usbTree.Contains(instanceId)) return true;
         return CM_Locate_DevNodeW(out _, instanceId, 1) != 0;
     }
@@ -263,6 +267,21 @@ internal static class Native
         var buf = new byte[size];
         if (CM_Get_DevNode_PropertyW(di, ref key, out _, buf, ref size, 0) != 0) return null;
         return System.Text.Encoding.Unicode.GetString(buf).TrimEnd('\0');
+    }
+
+    /// <summary>The driver objects of a present devnode's stack, from the
+    /// top, as Windows names them (\Driver\WUDFRd). Empty when there is
+    /// none.</summary>
+    internal static string[] StackOf(string instanceId)
+    {
+        if (CM_Locate_DevNodeW(out uint di, instanceId, 0) != 0) return Array.Empty<string>();
+        var key = DEVPKEY_Device_Stack;
+        uint size = 0;
+        CM_Get_DevNode_PropertyW(di, ref key, out _, null, ref size, 0);
+        if (size == 0) return Array.Empty<string>();
+        var buf = new byte[size];
+        if (CM_Get_DevNode_PropertyW(di, ref key, out _, buf, ref size, 0) != 0) return Array.Empty<string>();
+        return System.Text.Encoding.Unicode.GetString(buf).Split('\0', StringSplitOptions.RemoveEmptyEntries);
     }
 
     // ── Named pipes ────────────────────────────────────────────────────
