@@ -2,11 +2,12 @@
 // this release creating one identity key. hidclass names a HID child
 // HID\<parent's enumerator>\<ParentIdPrefix>&<collection>, and two children
 // on one path are a duplicate PDO, bugcheck 0xCA, which a ROOT record turns
-// into a boot loop since it is enumerated again at every boot. From v2.0.0
-// sidewinder-force-feedback-2 moves from ROOT\VID_045E&PID_001B&IG_00 to
-// ROOT\HIDClass with the same token and prefix, so its two parents give two
-// child paths, and a v1.12.0 program, which scans only its own enumerator,
-// meets no path it could collide with.
+// into a boot loop since it is enumerated again at every boot.
+// sidewinder-force-feedback-2's parent, ROOT\VID_045E&PID_001B&IG_00 in
+// v1.12.0, was ROOT\HIDClass from v2.0.0 on and is the software device
+// SWD\VID_045E&PID_001B since 2.4.4, each time with the same token and
+// prefix. So its two parents give two child paths, and a v1.12.0 program,
+// which scans only its own enumerator, meets no path it could collide with.
 //
 // Steps, each followed by two checks. Every present HIDMaestro parent's
 // HID children, read from the device tree, carry the path the rule gives
@@ -18,9 +19,9 @@
 //   1. A v1.12.0 program installs its driver and creates
 //      sidewinder-force-feedback-2 with key K, then is killed.
 //   2. A program on this release creates the same profile with K, then is
-//      killed. Its parent is under ROOT\HIDClass with the prefix v1.12.0
-//      gave K, and when the v1.12.0 parent is still there, the two hold
-//      that prefix under two enumerators.
+//      killed. Its parent is under SWD\VID_045E&PID_001B with the prefix
+//      v1.12.0 gave K, and when the v1.12.0 parent is still there, the two
+//      hold that prefix under two enumerators.
 //   3. A v1.12.0 program creates K again, then is killed.
 // Runs only inside lane T's Windows Sandbox, behind the markers X8 uses
 // (SectionX.X8InSandbox), since it churns devices with v1.12.0 code and
@@ -38,7 +39,7 @@ internal static partial class Program
     const string ChildPathsKey = "coexist-child-paths";
     const string ChildPathsProfile = "sidewinder-force-feedback-2";
     const string SideWinderV1Enumerator = "VID_045E&PID_001B&IG_00";
-    const string SideWinderV2Enumerator = "HIDClass";
+    const string SideWinderV2Enumerator = "VID_045E&PID_001B";
 
     static int ChildPathRivals()
     {
@@ -70,7 +71,7 @@ internal static partial class Program
                 Check("child-paths 1: the v1.12.0 program installs its driver", Ok(old.Send("install")));
                 string co = old.Send($"create profile {ChildPathsProfile} {ChildPathsKey}");
                 Check("child-paths 1: the v1.12.0 program creates the SideWinder with key K", Ok(co), co);
-                var parents = HmRootParents();
+                var parents = HmParents();
                 var legacy = parents.Where(r => r.Enumerator.Equals(SideWinderV1Enumerator, StringComparison.OrdinalIgnoreCase)).ToList();
                 Check($"child-paths 1: its parent is under ROOT\\{SideWinderV1Enumerator}",
                       legacy.Count == 1 && legacy[0].Prefix != null, Describe(parents));
@@ -84,9 +85,9 @@ internal static partial class Program
             {
                 string cn = nu.Send($"create profile {ChildPathsProfile} {ChildPathsKey}");
                 Check("child-paths 2: this release creates the SideWinder with key K", Ok(cn), cn);
-                var parents = HmRootParents();
-                var moved = parents.Where(r => r.Enumerator.Equals("HIDCLASS", StringComparison.OrdinalIgnoreCase)).ToList();
-                Check("child-paths 2: its parent is under ROOT\\HIDClass with the prefix v1.12.0 gave the key",
+                var parents = HmParents();
+                var moved = parents.Where(r => r.Root == "SWD" && r.Enumerator.Equals(SideWinderV2Enumerator, StringComparison.OrdinalIgnoreCase)).ToList();
+                Check($"child-paths 2: its parent is under SWD\\{SideWinderV2Enumerator} with the prefix v1.12.0 gave the key",
                       moved.Count == 1 && moved[0].Prefix != null
                       && (legacyPrefix == null || string.Equals(moved[0].Prefix, legacyPrefix, StringComparison.OrdinalIgnoreCase)),
                       Describe(parents));
@@ -148,7 +149,7 @@ internal static partial class Program
         return list;
     }
 
-    static List<ParentRecord> HmRootParents() => Records("ROOT").Where(r => r.HidMaestro && r.Prefix != null).ToList();
+    static List<ParentRecord> HmParents() => Records("ROOT").Concat(Records("SWD")).Where(r => r.HidMaestro && r.Prefix != null).ToList();
 
     static string ChildPath(ParentRecord r) => $@"HID\{r.Enumerator.ToUpperInvariant()}\{r.Prefix}";
 
@@ -219,7 +220,7 @@ internal static partial class Program
               wrong.Count > 0 ? string.Join("; ", wrong.Take(4)) : liveHasChild ? $"{read} children read" : $"no HID child under {liveEnumerator}");
         var shared = stems.GroupBy(x => x.Stem, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).ToList();
         Check($"{when}, no two parents give their HID children one path", shared.Count == 0,
-              shared.Count == 0 ? Describe(HmRootParents())
+              shared.Count == 0 ? Describe(HmParents())
                                 : string.Join("; ", shared.Select(g => $"{g.Key}: {Describe(g.Select(x => x.Parent))}")));
     }
 }
