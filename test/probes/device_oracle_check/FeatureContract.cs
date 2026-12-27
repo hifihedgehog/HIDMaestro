@@ -1030,7 +1030,9 @@ internal static class FeatureContract
             bool ok = Added(r["no-identity-values"]) == 0 && Pid("no-identity-values") == "0000:0000" && ver == 0 && Info(io[1]) == 0 && Info(io[2]) == 0;
             return (ok, $"attributes {Pid("no-identity-values")} version {ver:X4}, strings {Status(io[1]):X8} {Info(io[1])} bytes and {Status(io[2]):X8} {Info(io[2])} bytes");
         });
-        string product = ds.ProductString, serial = "HM-CTL-0002";
+        // The address the SDK wrote for the pad, which it made on index 0
+        // (InstanceConfig).
+        string product = ds.ProductString, serial = ds.SerialNumber!.For(0, 0);
         // What each of StringRequests gives, null for a request that fails.
         foreach (var (device, what, answers) in new (string, string, string?[])[]
         {
