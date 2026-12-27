@@ -953,6 +953,15 @@ internal static partial class DeviceOrchestrator
         key.SetValue("AckSignal", WaitsOnDelivery(profile) ? 1 : 0, RegistryValueKind.DWord);
         if ((profile.HidProductString ?? profile.ProductString) is { } productString)
             key.SetValue("ProductString", productString, RegistryValueKind.String);
+        // 2.4.4: the string the HID device gives for its manufacturer, empty
+        // for a device that has none and fails the request. Windows' own
+        // drivers make the HID device of an Xbox 360 pad (xusb22) and of a
+        // wired Xbox One or Series pad (its GIP driver, hidPid), and theirs
+        // has none, whatever the pad's USB descriptor names. The driver
+        // takes a missing value for an older SDK's controller and answers
+        // with the product string, as every driver before did.
+        bool windowsMakesTheHidDevice = plan.XusbCompanion || profile.HidPid != null;
+        key.SetValue("ManufacturerString", windowsMakesTheHidDevice ? "" : profile.ManufacturerString ?? "", RegistryValueKind.String);
         // Both written or cleared every time, so an index another profile
         // used never keeps its report. The driver keeps its default length
         // for 0, and without InputReportId reads the ID from the descriptor

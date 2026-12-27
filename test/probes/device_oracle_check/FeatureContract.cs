@@ -68,7 +68,7 @@ using static Case5Driver;
 
 internal static class FeatureContract
 {
-    internal const uint NotSupported = 0xC00000BB, ConfigError = 0xC0000182, TooSmall = 0xC0000023;
+    internal const uint NotSupported = 0xC00000BB, ConfigError = 0xC0000182, TooSmall = 0xC0000023, InvalidParameter = 0xC000000D;
     static readonly byte[] SonyIds = { 0x02, 0x05, 0x09, 0x12, 0x20, 0x22, 0xA3 };
 
     internal sealed class Checks
@@ -912,8 +912,12 @@ internal static class FeatureContract
             .Append(Block("sony", ds, dsValues, "ds-nokey", "nokey"))
             .Append(Block("sony", ds, With(dsValues, "FunctionMode", RegDword, BitConverter.GetBytes(1)), "ds-parent", "nokey", "parentkey"))
             .Append(Block("sony", ds, With(dsValues, "ReportDescriptor", RegBinary, null), "ds-nodescriptor"))
-            .Append(Block("sony", ds, With(With(With(With(dsValues, "VendorId", RegDword, null), "ProductId", RegDword, null),
-                "VersionNumber", RegDword, null), "ProductString", 1, null), "ds-noidentityvalues"))
+            .Append(Block("sony", ds, With(With(With(With(With(dsValues, "VendorId", RegDword, null), "ProductId", RegDword, null),
+                "VersionNumber", RegDword, null), "ProductString", 1, null), "ManufacturerString", 1, null), "ds-noidentityvalues"))
+            .Append(Block("sony", ds, With(dsValues, "ManufacturerString", 1, null), "ds-oldsdk"))
+            .Append(Block("sony", ds, With(dsValues, "ManufacturerString", 1, new byte[2]), "ds-nomaker"))
+            .Append(Block("sony", ds, With(dsValues, "ManufacturerString", 1, Encoding.Unicode.GetBytes("Unended")), "ds-unended"))
+            .Append(Block("sony", ds, With(dsValues, "ManufacturerString", 1, Encoding.Unicode.GetBytes(LongMaker + "\0")), "ds-longmaker"))
             .Append(Block("sony", ds, With(dsValues, "HidAttrPid", RegDword, BitConverter.GetBytes(1)), "ds-attrpid"))
             .Append(Block("xusb", xbox, xboxValues, "xbox"))
             .Append(Block("xusb", xbox, xboxValues, "xbox-noindex", "nohwindex", "noidentity"))
@@ -937,10 +941,14 @@ internal static class FeatureContract
         s.Append("stream parent-key\nversion absent\ndevice ds-parent 2 driver\n");
         s.Append("stream companion-parent-key\nversion absent\ndevice xbox-parent 2 companion\n");
         s.Append("stream no-descriptor\nversion absent\ndevice ds-nodescriptor 2 driver\n");
-        // IOCTL_HID_GET_STRING, HID_CTL_CODE(4) (hidport.h), for string 14,
-        // the product string under MsHidUmdf.
         s.Append("stream no-identity-values\nversion absent\ndevice ds-noidentityvalues 2 driver\n").Append(Attributes)
-         .Append("ioctl 0x000B0013 0E000000 256\nremove\n");
+         .Append($"ioctl 0x{GetString:X8} 0E000000 256\nioctl 0x{GetString:X8} 0F000000 256\nremove\n");
+        foreach (string d in new[] { "ds", "ds-oldsdk", "ds-nomaker", "ds-unended", "ds-longmaker" })
+        {
+            s.Append($"stream strings-{d}\nversion absent\ndevice {d} 2 driver\n");
+            foreach (var (code, id) in StringRequests) s.Append($"ioctl 0x{code:X8} {id:X2}000000 256\n");
+            s.Append("remove\n");
+        }
         s.Append("stream hidattrpid\nversion absent\ndevice ds-attrpid 2 driver\n").Append(Attributes).Append("remove\n");
 
         var t = RunScript(tree, plan, s.ToString(), work, "unconfigured-tree");
@@ -960,6 +968,20 @@ internal static class FeatureContract
                         string.Join("; ", results.Where(r => r.Ok).Select(r => r.Name)) is { Length: > 0 } passed ? $"it passes: {passed}" : "");
         }
     }
+
+    // IOCTL_HID_GET_STRING, HID_CTL_CODE(4) (hidport.h), whose numbers are
+    // the HID class's: 14 the manufacturer, 15 the product and 16 the
+    // serial. IOCTL_HID_GET_INDEXED_STRING, HID_OUT_CTL_CODE(120)
+    // (hidclass.h), whose numbers are those of the strings in a USB device's
+    // descriptor, 1 to 3 on the devices the SDK derives.
+    const uint GetString = 0x000B0013, GetIndexedString = 0x000B01E2;
+    static readonly (uint Code, byte Id)[] StringRequests =
+    {
+        (GetString, 14), (GetString, 15), (GetString, 16),
+        (GetIndexedString, 1), (GetIndexedString, 2), (GetIndexedString, 3), (GetIndexedString, 4), (GetIndexedString, 0),
+    };
+    /// <summary>126 characters, the longest string a USB descriptor holds.</summary>
+    static readonly string LongMaker = string.Concat(Enumerable.Range(0, 126).Select(i => (char)('A' + i % 26)));
 
     static List<(string Name, bool Ok, string Detail)> UnconfiguredExpectations(Dictionary<string, List<(string Tag, byte[] Data)>> r, ControllerProfile ds)
     {
@@ -996,15 +1018,34 @@ internal static class FeatureContract
             () => (Added(r["companion-parent-key"]) == ConfigError, Added(r["companion-parent-key"]).ToString("X8")));
         Add("Controller2 without ReportDescriptor: the start fails, with no default descriptor to fall back on",
             () => (Added(r["no-descriptor"]) == ConfigError, Added(r["no-descriptor"]).ToString("X8")));
-        Add("Controller2 without VendorId, ProductId, VersionNumber and ProductString: attributes 0000:0000 version 0, no product string", () =>
+        Add("Controller2 without VendorId, ProductId, VersionNumber, ProductString and ManufacturerString: attributes 0000:0000 version 0, no strings", () =>
         {
             var io = Of(r["no-identity-values"], "ioctl");
             var a = io[0];
-            var str = io[1];
             ushort ver = BinaryPrimitives.ReadUInt16LittleEndian(Body(a)[8..]);
-            bool ok = Added(r["no-identity-values"]) == 0 && Pid("no-identity-values") == "0000:0000" && ver == 0 && Info(str) == 0;
-            return (ok, $"attributes {Pid("no-identity-values")} version {ver:X4}, string {Status(str):X8} {Info(str)} bytes");
+            bool ok = Added(r["no-identity-values"]) == 0 && Pid("no-identity-values") == "0000:0000" && ver == 0 && Info(io[1]) == 0 && Info(io[2]) == 0;
+            return (ok, $"attributes {Pid("no-identity-values")} version {ver:X4}, strings {Status(io[1]):X8} {Info(io[1])} bytes and {Status(io[2]):X8} {Info(io[2])} bytes");
         });
+        string product = ds.ProductString, serial = "HM-CTL-0002";
+        // What each of StringRequests gives, null for a request that fails.
+        foreach (var (device, what, answers) in new (string, string, string?[])[]
+        {
+            ("ds", "the manufacturer, the product and the serial by either number, and no string for index 4 and 0",
+                new[] { ds.ManufacturerString, product, serial, ds.ManufacturerString, product, serial, null, null }),
+            ("ds-oldsdk", "without ManufacturerString, as an SDK before 2.4.4 leaves it, the product string for the manufacturer and for every index",
+                new[] { product, product, serial, product, product, product, product, product }),
+            ("ds-nomaker", "with an empty ManufacturerString, no manufacturer",
+                new[] { null, product, serial, null, product, serial, null, null }),
+            ("ds-unended", "with a ManufacturerString that lacks its null, the name with one",
+                new[] { "Unended", product, serial, "Unended", product, serial, null, null }),
+            ("ds-longmaker", "a manufacturer of 126 characters whole",
+                new[] { LongMaker, product, serial, LongMaker, product, serial, null, null }),
+        })
+            Add($"the strings of {device}: {what}", () =>
+            {
+                var got = Of(r[$"strings-{device}"], "ioctl").Select(x => Status(x) == 0 ? Encoding.Unicode.GetString(Body(x)[..(int)Info(x)]) : Status(x) == InvalidParameter ? null : Status(x).ToString("X8")).ToList();
+                return (got.SequenceEqual(answers.Select(x => x == null ? null : x + "\0")), string.Join(" | ", got.Select(x => x?.TrimEnd('\0') ?? "fails")));
+            });
         Add($"HidAttrPid 0x0001 beside the profile's ProductId: the attributes stay {want}",
             () => (Added(r["hidattrpid"]) == 0 && Pid("hidattrpid") == want, $"add {Added(r["hidattrpid"]):X8}, attributes {Pid("hidattrpid")}"));
         return res;

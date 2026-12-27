@@ -160,6 +160,17 @@ internal static partial class Hid
         finally { HidD_FreePreparsedData(ppd); }
     }
 
+    /// <summary>The string a device gives for each index of its USB device
+    /// descriptor from 1 to <paramref name="last"/>, null where the request
+    /// fails.</summary>
+    public static string?[] Indexed(string path, uint last)
+    {
+        using var h = Open(path, 0);
+        return Enumerable.Range(1, (int)last)
+            .Select(i => h.IsInvalid ? null : Str(h, (dev, buffer, length) => HidD_GetIndexedString(dev, (uint)i, buffer, length)))
+            .ToArray();
+    }
+
     delegate bool StringCall(SafeFileHandle h, byte[] buffer, uint length);
 
     static string? Str(SafeFileHandle h, StringCall call)
@@ -198,6 +209,8 @@ internal static partial class Hid
     private static partial bool HidD_GetProductString(SafeFileHandle h, [Out] byte[] buffer, uint length);
     [LibraryImport("hid.dll")] [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool HidD_GetSerialNumberString(SafeFileHandle h, [Out] byte[] buffer, uint length);
+    [LibraryImport("hid.dll")] [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool HidD_GetIndexedString(SafeFileHandle h, uint index, [Out] byte[] buffer, uint length);
 
     [LibraryImport("kernel32.dll", EntryPoint = "CreateFileW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
     private static partial SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);

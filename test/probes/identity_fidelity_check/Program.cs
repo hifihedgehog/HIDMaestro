@@ -26,6 +26,9 @@
 // QueryDeviceName), which Windows stores per VID and PID as OEMName. The
 // live part reads both records and expects what they make of each pin.
 //
+// The manufacturer string every HID device gives is checked against the
+// profile's by rule, without a pin (WrongStrings).
+//
 // A driver package that is neither part of Windows nor HIDMaestro's own
 // binds by a device's IDs, so on a machine that has one it drives the
 // device a profile presents as it drives the real one. The readers then
@@ -462,6 +465,32 @@ internal static class Program
 
     // ── live and record ──────────────────────────────────────────────────
 
+    /// <summary>What a device's HID collections give for the manufacturer
+    /// that is not what the profile's device gives: the profile's string,
+    /// and none for the HID device Windows' own drivers make, of an Xbox 360
+    /// pad (xusb22) and of a wired Xbox One or Series pad (its GIP driver).
+    /// Until 2.4.4 the UMDF2 driver answered with the product string. It
+    /// numbers its three strings as a device the SDK derives for USB/IP
+    /// does, and a further index has none.</summary>
+    static List<string> WrongStrings(HMProfile p, HMBackend backend, string parent)
+    {
+        static string Q(string? s) => s == null ? "none" : $"\"{s}\"";
+        var inner = p.Inner;
+        string? own = inner.HidPid != null || inner.RequiresXusbCompanion || string.IsNullOrEmpty(inner.ManufacturerString)
+            ? null : inner.ManufacturerString;
+        var wrong = new List<string>();
+        foreach (var h in Hid.Read(parent, out _))
+        {
+            if (h.Manufacturer != own)
+                wrong.Add($"manufacturer of {h.UsagePage:X4}:{h.Usage:X4} read {Q(h.Manufacturer)}, the device's is {Q(own)}");
+            if (backend != HMBackend.Umdf2) continue;
+            var indexed = Hid.Indexed(h.Path, 4);
+            if (!indexed.SequenceEqual(new[] { own, h.Product, h.Serial, null }))
+                wrong.Add($"strings of {h.UsagePage:X4}:{h.Usage:X4} by index read {string.Join(", ", indexed.Select(Q))}, the device's are {Q(own)}, {Q(h.Product)}, {Q(h.Serial)}, none");
+        }
+        return wrong;
+    }
+
     static void Live(HMBackend backend, string sdlDir, string[] ids, string? record)
     {
         Chromium.Load(Beside("chromium-gamepad-ids.txt"));
@@ -504,6 +533,7 @@ internal static class Program
             }
             Reading? got = null;
             string? other = null;
+            var strings = new List<string>();
             long createMs = 0, readMs = 0, disposeMs = 0;
             bool nameless = false;
             for (int attempt = 1; ; attempt++)
@@ -536,6 +566,7 @@ internal static class Program
                             ? Readers.Read(parent, before, minimumMs: (int)(2000 * Scale), budgetMs: (int)(10000 * Scale), settled: null, stableMs: (int)(1500 * Scale))
                             : Readers.Read(parent, before, minimumMs: 0, budgetMs: (int)(8000 * Scale), settled: r => Matches(r, want!, either));
                     readMs = sw.ElapsedMilliseconds - createMs;
+                    if (got != null && record == null) strings = WrongStrings(p, c.Backend, parent);
                 }
                 finally
                 {
@@ -589,7 +620,7 @@ internal static class Program
             }
             else
             {
-                var diff = new List<string>();
+                var diff = new List<string>(strings);
                 if (!Matches(got, want!, either))
                 {
                     // Against the pins as this machine's records change them.
@@ -600,7 +631,7 @@ internal static class Program
                         foreach (string v in here[r].Except(read)) diff.Add($"{r} pinned, not read: {v}");
                         foreach (string v in read.Except(here[r])) diff.Add($"{r} read, not pinned: {v}");
                     }
-                    if (diff.Count == 0) diff.Add("the readers' lines are the pinned ones in another number");
+                    if (diff.Count == strings.Count) diff.Add("the readers' lines are the pinned ones in another number");
                 }
                 else
                 {

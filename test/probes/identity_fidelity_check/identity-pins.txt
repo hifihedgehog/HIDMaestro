@@ -121,10 +121,7 @@ circuitpython-gamepad
   umdf2:wgi "CircuitPython HID" 239A:80F4 wired gamepad no buttons 16 axes 4 switches 0
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 239A:80F4 wired gamepad no buttons 16 axes 4 switches 0
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "CircuitPython HID" 239A:80F4 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Adafruit Industries LLC CircuitPython HID" 239A:80F4 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "Adafruit Industries LLC CircuitPython HID" 239A:80F4 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: CircuitPython HID (Vendor: 239a Product: 80f4)
 
 cooler-master-ck352
@@ -218,10 +215,7 @@ daemonbite-genesis
   umdf2:wgi "Sega Controller" 2341:8036 wired gamepad no buttons 9 axes 2 switches 0
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 2341:8036 wired gamepad no buttons 9 axes 2 switches 0
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "Sega Controller" 2341:8036 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "DaemonBite Sega Controller" 2341:8036 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "DaemonBite Sega Controller" 2341:8036 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: Sega Controller (Vendor: 2341 Product: 8036)
 
 daemonbite-nes
@@ -233,10 +227,7 @@ daemonbite-nes
   umdf2:wgi "NES Controller" 2341:8036 wired gamepad no buttons 4 axes 2 switches 0
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 2341:8036 wired gamepad no buttons 4 axes 2 switches 0
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "NES Controller" 2341:8036 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "DaemonBite NES Controller" 2341:8036 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "DaemonBite NES Controller" 2341:8036 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: NES Controller (Vendor: 2341 Product: 8036)
 
 daemonbite-snes
@@ -248,10 +239,7 @@ daemonbite-snes
   umdf2:wgi "SNES Controller" 2341:8036 wired gamepad no buttons 8 axes 2 switches 0
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 2341:8036 wired gamepad no buttons 8 axes 2 switches 0
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "SNES Controller" 2341:8036 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "DaemonBite SNES Controller" 2341:8036 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "DaemonBite SNES Controller" 2341:8036 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: SNES Controller (Vendor: 2341 Product: 8036)
 
 dell-ms116
@@ -269,10 +257,7 @@ dragonrise-0006
   umdf2:wgi "PC TWIN SHOCK Gamepad" 0079:0006 wired gamepad no buttons 10 axes 5 switches 1
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 0079:0006 wired gamepad no buttons 10 axes 5 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "PC TWIN SHOCK Gamepad" 0079:0006 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "DragonRise Inc. PC TWIN SHOCK Gamepad" 0079:0006 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "DragonRise Inc. PC TWIN SHOCK Gamepad" 0079:0006 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: PC TWIN SHOCK Gamepad (Vendor: 0079 Product: 0006)
 
 dragonrise-dvtech-js19
@@ -284,10 +269,7 @@ dragonrise-dvtech-js19
   umdf2:wgi "Gamepad" 0079:0011 wired gamepad no buttons 10 axes 2 switches 0
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 0079:0011 wired gamepad no buttons 10 axes 2 switches 0
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "Gamepad" 0079:0011 version 0000 bus USB driver 0x00 type 1 gamepad standard/standard connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "DragonRise Inc. Gamepad" 0079:0011 version 0000 bus USB driver 0x00 type 1 gamepad standard/standard connection unknown
+  sdl "DragonRise Inc. Gamepad" 0079:0011 version 0000 bus USB driver 0x00 type 1 gamepad standard/standard connection unknown
   chrome rawinput: Gamepad (STANDARD GAMEPAD Vendor: 0079 Product: 0011)
 
 dragonrise-twin-shock-0006
@@ -299,10 +281,7 @@ dragonrise-twin-shock-0006
   umdf2:wgi "Generic   USB  Joystick  " 0079:0006 wired gamepad no buttons 10 axes 5 switches 1
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 0079:0006 wired gamepad no buttons 10 axes 5 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "Generic USB Joystick" 0079:0006 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "DragonRise Inc. Generic USB Joystick" 0079:0006 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "DragonRise Inc. Generic USB Joystick" 0079:0006 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: Generic   USB  Joystick   (Vendor: 0079 Product: 0006)
 
 drevo-blademaster-te
@@ -397,10 +376,7 @@ dualshock-3
   umdf2:wgi "PLAYSTATION(R)3 Controller" 054C:0268 wired gamepad no buttons 19 axes 4 switches 0
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 054C:0268 wired gamepad no buttons 19 axes 4 switches 0
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "PLAYSTATION(R)3 Controller" 054C:0268 version 0000 bus USB driver 0x00 type 1 gamepad ps3/ps3 connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Sony PLAYSTATION(R)3 Controller" 054C:0268 version 0000 bus USB driver 0x00 type 1 gamepad ps3/ps3 connection unknown
+  sdl "Sony PLAYSTATION(R)3 Controller" 054C:0268 version 0000 bus USB driver 0x00 type 1 gamepad ps3/ps3 connection unknown
   chrome rawinput: PLAYSTATION(R)3 Controller (Vendor: 054c Product: 0268)
 
 dualshock-3-full
@@ -412,10 +388,7 @@ dualshock-3-full
   umdf2:wgi "PLAYSTATION(R)3 Controller" 054C:0268 wired gamepad no buttons 24 axes 8 switches 1
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 054C:0268 wired gamepad no buttons 24 axes 8 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "PLAYSTATION(R)3 Controller" 054C:0268 version 0000 bus USB driver 0x00 type 1 gamepad ps3/ps3 connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Sony PLAYSTATION(R)3 Controller" 054C:0268 version 0000 bus USB driver 0x00 type 1 gamepad ps3/ps3 connection unknown
+  sdl "Sony PLAYSTATION(R)3 Controller" 054C:0268 version 0000 bus USB driver 0x00 type 1 gamepad ps3/ps3 connection unknown
   chrome rawinput: PLAYSTATION(R)3 Controller (Vendor: 054c Product: 0268)
 
 dualshock-4-v1
@@ -484,10 +457,7 @@ fanatec-clubsport-handbrake
   umdf2:wgi "ClubSport Handbrake V1.5" 0EB7:1A93 wired gamepad no buttons 0 axes 1 switches 0
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 0EB7:1A93 wired gamepad no buttons 0 axes 1 switches 0
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "ClubSport Handbrake V1.5" 0EB7:1A93 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Endor AG ClubSport Handbrake V1.5" 0EB7:1A93 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "Endor AG ClubSport Handbrake V1.5" 0EB7:1A93 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: ClubSport Handbrake V1.5 (Vendor: 0eb7 Product: 1a93)
 
 gamecube-adapter
@@ -504,10 +474,7 @@ generic-dinput-gamepad
   umdf2:wgi "USB Gamepad" 0079:0006 wired gamepad no buttons 32 axes 4 switches 1
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 0079:0006 wired gamepad no buttons 32 axes 4 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "USB Gamepad" 0079:0006 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Generic USB Gamepad" 0079:0006 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "Generic USB Gamepad" 0079:0006 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: USB Gamepad (Vendor: 0079 Product: 0006)
 
 genesis-nso
@@ -567,10 +534,7 @@ heusinkveld-ultimate-pedals
   umdf2:wgi "Ultimate Pedals" 30B7:1003 wired gamepad no buttons 0 axes 3 switches 0
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 30B7:1003 wired gamepad no buttons 0 axes 3 switches 0
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "Ultimate Pedals" 30B7:1003 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Heusinkveld Engineering Ultimate Pedals" 30B7:1003 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "Heusinkveld Engineering Ultimate Pedals" 30B7:1003 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: Ultimate Pedals (Vendor: 30b7 Product: 1003)
 
 hhkb-classic
@@ -631,10 +595,7 @@ hori-pcengine-mini
   umdf2:wgi "PCEngine PAD" 0F0D:0138 wired gamepad no buttons 14 axes 4 switches 1
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 0F0D:0138 wired gamepad no buttons 14 axes 4 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "PCEngine PAD" 0F0D:0138 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "HORI PCEngine PAD" 0F0D:0138 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "HORI PCEngine PAD" 0F0D:0138 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: PCEngine PAD (Vendor: 0f0d Product: 0138)
 
 hori-pokken-controller
@@ -646,10 +607,7 @@ hori-pokken-controller
   umdf2:wgi "POKKEN CONTROLLER" 0F0D:0092 wired gamepad no buttons 13 axes 4 switches 1
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 0F0D:0092 wired gamepad no buttons 13 axes 4 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "POKKEN CONTROLLER" 0F0D:0092 version 0100 bus USB driver h type 1 gamepad switchpro/switchpro connection wired
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "HORI POKKEN CONTROLLER" 0F0D:0092 version 0100 bus USB driver h type 1 gamepad switchpro/switchpro connection wired
+  sdl "HORI POKKEN CONTROLLER" 0F0D:0092 version 0100 bus USB driver h type 1 gamepad switchpro/switchpro connection wired
   chrome rawinput: POKKEN CONTROLLER (Vendor: 0f0d Product: 0092)
 
 hp-usb-keyboard
@@ -685,10 +643,7 @@ ibuffalo-snes
   umdf2:wgi "USB,2-axis 8-button gamepad" 0583:2060 wired gamepad no buttons 8 axes 2 switches 0
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 0583:2060 wired gamepad no buttons 8 axes 2 switches 0
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "USB,2-axis 8-button gamepad" 0583:2060 version 0000 bus USB driver 0x00 type 1 gamepad standard/standard connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "iBuffalo USB,2-axis 8-button gamepad" 0583:2060 version 0000 bus USB driver 0x00 type 1 gamepad standard/standard connection unknown
+  sdl "iBuffalo USB,2-axis 8-button gamepad" 0583:2060 version 0000 bus USB driver 0x00 type 1 gamepad standard/standard connection unknown
   chrome rawinput: USB,2-axis 8-button gamepad (STANDARD GAMEPAD Vendor: 0583 Product: 2060)
 
 joycon-charging-grip
@@ -858,10 +813,7 @@ logitech-driving-force-gt
   # A UMDF2 device sits on a root-enumerated node, which carries no USB compatible ID, so hidapi's rule names no bus there. SDL reads the pad as USB on both, as it reads every pad that is not Bluetooth.
   usbip:hid 046D:C29A version 0100 usage 0001:0004 product "Driving Force GT" bus USB
   wgi "Logitech Driving Force" 046D:C29A wired gamepad no buttons 21 axes 3 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "Driving Force GT" 046D:C29A version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Logitech Driving Force GT" 046D:C29A version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
+  sdl "Logitech Driving Force GT" 046D:C29A version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
   chrome rawinput: Driving Force GT (Vendor: 046d Product: c29a)
 
 logitech-driving-force-pro
@@ -903,13 +855,10 @@ logitech-formula-vibration
   # A UMDF2 device sits on a root-enumerated node, which carries no USB compatible ID, so hidapi's rule names no bus there. SDL reads the pad as USB on both, as it reads every pad that is not Bluetooth.
   usbip:hid 046D:CA04 version 0100 usage 0001:0004 product "Formula Vibration Feedback Wheel" bus USB
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
-  umdf2:wgi "Formula Vibration Feedback Wheel" 046D:CA04 wired gamepad no buttons 12 axes 3 switches 1
+  umdf2:wgi "Formula Vibration Feedback Wheel" 046D:CA04 wired gamepad no buttons 12 axes 2 switches 1
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
-  usbip:wgi "HID-compliant game controller" 046D:CA04 wired gamepad no buttons 12 axes 3 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "Formula Vibration Feedback Wheel" 046D:CA04 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Logitech Formula Vibration Feedback Wheel" 046D:CA04 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  usbip:wgi "HID-compliant game controller" 046D:CA04 wired gamepad no buttons 12 axes 2 switches 1
+  sdl "Logitech Formula Vibration Feedback Wheel" 046D:CA04 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: Formula Vibration Feedback Wheel (Vendor: 046d Product: ca04)
 
 logitech-g-pro-ps
@@ -918,28 +867,22 @@ logitech-g-pro-ps
   # A UMDF2 device sits on a root-enumerated node, which carries no USB compatible ID, so hidapi's rule names no bus there. SDL reads the pad as USB on both, as it reads every pad that is not Bluetooth.
   usbip:hid 046D:C268 version 0100 usage 0001:0004 product "G PRO Racing Wheel" bus USB
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
-  umdf2:wgi "G PRO Racing Wheel" 046D:C268 wired gamepad no buttons 25 axes 4 switches 1
+  umdf2:wgi "G PRO Racing Wheel" 046D:C268 wired gamepad no buttons 92 axes 8 switches 1
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
-  usbip:wgi "HID-compliant game controller" 046D:C268 wired gamepad no buttons 25 axes 4 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "PRO Racing Wheel G PRO Racing Wheel" 046D:C268 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Logitech G PRO Racing Wheel" 046D:C268 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
+  usbip:wgi "HID-compliant game controller" 046D:C268 wired gamepad no buttons 92 axes 8 switches 1
+  sdl "Logitech G PRO Racing Wheel" 046D:C268 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
   chrome rawinput: G PRO Racing Wheel (Vendor: 046d Product: c268)
 
 logitech-g-pro-xbox
   # A UMDF2 device sits on a root-enumerated node, which carries no USB compatible ID, so hidapi's rule names no bus there. SDL reads the pad as USB on both, as it reads every pad that is not Bluetooth.
-  umdf2:hid 046D:C272 version 0100 usage 0001:0005 product "G PRO Racing Wheel" bus unknown
+  umdf2:hid 046D:C272 version 0100 usage 0001:0004 product "G PRO Racing Wheel" bus unknown
   # A UMDF2 device sits on a root-enumerated node, which carries no USB compatible ID, so hidapi's rule names no bus there. SDL reads the pad as USB on both, as it reads every pad that is not Bluetooth.
-  usbip:hid 046D:C272 version 0100 usage 0001:0005 product "G PRO Racing Wheel" bus USB
+  usbip:hid 046D:C272 version 0100 usage 0001:0004 product "G PRO Racing Wheel" bus USB
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
-  umdf2:wgi "G PRO Racing Wheel" 046D:C272 wired gamepad no buttons 14 axes 6 switches 1
+  umdf2:wgi "G PRO Racing Wheel" 046D:C272 wired gamepad no buttons 92 axes 8 switches 1
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
-  usbip:wgi "HID-compliant game controller" 046D:C272 wired gamepad no buttons 14 axes 6 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "PRO Racing Wheel G PRO Racing Wheel" 046D:C272 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Logitech G PRO Racing Wheel" 046D:C272 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
+  usbip:wgi "HID-compliant game controller" 046D:C272 wired gamepad no buttons 92 axes 8 switches 1
+  sdl "Logitech G PRO Racing Wheel" 046D:C272 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
   chrome rawinput: G PRO Racing Wheel (Vendor: 046d Product: c272)
 
 logitech-g25
@@ -948,10 +891,7 @@ logitech-g25
   # A UMDF2 device sits on a root-enumerated node, which carries no USB compatible ID, so hidapi's rule names no bus there. SDL reads the pad as USB on both, as it reads every pad that is not Bluetooth.
   usbip:hid 046D:C299 version 0100 usage 0001:0004 product "G25 Racing Wheel" bus USB
   wgi "Logitech G25" 046D:C299 wired gamepad no buttons 19 axes 4 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "G25 Racing Wheel" 046D:C299 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Logitech G25 Racing Wheel" 046D:C299 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
+  sdl "Logitech G25 Racing Wheel" 046D:C299 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
   chrome rawinput: G25 Racing Wheel (Vendor: 046d Product: c299)
 
 logitech-g27
@@ -960,10 +900,7 @@ logitech-g27
   # A UMDF2 device sits on a root-enumerated node, which carries no USB compatible ID, so hidapi's rule names no bus there. SDL reads the pad as USB on both, as it reads every pad that is not Bluetooth.
   usbip:hid 046D:C29B version 0100 usage 0001:0004 product "G27 Racing Wheel" bus USB
   wgi "Logitech G27" 046D:C29B wired gamepad no buttons 23 axes 4 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "G27 Racing Wheel" 046D:C29B version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Logitech G27 Racing Wheel" 046D:C29B version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
+  sdl "Logitech G27 Racing Wheel" 046D:C29B version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
   chrome rawinput: G27 Racing Wheel (Vendor: 046d Product: c29b)
 
 logitech-g29
@@ -972,10 +909,7 @@ logitech-g29
   # A UMDF2 device sits on a root-enumerated node, which carries no USB compatible ID, so hidapi's rule names no bus there. SDL reads the pad as USB on both, as it reads every pad that is not Bluetooth.
   usbip:hid 046D:C24F version 0100 usage 0001:0004 product "G29 Driving Force Racing Wheel" bus USB
   wgi "Logitech G29" 046D:C24F wired gamepad no buttons 25 axes 4 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "G29 Driving Force Racing Wheel" 046D:C24F version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Logitech G29 Driving Force Racing Wheel" 046D:C24F version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
+  sdl "Logitech G29 Driving Force Racing Wheel" 046D:C24F version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
   chrome rawinput: G29 Driving Force Racing Wheel (Vendor: 046d Product: c24f)
 
 logitech-g29-ps4
@@ -986,10 +920,7 @@ logitech-g29-ps4
   usbip:hid 046D:C260 version 0100 usage 0001:0004 product "G29 Driving Force Racing Wheel" bus USB
   usbip:hid 046D:C260 version 0100 usage FFF0:0040 product "G29 Driving Force Racing Wheel" bus USB
   wgi "Logitech G29" 046D:C260 wired gamepad no buttons 14 axes 6 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "G29 Driving Force Racing Wheel" 046D:C260 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Logitech G29 Driving Force Racing Wheel" 046D:C260 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
+  sdl "Logitech G29 Driving Force Racing Wheel" 046D:C260 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
   chrome rawinput: G29 Driving Force Racing Wheel (Vendor: 046d Product: c260)
 
 logitech-g403-hero
@@ -1048,17 +979,20 @@ logitech-g903-lightspeed
 
 logitech-g920
   # A UMDF2 device sits on a root-enumerated node, which carries no USB compatible ID, so hidapi's rule names no bus there. SDL reads the pad as USB on both, as it reads every pad that is not Bluetooth.
-  umdf2:hid 046D:C262 version 0100 usage 0001:0005 product "G920 Driving Force Racing Wheel" bus unknown
+  umdf2:hid 046D:C262 version 0100 usage 0001:0004 product "G920 Driving Force Racing Wheel" bus unknown
+  umdf2:hid 046D:C262 version 0100 usage FF43:0602 product "G920 Driving Force Racing Wheel" bus unknown
+  umdf2:hid 046D:C262 version 0100 usage FF43:0604 product "G920 Driving Force Racing Wheel" bus unknown
   # A UMDF2 device sits on a root-enumerated node, which carries no USB compatible ID, so hidapi's rule names no bus there. SDL reads the pad as USB on both, as it reads every pad that is not Bluetooth.
-  usbip:hid 046D:C262 version 0100 usage 0001:0005 product "G920 Driving Force Racing Wheel" bus USB
+  usbip:hid 046D:C262 version 0100 usage 0001:0004 product "G920 Driving Force Racing Wheel" bus USB
+  usbip:hid 046D:C262 version 0100 usage FF43:0602 product "G920 Driving Force Racing Wheel" bus USB
+  usbip:hid 046D:C262 version 0100 usage FF43:0604 product "G920 Driving Force Racing Wheel" bus USB
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
-  umdf2:wgi "G920 Driving Force Racing Wheel" 046D:C262 wired gamepad no buttons 14 axes 6 switches 1
+  umdf2:wgi "G920 Driving Force Racing Wheel" 046D:C262 wired gamepad no buttons 23 axes 4 switches 1
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
-  usbip:wgi "HID-compliant game controller" 046D:C262 wired gamepad no buttons 14 axes 6 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "G920 Driving Force Racing Wheel" 046D:C262 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Logitech G920 Driving Force Racing Wheel" 046D:C262 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
+  usbip:wgi "HID-compliant game controller" 046D:C262 wired gamepad no buttons 23 axes 4 switches 1
+  sdl "Logitech G920 Driving Force Racing Wheel" 046D:C262 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
+  sdl "Logitech G920 Driving Force Racing Wheel" 046D:C262 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
+  sdl "Logitech G920 Driving Force Racing Wheel" 046D:C262 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
   chrome rawinput: G920 Driving Force Racing Wheel (Vendor: 046d Product: c262)
 
 logitech-g923-ps
@@ -1070,25 +1004,25 @@ logitech-g923-ps
   umdf2:wgi "G923 Racing Wheel for PlayStation 4 and PC" 046D:C266 wired gamepad no buttons 25 axes 4 switches 1
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 046D:C266 wired gamepad no buttons 25 axes 4 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "G923 Racing Wheel for PlayStation 4 and PC" 046D:C266 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Logitech G923 Racing Wheel for PlayStation 4 and PC" 046D:C266 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
+  sdl "Logitech G923 Racing Wheel for PlayStation 4 and PC" 046D:C266 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
   chrome rawinput: G923 Racing Wheel for PlayStation 4 and PC (Vendor: 046d Product: c266)
 
 logitech-g923-xbox
   # A UMDF2 device sits on a root-enumerated node, which carries no USB compatible ID, so hidapi's rule names no bus there. SDL reads the pad as USB on both, as it reads every pad that is not Bluetooth.
-  umdf2:hid 046D:C26E version 0100 usage 0001:0005 product "G923 Racing Wheel for Xbox One and PC" bus unknown
+  umdf2:hid 046D:C26E version 0100 usage 0001:0004 product "G923 Racing Wheel for Xbox One and PC" bus unknown
+  umdf2:hid 046D:C26E version 0100 usage FF43:0602 product "G923 Racing Wheel for Xbox One and PC" bus unknown
+  umdf2:hid 046D:C26E version 0100 usage FF43:0604 product "G923 Racing Wheel for Xbox One and PC" bus unknown
   # A UMDF2 device sits on a root-enumerated node, which carries no USB compatible ID, so hidapi's rule names no bus there. SDL reads the pad as USB on both, as it reads every pad that is not Bluetooth.
-  usbip:hid 046D:C26E version 0100 usage 0001:0005 product "G923 Racing Wheel for Xbox One and PC" bus USB
+  usbip:hid 046D:C26E version 0100 usage 0001:0004 product "G923 Racing Wheel for Xbox One and PC" bus USB
+  usbip:hid 046D:C26E version 0100 usage FF43:0602 product "G923 Racing Wheel for Xbox One and PC" bus USB
+  usbip:hid 046D:C26E version 0100 usage FF43:0604 product "G923 Racing Wheel for Xbox One and PC" bus USB
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
-  umdf2:wgi "G923 Racing Wheel for Xbox One and PC" 046D:C26E wired gamepad no buttons 14 axes 6 switches 1
+  umdf2:wgi "G923 Racing Wheel for Xbox One and PC" 046D:C26E wired gamepad no buttons 23 axes 4 switches 1
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
-  usbip:wgi "HID-compliant game controller" 046D:C26E wired gamepad no buttons 14 axes 6 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "G923 Racing Wheel for Xbox One and PC" 046D:C26E version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Logitech G923 Racing Wheel for Xbox One and PC" 046D:C26E version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
+  usbip:wgi "HID-compliant game controller" 046D:C26E wired gamepad no buttons 23 axes 4 switches 1
+  sdl "Logitech G923 Racing Wheel for Xbox One and PC" 046D:C26E version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
+  sdl "Logitech G923 Racing Wheel for Xbox One and PC" 046D:C26E version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
+  sdl "Logitech G923 Racing Wheel for Xbox One and PC" 046D:C26E version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
   chrome rawinput: G923 Racing Wheel for Xbox One and PC (Vendor: 046d Product: c26e)
 
 logitech-gaming-mouse-g502
@@ -1106,10 +1040,7 @@ logitech-gt-force
   umdf2:wgi "WingMan Formula Force GP" 046D:C293 wired gamepad no buttons 6 axes 2 switches 0
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 046D:C293 wired gamepad no buttons 6 axes 2 switches 0
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "WingMan Formula Force GP" 046D:C293 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Logitech WingMan Formula Force GP" 046D:C293 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "Logitech WingMan Formula Force GP" 046D:C293 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: WingMan Formula Force GP (Vendor: 046d Product: c293)
 
 logitech-m557
@@ -1129,10 +1060,7 @@ logitech-momo-force
   umdf2:wgi "MOMO Racing" 046D:C295 wired gamepad no buttons 8 axes 2 switches 0
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 046D:C295 wired gamepad no buttons 8 axes 2 switches 0
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "MOMO Racing" 046D:C295 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Logitech MOMO Racing" 046D:C295 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
+  sdl "Logitech MOMO Racing" 046D:C295 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
   chrome rawinput: MOMO Racing (Vendor: 046d Product: c295)
 
 logitech-momo-racing
@@ -1141,10 +1069,7 @@ logitech-momo-racing
   # A UMDF2 device sits on a root-enumerated node, which carries no USB compatible ID, so hidapi's rule names no bus there. SDL reads the pad as USB on both, as it reads every pad that is not Bluetooth.
   usbip:hid 046D:CA03 version 0100 usage 0001:0004 product "MOMO Racing" bus USB
   wgi "Logitech MOMO" 046D:CA03 wired gamepad no buttons 10 axes 2 switches 0
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "MOMO Racing" 046D:CA03 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Logitech MOMO Racing" 046D:CA03 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
+  sdl "Logitech MOMO Racing" 046D:CA03 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
   chrome rawinput: MOMO Racing (Vendor: 046d Product: ca03)
 
 logitech-mx-anywhere-3s
@@ -1176,10 +1101,7 @@ logitech-speed-force-wireless
   umdf2:wgi "Speed Force Wireless" 046D:C29C wired gamepad no buttons 11 axes 3 switches 0
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 046D:C29C wired gamepad no buttons 11 axes 3 switches 0
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "Speed Force Wireless" 046D:C29C version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Logitech Speed Force Wireless" 046D:C29C version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "Logitech Speed Force Wireless" 046D:C29C version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: Speed Force Wireless (Vendor: 046d Product: c29c)
 
 logitech-unifying-receiver-keyboard
@@ -1227,10 +1149,7 @@ logitech-wingman-formula-gp
   umdf2:wgi "WingMan Formula GP" 046D:C20E wired gamepad no buttons 6 axes 2 switches 0
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 046D:C20E wired gamepad no buttons 6 axes 2 switches 0
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "WingMan Formula GP" 046D:C20E version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Logitech WingMan Formula GP" 046D:C20E version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "Logitech WingMan Formula GP" 046D:C20E version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: WingMan Formula GP (Vendor: 046d Product: c20e)
 
 microsoft-classic-intellimouse
@@ -1326,10 +1245,7 @@ nacon-bigben-ps4
   umdf2:wgi "Bigben Game Pad" 146B:0902 wired gamepad no buttons 13 axes 4 switches 1
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 146B:0902 wired gamepad no buttons 13 axes 4 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "Bigben Game Pad" 146B:0902 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Interactive Bigben Game Pad" 146B:0902 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "Interactive Bigben Game Pad" 146B:0902 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: Bigben Game Pad (Vendor: 146b Product: 0902)
 
 nicohood-arduino-gamepad
@@ -1341,10 +1257,7 @@ nicohood-arduino-gamepad
   umdf2:wgi "Arduino Leonardo" 2341:8036 wired gamepad no buttons 32 axes 6 switches 2
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 2341:8036 wired gamepad no buttons 32 axes 6 switches 2
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "Arduino Leonardo" 2341:8036 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "LLC Arduino Leonardo" 2341:8036 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "LLC Arduino Leonardo" 2341:8036 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: Arduino Leonardo (Vendor: 2341 Product: 8036)
 
 obins-anne-pro-2
@@ -1364,12 +1277,8 @@ p5general-activtor
   umdf2:wgi "P5General" 2B81:0101 wired gamepad no buttons 14 axes 6 switches 1
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 2B81:0101 wired gamepad no buttons 14 axes 6 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "P5General" 2B81:0101 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  umdf2:sdl "P5General" 2B81:0101 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Activtor P5General" 2B81:0101 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  usbip:sdl "Activtor P5General" 2B81:0101 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "Activtor P5General" 2B81:0101 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "Activtor P5General" 2B81:0101 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: P5General (Vendor: 2b81 Product: 0101)
 
 phoenixrc-pxrc
@@ -1381,10 +1290,7 @@ phoenixrc-pxrc
   umdf2:wgi "PXRC Flight Controller" 1781:0898 wired gamepad no buttons 0 axes 8 switches 0
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 1781:0898 wired gamepad no buttons 0 axes 8 switches 0
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "PXRC Flight Controller" 1781:0898 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "PhoenixRC PXRC Flight Controller" 1781:0898 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "PhoenixRC PXRC Flight Controller" 1781:0898 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: PXRC Flight Controller (Vendor: 1781 Product: 0898)
 
 ps-classic
@@ -1396,10 +1302,7 @@ ps-classic
   umdf2:wgi "Controller" 054C:0CDA wired gamepad no buttons 10 axes 2 switches 0
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 054C:0CDA wired gamepad no buttons 10 axes 2 switches 0
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "Controller" 054C:0CDA version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Sony Interactive Entertainment Controller" 054C:0CDA version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "Sony Interactive Entertainment Controller" 054C:0CDA version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: Controller (Vendor: 054c Product: 0cda)
 
 ps-move
@@ -1415,14 +1318,9 @@ ps-move
   umdf2:wgi "Motion Controller" 054C:03D5 wired gamepad no buttons 24 axes 4 switches 0
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 054C:03D5 wired gamepad no buttons 24 axes 4 switches 0
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "Motion Controller" 054C:03D5 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  umdf2:sdl "Motion Controller" 054C:03D5 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  umdf2:sdl "Motion Controller" 054C:03D5 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Sony Computer Entertainment Motion Controller" 054C:03D5 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  usbip:sdl "Sony Computer Entertainment Motion Controller" 054C:03D5 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  usbip:sdl "Sony Computer Entertainment Motion Controller" 054C:03D5 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "Sony Computer Entertainment Motion Controller" 054C:03D5 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "Sony Computer Entertainment Motion Controller" 054C:03D5 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "Sony Computer Entertainment Motion Controller" 054C:03D5 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: Motion Controller (Vendor: 054c Product: 03d5)
 
 ps3-alt-gamepad
@@ -1434,10 +1332,7 @@ ps3-alt-gamepad
   umdf2:wgi "Gamepad" 10C4:82C0 wired gamepad no buttons 13 axes 4 switches 1
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 10C4:82C0 wired gamepad no buttons 13 axes 4 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "Gamepad" 10C4:82C0 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Open Stick Community Gamepad" 10C4:82C0 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "Open Stick Community Gamepad" 10C4:82C0 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: Gamepad (Vendor: 10c4 Product: 82c0)
 
 ps3-remote
@@ -1446,10 +1341,7 @@ ps3-remote
   umdf2:wgi "BD Remote Control" 054C:0306 wired gamepad no buttons 24 axes 0 switches 0
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 054C:0306 wired gamepad no buttons 24 axes 0 switches 0
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "BD Remote Control" 054C:0306 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Sony BD Remote Control" 054C:0306 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "Sony BD Remote Control" 054C:0306 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: BD Remote Control (Vendor: 054c Product: 0306)
 
 pulsar-xlite-wireless
@@ -1591,10 +1483,7 @@ razer-panthera-ps4
   umdf2:wgi "Razer Panthera" 1532:0401 wired gamepad no buttons 14 axes 6 switches 1
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 1532:0401 wired gamepad no buttons 14 axes 6 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "Razer Panthera" 1532:0401 version 0100 bus USB driver h type 1 gamepad ps4/ps4 connection wired
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Inc. Razer Panthera" 1532:0401 version 0100 bus USB driver h type 1 gamepad ps4/ps4 connection wired
+  sdl "Inc. Razer Panthera" 1532:0401 version 0100 bus USB driver h type 1 gamepad ps4/ps4 connection wired
   chrome rawinput: Razer Panthera (Vendor: 1532 Product: 0401)
 
 razer-pro-type-ultra
@@ -1656,10 +1545,7 @@ retrolink-snes-0011
   umdf2:wgi "Gamepad" 0079:0011 wired gamepad no buttons 10 axes 2 switches 0
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 0079:0011 wired gamepad no buttons 10 axes 2 switches 0
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "Gamepad" 0079:0011 version 0000 bus USB driver 0x00 type 1 gamepad standard/standard connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "DragonRise Inc. Gamepad" 0079:0011 version 0000 bus USB driver 0x00 type 1 gamepad standard/standard connection unknown
+  sdl "DragonRise Inc. Gamepad" 0079:0011 version 0000 bus USB driver 0x00 type 1 gamepad standard/standard connection unknown
   chrome rawinput: Gamepad (STANDARD GAMEPAD Vendor: 0079 Product: 0011)
 
 royuan-gamakay-lk67
@@ -1689,10 +1575,7 @@ sega-astro-city-mini
   umdf2:wgi "6B Controller" 0CA3:0027 wired gamepad no buttons 10 axes 5 switches 0
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 0CA3:0027 wired gamepad no buttons 10 axes 5 switches 0
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "6B Controller" 0CA3:0027 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Sega 6B Controller" 0CA3:0027 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "Sega 6B Controller" 0CA3:0027 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: 6B Controller (Vendor: 0ca3 Product: 0027)
 
 sega-mega-drive-mini
@@ -1704,10 +1587,7 @@ sega-mega-drive-mini
   umdf2:wgi "MEGA DRIVE mini GAMEPAD" 0CA3:0024 wired gamepad no buttons 10 axes 5 switches 0
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 0CA3:0024 wired gamepad no buttons 10 axes 5 switches 0
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "MEGA DRIVE mini GAMEPAD" 0CA3:0024 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "SEGA CORP. MEGA DRIVE mini GAMEPAD" 0CA3:0024 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "SEGA CORP. MEGA DRIVE mini GAMEPAD" 0CA3:0024 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: MEGA DRIVE mini GAMEPAD (Vendor: 0ca3 Product: 0024)
 
 shanwan-gioteck-ps3
@@ -1719,10 +1599,7 @@ shanwan-gioteck-ps3
   umdf2:wgi "PS(R) Controller" 25F0:C131 wired gamepad no buttons 12 axes 4 switches 1
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 25F0:C131 wired gamepad no buttons 12 axes 4 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "PS(R) Controller" 25F0:C131 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "ShanWan PS(R) Controller" 25F0:C131 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "ShanWan PS(R) Controller" 25F0:C131 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: PS(R) Controller (Vendor: 25f0 Product: c131)
 
 sidewinder-force-feedback-2
@@ -1734,10 +1611,7 @@ sidewinder-force-feedback-2
   umdf2:wgi "SideWinder Force Feedback 2 Joystick" 045E:001B wired gamepad no buttons 8 axes 4 switches 1
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 045E:001B wired gamepad no buttons 8 axes 4 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "SideWinder Force Feedback 2 Joystick" 045E:001B version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Microsoft SideWinder Force Feedback 2 Joystick" 045E:001B version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "Microsoft SideWinder Force Feedback 2 Joystick" 045E:001B version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: SideWinder Force Feedback 2 Joystick (Vendor: 045e Product: 001b)
 
 sinput
@@ -1749,10 +1623,7 @@ sinput
   umdf2:wgi "SInput Gamepad" 2E8A:10C6 wired gamepad no buttons 32 axes 6 switches 0
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 2E8A:10C6 wired gamepad no buttons 32 axes 6 switches 0
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "SInput Gamepad" 2E8A:10C6 version 21BB bus USB driver h type 1 gamepad standard/standard connection wired
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "HHL SInput Gamepad" 2E8A:10C6 version 21BB bus USB driver h type 1 gamepad standard/standard connection wired
+  sdl "HHL SInput Gamepad" 2E8A:10C6 version 21BB bus USB driver h type 1 gamepad standard/standard connection wired
   chrome rawinput: SInput Gamepad (Vendor: 2e8a Product: 10c6)
 
 snes-nso
@@ -1785,10 +1656,7 @@ snk-neogeo-mini
   umdf2:wgi "Neo Geo Mini Pad" 20BC:5500 wired gamepad no buttons 15 axes 6 switches 1
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 20BC:5500 wired gamepad no buttons 15 axes 6 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "Neo Geo Mini Pad" 20BC:5500 version 0000 bus USB driver 0x00 type 1 gamepad ps3/ps3 connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "SNK Neo Geo Mini Pad" 20BC:5500 version 0000 bus USB driver 0x00 type 1 gamepad ps3/ps3 connection unknown
+  sdl "SNK Neo Geo Mini Pad" 20BC:5500 version 0000 bus USB driver 0x00 type 1 gamepad ps3/ps3 connection unknown
   chrome rawinput: Neo Geo Mini Pad (Vendor: 20bc Product: 5500)
 
 stadia-controller-bt
@@ -1843,10 +1711,7 @@ steam-deck
   umdf2:wgi "Steam Deck" 28DE:1205 wired gamepad no buttons 21 axes 6 switches 1
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 28DE:1205 wired gamepad no buttons 21 axes 6 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "Steam Deck" 28DE:1205 version 0000 bus USB driver 0x00 type 1 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Valve Software Steam Deck" 28DE:1205 version 0000 bus USB driver 0x00 type 1 gamepad no connection unknown
+  sdl "Valve Software Steam Deck" 28DE:1205 version 0000 bus USB driver 0x00 type 1 gamepad no connection unknown
   chrome rawinput: Steam Deck (Vendor: 28de Product: 1205)
 
 steam-deck-composite
@@ -1877,13 +1742,14 @@ steelseries-rival-600
 
 steelseries-srws1
   # A UMDF2 device sits on a root-enumerated node, which carries no USB compatible ID, so hidapi's rule names no bus there. SDL reads the pad as USB on both, as it reads every pad that is not Bluetooth.
-  umdf2:hid 1038:1410 version 0100 usage 0001:0008 product "SteelSeries SRW-S1" bus unknown
+  umdf2:hid 1038:1410 version 0100 usage 0001:0004 product "SteelSeries SRW-S1" bus unknown
   # A UMDF2 device sits on a root-enumerated node, which carries no USB compatible ID, so hidapi's rule names no bus there. SDL reads the pad as USB on both, as it reads every pad that is not Bluetooth.
-  usbip:hid 1038:1410 version 0100 usage 0001:0008 product "SteelSeries SRW-S1" bus USB
+  usbip:hid 1038:1410 version 0100 usage 0001:0004 product "SteelSeries SRW-S1" bus USB
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
-  umdf2:wgi "SteelSeries SRW-S1" 1038:1410 wired gamepad no buttons 17 axes 6 switches 1
+  umdf2:wgi "SteelSeries SRW-S1" 1038:1410 wired gamepad no buttons 17 axes 3 switches 1
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
-  usbip:wgi "HID-compliant device" 1038:1410 wired gamepad no buttons 17 axes 6 switches 1
+  usbip:wgi "HID-compliant game controller" 1038:1410 wired gamepad no buttons 17 axes 3 switches 1
+  sdl "SteelSeries SRW-S1" 1038:1410 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: SteelSeries SRW-S1 (Vendor: 1038 Product: 1410)
 
 switch-pro
@@ -1950,31 +1816,20 @@ thrustmaster-t-flight-hotas-4
   umdf2:wgi "T.Flight Hotas 4" 044F:B67B wired gamepad no buttons 14 axes 6 switches 1
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 044F:B67B wired gamepad no buttons 14 axes 6 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "T.Flight Hotas 4" 044F:B67B version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  umdf2:sdl "T.Flight Hotas 4" 044F:B67B version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Thrustmaster T.Flight Hotas 4" 044F:B67B version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  usbip:sdl "Thrustmaster T.Flight Hotas 4" 044F:B67B version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "Thrustmaster T.Flight Hotas 4" 044F:B67B version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "Thrustmaster T.Flight Hotas 4" 044F:B67B version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: T.Flight Hotas 4 (Vendor: 044f Product: b67b)
 
 thrustmaster-t-flight-hotas-one
   # A UMDF2 device sits on a root-enumerated node, which carries no USB compatible ID, so hidapi's rule names no bus there. SDL reads the pad as USB on both, as it reads every pad that is not Bluetooth.
-  umdf2:hid 044F:B68D version 0100 usage 0001:0005 product "T.Flight Hotas One" bus unknown
-  umdf2:hid 044F:B68D version 0100 usage FFF0:0040 product "T.Flight Hotas One" bus unknown
+  umdf2:hid 044F:B68D version 0100 usage 0001:0004 product "T.Flight Hotas One" bus unknown
   # A UMDF2 device sits on a root-enumerated node, which carries no USB compatible ID, so hidapi's rule names no bus there. SDL reads the pad as USB on both, as it reads every pad that is not Bluetooth.
-  usbip:hid 044F:B68D version 0100 usage 0001:0005 product "T.Flight Hotas One" bus USB
-  usbip:hid 044F:B68D version 0100 usage FFF0:0040 product "T.Flight Hotas One" bus USB
+  usbip:hid 044F:B68D version 0100 usage 0001:0004 product "T.Flight Hotas One" bus USB
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
-  umdf2:wgi "T.Flight Hotas One" 044F:B68D wired gamepad no buttons 14 axes 6 switches 1
+  umdf2:wgi "T.Flight Hotas One" 044F:B68D wired gamepad no buttons 15 axes 8 switches 1
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
-  usbip:wgi "HID-compliant game controller" 044F:B68D wired gamepad no buttons 14 axes 6 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "T.Flight Hotas One" 044F:B68D version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  umdf2:sdl "T.Flight Hotas One" 044F:B68D version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Thrustmaster T.Flight Hotas One" 044F:B68D version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  usbip:sdl "Thrustmaster T.Flight Hotas One" 044F:B68D version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  usbip:wgi "HID-compliant game controller" 044F:B68D wired gamepad no buttons 15 axes 8 switches 1
+  sdl "Thrustmaster T.Flight Hotas One" 044F:B68D version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: T.Flight Hotas One (Vendor: 044f Product: b68d)
 
 thrustmaster-t-rudder-pedals
@@ -1986,10 +1841,7 @@ thrustmaster-t-rudder-pedals
   umdf2:wgi "T-Rudder Pedals" 044F:B679 wired gamepad no buttons 0 axes 3 switches 0
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 044F:B679 wired gamepad no buttons 0 axes 3 switches 0
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "T-Rudder Pedals" 044F:B679 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Thrustmaster T-Rudder Pedals" 044F:B679 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "Thrustmaster T-Rudder Pedals" 044F:B679 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: T-Rudder Pedals (Vendor: 044f Product: b679)
 
 thrustmaster-t150
@@ -1998,10 +1850,7 @@ thrustmaster-t150
   # A UMDF2 device sits on a root-enumerated node, which carries no USB compatible ID, so hidapi's rule names no bus there. SDL reads the pad as USB on both, as it reads every pad that is not Bluetooth.
   usbip:hid 044F:B677 version 0100 usage 0001:0004 product "T150 Racing Wheel" bus USB
   wgi "Thrustmaster T150" 044F:B677 wired gamepad no buttons 13 axes 4 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "T150 Racing Wheel" 044F:B677 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Thrustmaster T150 Racing Wheel" 044F:B677 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
+  sdl "Thrustmaster T150 Racing Wheel" 044F:B677 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
   chrome rawinput: T150 Racing Wheel (Vendor: 044f Product: b677)
 
 thrustmaster-t16000m
@@ -2013,10 +1862,7 @@ thrustmaster-t16000m
   umdf2:wgi "T.16000M Joystick" 044F:B10A wired gamepad no buttons 16 axes 4 switches 1
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 044F:B10A wired gamepad no buttons 16 axes 4 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "T.16000M Joystick" 044F:B10A version 0000 bus USB driver 0x00 type 4 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Thrustmaster T.16000M Joystick" 044F:B10A version 0000 bus USB driver 0x00 type 4 gamepad no connection unknown
+  sdl "Thrustmaster T.16000M Joystick" 044F:B10A version 0000 bus USB driver 0x00 type 4 gamepad no connection unknown
   chrome rawinput: T.16000M Joystick (Vendor: 044f Product: b10a)
 
 thrustmaster-t248
@@ -2087,12 +1933,8 @@ thrustmaster-t80
   umdf2:wgi "T80 Racing Wheel" 044F:B668 wired gamepad no buttons 14 axes 6 switches 1
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 044F:B668 wired gamepad no buttons 14 axes 6 switches 1
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "T80 Racing Wheel" 044F:B668 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  umdf2:sdl "T80 Racing Wheel" 044F:B668 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Thrustmaster T80 Racing Wheel" 044F:B668 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  usbip:sdl "Thrustmaster T80 Racing Wheel" 044F:B668 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "Thrustmaster T80 Racing Wheel" 044F:B668 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "Thrustmaster T80 Racing Wheel" 044F:B668 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: T80 Racing Wheel (Vendor: 044f Product: b668)
 
 thrustmaster-th8a-shifter
@@ -2206,10 +2048,7 @@ vrs-dfp-pedals
   umdf2:wgi "DirectForce Pro Pedals" 0483:A3BE wired gamepad no buttons 0 axes 3 switches 0
   # On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps Windows' own description, and Windows.Gaming.Input reads that name.
   usbip:wgi "HID-compliant game controller" 0483:A3BE wired gamepad no buttons 0 axes 3 switches 0
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  umdf2:sdl "DirectForce Pro Pedals" 0483:A3BE version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
-  # The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.
-  usbip:sdl "Virtual Racing School DirectForce Pro Pedals" 0483:A3BE version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
+  sdl "Virtual Racing School DirectForce Pro Pedals" 0483:A3BE version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: DirectForce Pro Pedals (Vendor: 0483 Product: a3be)
 
 xbox-360-arcade-stick

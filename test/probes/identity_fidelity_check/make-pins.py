@@ -67,8 +67,6 @@ REASON = {
            "names no bus there. SDL reads the pad as USB on both, as it reads every pad that is not Bluetooth.",
     'wginame': "On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps "
                "Windows' own description, and Windows.Gaming.Input reads that name.",
-    'sdlname': "The UMDF2 driver answers a manufacturer string request with the product string, so SDL builds the "
-               "name from the product alone. On USB/IP the device serves its manufacturer string, as the real one does.",
     'xbox360': "On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID "
                "version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB "
                "companion answers XInput and the HID device is HIDMaestro's own.",
@@ -124,9 +122,6 @@ def classify(pid, reader, va, vb):
     if reader == 'wgi':
         if sorted(unquoted(x) for x in va) == sorted(unquoted(x) for x in vb):
             return 'wginame'
-    if reader == 'sdl':
-        if sorted(unquoted(x) for x in va) == sorted(unquoted(x) for x in vb):
-            return 'sdlname'
     if reader == 'chrome':
         return 'chrome'
     return None

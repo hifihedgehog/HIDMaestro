@@ -381,6 +381,13 @@ typedef struct _DEVICE_CONTEXT {
     WCHAR   ProductString[128];
     ULONG   ProductStringBytes; /* size in bytes including null terminator */
 
+    /* Manufacturer string (returned on IOCTL_HID_GET_STRING / HID_STRING_ID_IMANUFACTURER).
+     * Empty for a profile without one. ManufacturerStringKnown is FALSE for a
+     * controller of an SDK before 2.4.4, which writes no value for it. */
+    WCHAR   ManufacturerString[128];
+    ULONG   ManufacturerStringBytes; /* size in bytes including null terminator */
+    BOOLEAN ManufacturerStringKnown;
+
     /* Serial number string (returned on IOCTL_HID_GET_STRING / HID_STRING_ID_ISERIALNUMBER).
      * Built per-instance from ControllerIndex so SDL3/HIDAPI/PadForge can
      * disambiguate two virtual controllers that share VID/PID/ProductString

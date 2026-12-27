@@ -874,6 +874,52 @@ RequestCopyFromBuffer(
 }
 
 /* ================================================================== */
+/*  The device's strings                                               */
+/* ================================================================== */
+
+/* The numbers of the three strings, those the SDK gives them in a USB/IP
+ * device's descriptor (UsbPresentation.cs). */
+#define DEVICE_STRING_MANUFACTURER 1
+#define DEVICE_STRING_PRODUCT      2
+#define DEVICE_STRING_SERIAL       3
+
+/* Which string a request of the HID class names: the low 16 bits of its
+ * input, 0 when it has none. The high 16 bits are the language. */
+static ULONG
+RequestStringId(_In_ WDFREQUEST Request)
+{
+    PVOID  inBuf = NULL;
+    size_t inBufSize = 0;
+    if (!NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, sizeof(ULONG), &inBuf, &inBufSize)))
+        return 0;
+    return *(ULONG *)inBuf & 0xFFFF;
+}
+
+/* Copies one of the device's strings to a request.
+ *
+ * The serial is unique per controller, built from ControllerIndex. Without
+ * this, two virtual controllers that share VID/PID/ProductString (e.g. two
+ * DualSense) get bucketed as one device by SDL3/HIDAPI's hid_enumerate,
+ * which uses the serial string as the disambiguator. PadForge has the same
+ * problem.
+ *
+ * The manufacturer's is the profile's. The request fails when the profile
+ * has none, as it fails on a device whose descriptor names no manufacturer
+ * string. A controller of an SDK before 2.4.4 has no value for it and gets
+ * the product string, as it always did. */
+static NTSTATUS
+AnswerString(_In_ WDFREQUEST Request, _In_ PDEVICE_CONTEXT ctx, _In_ ULONG which)
+{
+    if (which == DEVICE_STRING_SERIAL && ctx->SerialStringBytes > 0)
+        return RequestCopyFromBuffer(Request, ctx->SerialString, ctx->SerialStringBytes);
+    if (which == DEVICE_STRING_MANUFACTURER && ctx->ManufacturerStringKnown)
+        return ctx->ManufacturerString[0] == 0
+            ? STATUS_INVALID_PARAMETER
+            : RequestCopyFromBuffer(Request, ctx->ManufacturerString, ctx->ManufacturerStringBytes);
+    return RequestCopyFromBuffer(Request, ctx->ProductString, ctx->ProductStringBytes);
+}
+
+/* ================================================================== */
 /*  Registry: read descriptor + VID/PID at device init                 */
 /* ================================================================== */
 
@@ -960,6 +1006,22 @@ ReadConfigFromRegistry(
         if (result == ERROR_SUCCESS && regType == REG_SZ && strSize > 0) {
             RtlCopyMemory(ctx->ProductString, strBuf, strSize);
             ctx->ProductStringBytes = strSize;
+        }
+    }
+
+    /* Read ManufacturerString (REG_SZ). The last character stays free, so
+     * the string ends with a null whatever the value holds. */
+    {
+        WCHAR strBuf[ARRAYSIZE(ctx->ManufacturerString)] = { 0 };
+        DWORD strSize = sizeof(strBuf) - sizeof(WCHAR);
+        result = RegQueryValueExW(hKey, L"ManufacturerString", NULL,
+                                  &regType, (LPBYTE)strBuf, &strSize);
+        if (result == ERROR_SUCCESS && regType == REG_SZ) {
+            ULONG length = 0;
+            while (strBuf[length] != 0) length++;
+            RtlCopyMemory(ctx->ManufacturerString, strBuf, sizeof(strBuf));
+            ctx->ManufacturerStringBytes = (length + 1) * sizeof(WCHAR);
+            ctx->ManufacturerStringKnown = TRUE;
         }
     }
 
@@ -3424,49 +3486,33 @@ EvtIoDeviceControl(
     case IOCTL_HID_GET_STRING: {
         /*
          * The input buffer's low 16 bits identify which device-level string
-         * the HID class wants. The values aren't the documented HID_STRING_ID_*
-         * constants from the WDK headers (1/2/3): under MsHidUmdf the HID
-         * class actually sends 14/15/16 for manufacturer/product/serial. Both
-         * the constant-form and the actual-observed-form are accepted in case
-         * the mapping changes between Windows versions.
-         *
-         * For SERIAL (16 or 3) we return a UNIQUE per-instance serial built
-         * from ControllerIndex. Without this, two virtual controllers that
-         * share VID/PID/ProductString (e.g. 2× DualSense) get bucketed as
-         * one device by SDL3/HIDAPI's hid_enumerate, which uses the serial
-         * string as the disambiguator. PadForge has the same problem.
-         *
-         * For all other string IDs we return the product string: that's
-         * what joy.cpl and games display.
+         * the HID class wants: 14, 15 and 16 for manufacturer, product and
+         * serial (HID_STRING_ID_* in hidport.h). 1 and 3, the numbers those
+         * strings have on a USB device, are taken too. For any other ID we
+         * return the product string: that's what joy.cpl and games display.
          */
-        PVOID  inBuf = NULL;
-        size_t inBufSize = 0;
-        ULONG  stringId = 0;
-
-        if (NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, sizeof(ULONG), &inBuf, &inBufSize))) {
-            stringId = *(ULONG*)inBuf & 0xFFFF;
-        }
-
-        BOOLEAN isSerial = (stringId == 16 || stringId == 3 /* HID_STRING_ID_ISERIALNUMBER */);
-        if (isSerial && ctx->SerialStringBytes > 0) {
-            status = RequestCopyFromBuffer(Request,
-                ctx->SerialString, ctx->SerialStringBytes);
-        } else {
-            status = RequestCopyFromBuffer(Request,
-                ctx->ProductString, ctx->ProductStringBytes);
-        }
+        ULONG stringId = RequestStringId(Request);
+        if (stringId >= 14 && stringId <= 16) stringId -= 13;
+        status = AnswerString(Request, ctx,
+            (stringId == DEVICE_STRING_MANUFACTURER || stringId == DEVICE_STRING_SERIAL)
+                ? stringId : DEVICE_STRING_PRODUCT);
         break;
     }
 
     case IOCTL_HID_GET_INDEXED_STRING: {
-        /* IOCTL_HID_GET_INDEXED_STRING is for raw HID descriptor string
-         * indices (the iManufacturer/iProduct/iSerialNumber fields in the
-         * HID device descriptor). Our descriptor doesn't declare any string
-         * indices, so this path is rarely hit; HidClass routes the named
-         * string queries through IOCTL_HID_GET_STRING instead, where we
-         * handle the per-instance serial. Fall back to ProductString. */
-        status = RequestCopyFromBuffer(Request,
-            ctx->ProductString, ctx->ProductStringBytes);
+        /* A string by its index in the USB device descriptor. The HID class
+         * routes the named string queries through IOCTL_HID_GET_STRING, so
+         * only a program that asks for an index gets here. The three strings
+         * have the numbers the SDK gives them on a USB/IP device, and an
+         * index without a string fails, as a USB device stalls it. A
+         * controller of an SDK before 2.4.4 gets the product string for
+         * every index, as it always did. */
+        ULONG index = RequestStringId(Request);
+        if (!ctx->ManufacturerStringKnown)
+            index = DEVICE_STRING_PRODUCT;
+        status = (index >= DEVICE_STRING_MANUFACTURER && index <= DEVICE_STRING_SERIAL)
+            ? AnswerString(Request, ctx, index)
+            : STATUS_INVALID_PARAMETER;
         break;
     }
 
