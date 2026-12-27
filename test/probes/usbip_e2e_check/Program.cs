@@ -79,6 +79,10 @@ internal static partial class Program
         int offline = Array.IndexOf(argv, "--offline");
         if (offline >= 0)
             return Offline(offline + 1 < argv.Length ? argv[offline + 1] : null);
+        // --plugout [cycles]: plug-outs under load and a dropped connection.
+        int plugout = Array.IndexOf(argv, "--plugout");
+        if (plugout >= 0)
+            return PlugoutLive(plugout + 1 < argv.Length && int.TryParse(argv[plugout + 1], out int cycles) ? cycles : 20);
 
         Console.WriteLine("=== USB/IP backend end-to-end (issue #39) ===");
 
