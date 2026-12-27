@@ -90,6 +90,7 @@ internal static class XInputPresentation
         {
             if (x.Capabilities.Vid != null) _ = ParseId(x.Capabilities.Vid, Where("capabilities.vid"));
             if (x.Capabilities.Pid != null) _ = ParseId(x.Capabilities.Pid, Where("capabilities.pid"));
+            if (x.Capabilities.Revision != null) _ = ParseId(x.Capabilities.Revision, Where("capabilities.revision"), "revision");
         }
     }
 
@@ -152,14 +153,15 @@ internal static class XInputPresentation
         return (type, level);
     }
 
-    /// <summary>A vendor or product ID written as hex, <c>"0x045E"</c>, at
-    /// the JSON path <paramref name="path"/>.</summary>
-    internal static ushort ParseId(string s, string path)
+    /// <summary>A vendor or product ID, or the <paramref name="what"/> the
+    /// refusal names, written as hex, <c>"0x045E"</c>, at the JSON path
+    /// <paramref name="path"/>.</summary>
+    internal static ushort ParseId(string s, string path, string what = "ID")
     {
         string digits = s.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? s.Substring(2) : s;
         if (digits.Length is < 1 or > 4
             || !ushort.TryParse(digits, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out ushort v))
-            throw new ProfileDefectException(path, $"is \"{s}\", not a hex ID of one to four digits.");
+            throw new ProfileDefectException(path, $"is \"{s}\", not a hex {what} of one to four digits.");
         return v;
     }
 }

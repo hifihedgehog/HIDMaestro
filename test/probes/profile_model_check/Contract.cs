@@ -333,9 +333,10 @@ internal static class Contract
 
     /// <summary>The HID device's attributes reach the values the driver
     /// reads for IOCTL_HID_GET_DEVICE_ATTRIBUTES and IOCTL_HID_GET_STRING:
-    /// xbox-one-s's hidPid, hidVersionNumber and hidProductString, a profile
-    /// without them its pid, versionNumber and productString, and a builder
-    /// copy given another PID none of its source's.</summary>
+    /// xbox-one-s's hidPid, hidVersionNumber and hidProductString, the ten
+    /// Xbox 360 profiles' version 0, a profile without them its pid,
+    /// versionNumber and productString, and a builder copy given another PID
+    /// none of its source's but the version of a pad xusb22 would drive.</summary>
     static void HidAttributes(Checks c, HMContext ctx)
     {
         static (int? Vid, int? Pid, int? Version, string? Product) Read(int index)
@@ -353,14 +354,37 @@ internal static class Contract
             return (r == (0x045E, 0x02FF, 0, "Controller (Xbox One For Windows)") && pad.ProductId == 0x02EA && pad.HidProductId == 0x02FF,
                     $"{r.Vid:X4}:{r.Pid:X4} version {r.Version:X4} \"{r.Product}\", profile pid {pad.ProductId:X4}");
         });
-        c.Run("xbox-360-wired at index 3: its own pid, versionNumber and productString", () =>
+        c.Run("the ten Xbox 360 profiles at index 3: VersionNumber 0, the HID device xusb22 makes, with their own pid and productString", () =>
         {
-            var x = ctx.GetProfile("xbox-360-wired")!;
+            var wrong = new List<string>();
+            int read = 0;
+            foreach (var x in ctx.AllProfiles.Where(p => p.Inner.RequiresXusbCompanion))
+            {
+                Write(x.Inner, 3, DeviceIdentity.ForIndex(3));
+                var r = Read(3);
+                DeviceOrchestrator.DeleteInstanceConfig(3);
+                read++;
+                if (x.Inner.HidPid != null || r != (x.VendorId, x.ProductId, 0, x.ProductString))
+                    wrong.Add($"{x.Id} {r.Vid:X4}:{r.Pid:X4} version {r.Version:X4} \"{r.Product}\"");
+            }
+            return (read == 10 && wrong.Count == 0, wrong.Count == 0 ? $"{read} read" : string.Join(", ", wrong));
+        });
+        c.Run("dualshock-4-v2 at index 3, which gives no HID attributes: its own pid, versionNumber and productString", () =>
+        {
+            var x = ctx.GetProfile("dualshock-4-v2")!;
             Write(x.Inner, 3, DeviceIdentity.ForIndex(3));
             var r = Read(3);
             DeviceOrchestrator.DeleteInstanceConfig(3);
-            return (x.Inner.HidPid == null && r == (x.VendorId, x.ProductId, x.Inner.VersionNumber ?? 0x0100, x.ProductString),
+            return (x.Inner.HidPid == null && x.Inner.HidVersionNumber == null
+                    && r == (x.VendorId, x.ProductId, x.Inner.VersionNumber ?? 0x0100, x.ProductString),
                     $"{r.Vid:X4}:{r.Pid:X4} version {r.Version:X4} \"{r.Product}\"");
+        });
+        c.Run("a builder copy of xbox-360-wired given another PID keeps version 0, as xusb22 gives any pad's HID device, and a version set on the builder wins", () =>
+        {
+            var x = ctx.GetProfile("xbox-360-wired")!;
+            var moved = new HMProfileBuilder().FromProfile(x).Vid(0x0E6F).Pid(0x0213).Build().Inner;
+            var set = new HMProfileBuilder().FromProfile(x).Vid(0x0E6F).Pid(0x0213).HidVersionNumber(0x0102).Build().Inner;
+            return (moved.HidVersionNumber == 0 && set.HidVersionNumber == 0x0102, $"moved {moved.HidVersionNumber}, set {set.HidVersionNumber:X4}");
         });
         c.Run("a builder copy of xbox-one-s keeps the three, one given another PID drops them, and one that sets HidPid keeps its own", () =>
         {

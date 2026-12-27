@@ -320,9 +320,13 @@
             "flags": {
               "type": "array",
               "items": { "enum": [ "ffb", "wireless", "voice", "pmd", "noNavigation" ] }
+            },
+            "revision": {
+              "type": "string",
+              "description": "The device revision, hex: a wired pad's bcdDevice, or the revision a wireless pad gives its receiver, as xusb22 reports it. XInputGetCapabilitiesEx returns it, and SDL's XInput driver puts it in the pad's GUID. Default 0x0114, the retail wired pad's."
             }
           },
-          "description": "The IDs and flags of the 36-byte GET_CAPABILITIES reply, when they differ from the HID child's and the block's."
+          "description": "The IDs, flags and revision of the 36-byte GET_CAPABILITIES reply, when they differ from the HID child's, the block's and the wired pad's."
         }
       }
     },
@@ -348,7 +352,7 @@
       ],
       "minimum": 0,
       "maximum": 65535,
-      "description": "The version the HID device reports in its attributes with hidPid, 0 for the HID device Windows' GIP driver makes. The UMDF2 driver reports it. On USB/IP Windows' own drivers make the HID device and give it its version, so the key does nothing there. Null means versionNumber."
+      "description": "The version the HID device reports in its attributes when it differs from the device's: 0 for the HID devices Windows' GIP driver and its Xbox 360 driver, xusb22, make. The UMDF2 driver reports it. On USB/IP Windows' own drivers make the HID device and give it its version, so the key does nothing there. Null means versionNumber."
     },
     "hidProductString": {
       "type": [

@@ -57,6 +57,7 @@ internal static class XusbAnswers
         ["information.pid"] = 2,
         ["capabilities.vid"] = 2,
         ["capabilities.pid"] = 2,
+        ["capabilities.revision"] = 2,
         ["battery.type"] = 1,
         ["battery.level"] = 1,
         ["controllerIndex"] = 1,
@@ -67,9 +68,10 @@ internal static class XusbAnswers
                                           (int At, string Value)[] Fields);
 
     /// <summary>A model, parsed and checked once: its answers and the
-    /// values a profile's block leaves out.</summary>
+    /// values a profile's block leaves out. <c>Revision</c> is null in a
+    /// model whose answers carry none.</summary>
     internal sealed record CompiledModel(string Id, CompiledAnswer[] Answers, byte SubType, ushort Flags,
-                                         byte BatteryType, byte BatteryLevel);
+                                         byte BatteryType, byte BatteryLevel, ushort? Revision);
 
     static readonly Lazy<CompiledModel> s_model = new(() => LoadModel(ModelResourceName));
 
@@ -119,6 +121,8 @@ internal static class XusbAnswers
         var (batteryType, batteryLevel) = XInputPresentation.BatteryBytes(id, d, root + ".defaults");
         if (batteryType == null || batteryLevel == null)
             throw new InvalidOperationException($"{source}: {root}.defaults.battery needs a type and a level.");
+        ushort? revision = d.Capabilities?.Revision is { } rev
+            ? XInputPresentation.ParseId(rev, root + ".defaults.capabilities.revision", "revision") : null;
 
         var answers = model.Answers ?? throw new InvalidOperationException($"{source}: {root}.answers is missing.");
         var compiled = new CompiledAnswer[answers.Count];
@@ -160,12 +164,14 @@ internal static class XusbAnswers
             }
             compiled[i] = new CompiledAnswer(ioctl, (ushort)a.MinOutput, mode, template, fields);
         }
+        if (revision == null && compiled.Any(c => c.Fields.Any(f => f.Value == "capabilities.revision")))
+            throw new InvalidOperationException($"{source}: {root}.defaults.capabilities.revision is missing, and an answer carries it.");
         if (compiled.Length > MaxEntries)
             throw new InvalidOperationException($"{source}: {compiled.Length} answers, past the companion's {MaxEntries}.");
         int blob = HeaderSize + compiled.Length * EntrySize + compiled.Sum(c => c.Template.Length);
         if (blob > MaxBlob)
             throw new InvalidOperationException($"{source}: {root}.answers make a blob of {blob} bytes, past the companion's {MaxBlob}.");
-        return new CompiledModel(id, compiled, subType, flags, batteryType.Value, batteryLevel.Value);
+        return new CompiledModel(id, compiled, subType, flags, batteryType.Value, batteryLevel.Value, revision);
     }
 
     /// <summary>The blob for <paramref name="profile"/> at transport index
@@ -190,6 +196,8 @@ internal static class XusbAnswers
         ushort capVid = profile.VendorId, capPid = profile.ProductId;
         if (x.Capabilities?.Vid is { } cv) capVid = XInputPresentation.ParseId(cv, "$.xinput.capabilities.vid");
         if (x.Capabilities?.Pid is { } cp) capPid = XInputPresentation.ParseId(cp, "$.xinput.capabilities.pid");
+        ushort? revision = x.Capabilities?.Revision is { } cr
+            ? XInputPresentation.ParseId(cr, "$.xinput.capabilities.revision", "revision") : m.Revision;
 
         uint ValueOf(string name) => name switch
         {
@@ -199,6 +207,7 @@ internal static class XusbAnswers
             "information.pid" => infoPid,
             "capabilities.vid" => capVid,
             "capabilities.pid" => capPid,
+            "capabilities.revision" when revision is { } r => r,
             "battery.type" => batteryType ?? m.BatteryType,
             "battery.level" => batteryLevel ?? m.BatteryLevel,
             "controllerIndex" => (uint)controllerIndex,

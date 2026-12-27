@@ -193,8 +193,32 @@ internal static class Program
         var model = XusbAnswers.Model;
         Check("XUSB model: the catalog's model gives five answers and the wired gamepad's defaults",
               model.Id == "xusb-companion" && model.Answers.Length == 5 && model.SubType == 0x01
-              && model.Flags == 0x000C && model.BatteryType == 0x01 && model.BatteryLevel == 0x03,
-              $"{model.Id} {model.Answers.Length} {model.SubType} 0x{model.Flags:X4} {model.BatteryType} {model.BatteryLevel}");
+              && model.Flags == 0x000C && model.BatteryType == 0x01 && model.BatteryLevel == 0x03 && model.Revision == 0x0114,
+              $"{model.Id} {model.Answers.Length} {model.SubType} 0x{model.Flags:X4} {model.BatteryType} {model.BatteryLevel} 0x{model.Revision:X4}");
+
+        // What xusb22 reports for the same pad on the USB/IP backend, where
+        // Windows' own driver makes the HID device: HID version 0, and in
+        // the 36-byte capability reply the revision of the device the
+        // profile presents there, 0x0114 for the wired pad's bcdDevice and
+        // 0x0005 for the pad behind the receiver.
+        foreach (var p in ctx.AllProfiles.Where(p => p.Inner.RequiresXusbCompanion))
+        {
+            byte[] blob = XusbAnswers.Compile(p.Inner, 0)!;
+            var function = HIDMaestro.Internal.Usbip.XusbFunction.For(p.Inner);
+            // The pad behind the receiver gives its revision in bytes 14 and
+            // 15 of its link control packet, type 0x0F, high byte first.
+            byte[]? link = function.StartMessages.Select(m => m.Template).FirstOrDefault(m => m.Length > 15 && m[1] == 0x0F);
+            int want = link != null ? link[14] << 8 | link[15] : function.DeviceDescriptor[12] | (function.DeviceDescriptor[13] << 8);
+            int at = BitConverter.ToInt32(blob, 8) * XusbAnswers.EntrySize + XusbAnswers.HeaderSize, got = -1;
+            for (int e = 0; e < BitConverter.ToInt32(blob, 8); e++)
+            {
+                int entry = XusbAnswers.HeaderSize + e * XusbAnswers.EntrySize;
+                if (BitConverter.ToUInt32(blob, entry) == 0x8000E004 && BitConverter.ToUInt16(blob, entry + 4) == 36)
+                    got = BitConverter.ToUInt16(blob, at + BitConverter.ToUInt16(blob, entry + 8) + 10);
+            }
+            Check($"{p.Id}: the companion's revision is the one its USB device gives xusb22, 0x{want:X4}", got == want, $"0x{got:X4}");
+            Check($"{p.Id}: the HID device's version is 0, as xusb22 makes it", p.Inner.HidVersionNumber == 0, $"{p.Inner.HidVersionNumber}");
+        }
         XusbModelSpec Bad(Action<XusbModelSpec> change)
         {
             var f = new XusbModelSpec
@@ -222,6 +246,8 @@ internal static class Program
             ("a control code not in hex", f => f.Answers![0].Ioctl = "32768", "$.xusbAnswers.answers[0].ioctl"),
             ("defaults with no subtype", f => f.Defaults!.SubType = null, "$.xusbAnswers.defaults.subType"),
             ("defaults with no battery level", f => f.Defaults!.Battery!.Level = null, "$.xusbAnswers.defaults.battery"),
+            ("a revision field with no default revision", f => f.Answers![0].Fields![0].Value = "capabilities.revision", "$.xusbAnswers.defaults.capabilities.revision"),
+            ("a default revision that is not hex", f => f.Defaults!.Capabilities = new XInputCapabilitiesSpec { Revision = "1.14" }, "$.xusbAnswers.defaults.capabilities.revision"),
             ("answers past the companion's 512-byte blob", f => f.Answers = Enumerable.Range(0, 7)
                 .Select(_ => new XusbAnswerSpec { Ioctl = "0x80006000", Mode = "exact", Bytes = "00", Size = 64 }).ToList(), "$.xusbAnswers.answers make a blob"),
         })

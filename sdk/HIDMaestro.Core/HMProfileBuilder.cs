@@ -389,12 +389,17 @@ public sealed class HMProfileBuilder
     /// <see cref="HidProductString"/>) while its VID and PID stay the
     /// source's. A copy given another VID or PID drops all three unless one
     /// of them is set on this builder, since they describe the source
-    /// device's HID device.</para></summary>
+    /// device's HID device. The version of a profile that reaches XInput
+    /// through the XUSB companion stays: Windows' Xbox 360 driver, xusb22,
+    /// makes every such pad's HID device with version 0, whatever its
+    /// IDs.</para></summary>
     public HMProfileBuilder HidPid(ushort? pid) { _hidPid = pid; _hidAttributesSet = true; return this; }
 
-    /// <summary>Set the version the HID device reports with
-    /// <see cref="HidPid"/>, as the profile's <c>hidVersionNumber</c>. Null
-    /// reports the profile's version. A copy keeps its source's as
+    /// <summary>Set the version the HID device reports in its attributes, as
+    /// the profile's <c>hidVersionNumber</c>, when it differs from the
+    /// device's: 0 for the HID device Windows makes of an Xbox 360 pad and
+    /// of a wired Xbox One or Series pad. Null reports the profile's
+    /// version. A copy keeps its source's as
     /// <see cref="HidPid"/> describes.</summary>
     public HMProfileBuilder HidVersionNumber(ushort? version) { _hidVersionNumber = version; _hidAttributesSet = true; return this; }
 
@@ -569,11 +574,12 @@ public sealed class HMProfileBuilder
         inner.DriverPid = _driverPid;
         // The HID device's attributes describe the source device's HID
         // device: a copy given another VID or PID keeps them only when this
-        // builder set one of them (HidPid).
+        // builder set one of them (HidPid). A pad on the XUSB companion
+        // keeps its version, the one xusb22 gives any pad's HID device.
         bool otherIdentity = _copy != null && (_vid != _copy.VendorId || _pid != _copy.ProductId);
         bool keepHid = _hidAttributesSet || !otherIdentity;
         inner.HidPid = keepHid && _hidPid is { } hidPid ? $"0x{hidPid:X4}" : null;
-        inner.HidVersionNumber = keepHid ? _hidVersionNumber : null;
+        inner.HidVersionNumber = keepHid || _xinput?.Via == XInputSpec.ViaXusbCompanion ? _hidVersionNumber : null;
         inner.HidProductString = keepHid ? _hidProductString : null;
         inner.FeatureStubs = _featureStubs == null ? null : CopyOf(_featureStubs);
         inner.ValueSources = _valueSources == null ? null : CopyOf(_valueSources);

@@ -1,12 +1,13 @@
 {
-  "comment": "The answers an XUSB companion gives, as data, in xusbAnswers: the four replies the companion served from its own code before v2.0.0 (companion.c:834-1039 at 9bd6279), a wired gamepad's. Each answer is its bytes, zero-filled to size, with the profile's resolved xinput values written at the offsets fields names. The layouts are xinput1_4's as OpenXInput reads them (OpenXinput.cpp:238-283 at 6af3c14): GamepadCapabilities0101 for the 24-byte reply and GamepadCapabilities0102 for the 36-byte one. xusbAnswers.defaults are the values a profile's xinput block leaves out. The model fills no group of a profile's device model: every XUSB companion serves it.",
+  "comment": "The answers an XUSB companion gives, as data, in xusbAnswers: the four replies the companion served from its own code before v2.0.0 (companion.c:834-1039 at 9bd6279), a wired gamepad's. Each answer is its bytes, zero-filled to size, with the profile's resolved xinput values written at the offsets fields names. The layouts are xinput1_4's as OpenXInput reads them (OpenXinput.cpp:238-283 at 6af3c14): GamepadCapabilities0101 for the 24-byte reply and GamepadCapabilities0102 for the 36-byte one. xusbAnswers.defaults are the values a profile's xinput block leaves out. The default revision is 0x0114, the bcdDevice of the retail wired pad the wired function below presents, which xusb22 puts at offset 10 of the 36-byte reply. The companion gave 0x0110 there before 2.4.4. The model fills no group of a profile's device model: every XUSB companion serves it.",
   "id": "xusb-companion",
   "xusbAnswers": {
     "defaults": {
       "via": "xusbCompanion",
       "subType": "gamepad",
       "flags": [ "voice", "pmd" ],
-      "battery": { "type": "wired", "level": "full" }
+      "battery": { "type": "wired", "level": "full" },
+      "capabilities": { "revision": "0x0114" }
     },
     "answers": [
       {
@@ -35,12 +36,13 @@
         "ioctl": "0x8000E004",
         "minOutput": 36,
         "mode": "exact",
-        "bytes": "03 01 01 00 00 00 00 00 00 00 10 01 00 FA 34 22 FF F7 FF FF C0 FF C0 FF C0 FF C0 FF FF FF FF FF 00 00 FF FF",
+        "bytes": "03 01 01 00 00 00 00 00 00 00 00 00 00 FA 34 22 FF F7 FF FF C0 FF C0 FF C0 FF C0 FF FF FF FF FF 00 00 FF FF",
         "fields": [
           { "at": 3, "value": "subType" },
           { "at": 4, "value": "flags" },
           { "at": 6, "value": "capabilities.vid" },
           { "at": 8, "value": "capabilities.pid" },
+          { "at": 10, "value": "capabilities.revision" },
           { "at": 12, "value": "controllerIndex" }
         ]
       },

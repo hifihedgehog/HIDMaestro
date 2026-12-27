@@ -191,11 +191,12 @@ public sealed class ControllerProfile
     [JsonPropertyName("hidPid")]
     public string? HidPid { get; set; }
 
-    /// <summary>The version the HID device reports in its attributes with
-    /// <see cref="HidPid"/>: 0 for the HID device Windows' GIP driver makes.
-    /// The UMDF2 driver reports it. On USB/IP Windows' own drivers make the
-    /// HID device and give it its version, so this key does nothing there.
-    /// Null means <c>versionNumber</c>.</summary>
+    /// <summary>The version the HID device reports in its attributes when it
+    /// differs from the device's: 0 for the HID devices Windows' GIP driver
+    /// and its Xbox 360 driver, xusb22, make. The UMDF2 driver reports it. On
+    /// USB/IP Windows' own drivers make the HID device and give it its
+    /// version, so this key does nothing there. Null means
+    /// <c>versionNumber</c>.</summary>
     [JsonPropertyName("hidVersionNumber")]
     public ushort? HidVersionNumber { get; set; }
 

@@ -17,7 +17,8 @@ namespace HIDMaestro.Internal;
 /// (<c>profiles/models/xusb-companion.json</c>, <see cref="XusbAnswers"/>),
 /// a wired gamepad's, the answers the companion gave every profile before
 /// v2.0.0: subtype gamepad, flags voice and PMD, battery wired and full,
-/// the profile's VID and PID in every reply.</para></summary>
+/// the profile's VID and PID in every reply. Since 2.4.4 the revision is
+/// the retail wired pad's, 0x0114.</para></summary>
 public sealed class XInputSpec
 {
     /// <summary><c>"xusbCompanion"</c>, <c>"xinputhid"</c> or absent.</summary>
@@ -47,8 +48,9 @@ public sealed class XInputSpec
     [JsonPropertyName("information")]
     public XInputIdSpec? Information { get; set; }
 
-    /// <summary>The IDs and flags of the 36-byte GET_CAPABILITIES reply,
-    /// when they differ from the HID child's and the block's.</summary>
+    /// <summary>The IDs, flags and revision of the 36-byte GET_CAPABILITIES
+    /// reply, when they differ from the HID child's, the block's and the
+    /// wired pad's.</summary>
     [JsonPropertyName("capabilities")]
     public XInputCapabilitiesSpec? Capabilities { get; set; }
 
@@ -66,6 +68,7 @@ public sealed class XInputSpec
             Vid = Capabilities.Vid,
             Pid = Capabilities.Pid,
             Flags = Capabilities.Flags == null ? null : new List<string>(Capabilities.Flags),
+            Revision = Capabilities.Revision,
         },
     };
 
@@ -158,4 +161,14 @@ public sealed class XInputCapabilitiesSpec
     /// <c>flags</c>.</summary>
     [JsonPropertyName("flags")]
     public List<string>? Flags { get; set; }
+
+    /// <summary>The device revision the 36-byte reply carries, hex: what
+    /// xusb22 puts there, the <c>bcdDevice</c> of a wired pad's device
+    /// descriptor, or the revision a wireless pad's link control packet
+    /// gives the receiver ([MS-XUSBI] table 109). XInputGetCapabilitiesEx
+    /// returns it, and SDL's XInput driver puts it in the pad's GUID.
+    /// Default 0x0114, the retail wired pad's
+    /// (<c>profiles/models/xusb-companion.json</c>).</summary>
+    [JsonPropertyName("revision")]
+    public string? Revision { get; set; }
 }
