@@ -3044,9 +3044,9 @@ function Scenario-Device-Shortcut {
 # reason, and a listed change that does not happen fails.
 # Every profile, in the form it has on each backend, also gets its D-pad in
 # the four ways a state can give it (Hat, HatDegrees, HatHundredths and
-# HatRaw), and the four must give the same reports (hat-contract). Each of
-# its sticks and triggers moved alone must leave the others at rest
-# (slot-contract).
+# HatRaw), and the four must give the same reports, also between two
+# directions (hat-contract). Each of its sticks and triggers moved alone
+# must leave the others at rest (slot-contract).
 # Offline. Exit 2 when the golden files are not beside the probe, as on a
 # staged machine. With the golden files present, a machine without the
 # reference clones case 9 reads fails the scenario (exit 1), so the battery
