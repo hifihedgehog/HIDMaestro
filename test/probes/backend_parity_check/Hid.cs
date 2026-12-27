@@ -65,6 +65,17 @@ internal static partial class Hid
         return (true, (status & 0x8) != 0, (status & 0x400) != 0 ? problem : 0);
     }
 
+    /// <summary>When the device in the tree under this id arrived
+    /// (DEVPKEY_Device_LastArrivalDate), 0 with none there.</summary>
+    public static unsafe long Arrival(string instanceId)
+    {
+        if (CM_Locate_DevNodeW(out uint dev, instanceId, 0) != 0) return 0;
+        var key = new DevPropKey { Fmt = new Guid("83da6326-97a6-4088-9453-a1923f573b29"), Pid = 102 };
+        long time = 0;
+        uint size = sizeof(long);
+        return CM_Get_DevNode_PropertyW(dev, &key, out _, (byte*)&time, ref size, 0) == 0 ? time : 0;
+    }
+
     /// <summary>The function driver Windows bound to a device, from its
     /// record: the service, and the INF and provider of its driver
     /// package. Empty strings for what the record does not hold.</summary>
@@ -221,6 +232,12 @@ internal static partial class Hid
     private static partial int CM_Get_Child(out uint child, uint parent, uint flags);
     [LibraryImport("cfgmgr32.dll")]
     private static partial int CM_Get_Sibling(out uint sibling, uint dev, uint flags);
+    [LibraryImport("cfgmgr32.dll")]
+    private static unsafe partial uint CM_Get_DevNode_PropertyW(uint devInst, DevPropKey* key, out uint type, byte* buffer, ref uint size, uint flags);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DevPropKey { public Guid Fmt; public uint Pid; }
+
     [LibraryImport("cfgmgr32.dll", EntryPoint = "CM_Get_Device_IDW")]
     private static unsafe partial int CM_Get_Device_IDW(uint dev, char* buffer, uint length, uint flags);
     [LibraryImport("cfgmgr32.dll")]

@@ -121,23 +121,23 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
     /// verdict on the device.</summary>
     internal bool StampSettling => _stampSettling;
 
-    // Whether Windows still had a device under this one's name when this one
-    // was attached, and whether the host has set this one up since.
-    private bool _priorLife;
-    private volatile bool _setUp;
+    // When the device before this one arrived, the one Windows still had
+    // under this one's name as this one was attached. 0 without one.
+    private long _priorArrival;
 
     /// <summary>Called just before the attach. A dispose returns once the
     /// device is unplugged, and Windows takes it out of the tree when its
     /// Plug and Play queue gets there, mostly within 50 ms and seldom after
     /// some hundred. The next device of the same IDs and serial has the same
     /// name.</summary>
-    internal void NotePriorLife() => _priorLife = Descriptors.UsbInstanceId is { } id && DeviceManager.IsPresent(id);
+    internal void NotePriorLife() =>
+        _priorArrival = Descriptors.UsbInstanceId is { } id ? DeviceManager.ArrivalInTree(id) : 0;
 
-    /// <summary>False while what the tree shows under this device's name can
-    /// be the device before it. A driver sets a device up as it starts it, by
-    /// then the new one is in the tree, and Windows keeps no two of one name
-    /// there.</summary>
-    internal bool Arrived => !_priorLife || _setUp;
+    /// <summary>False while the device in the tree under this one's name is
+    /// the one before it. Windows keeps no two of one name there, and each
+    /// has the time it arrived.</summary>
+    internal bool Arrived =>
+        _priorArrival == 0 || DeviceManager.ArrivalInTree(Descriptors.UsbInstanceId!) != _priorArrival;
 
     // Held across each step of a re-plug: the unplug, the write of the
     // node's values, and each attach. The server finds a device by its bus
@@ -1735,7 +1735,6 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                 case 0x09: // SET_CONFIGURATION
                     _configurationValue = (byte)(wValue & 0xFF);
                     _enumerated = _configurationValue != 0;
-                    if (_enumerated) _setUp = true;
                     ResetAltSettings();
                     SendRetSubmit(cmd.Seqnum, 0, 0, null);
                     return;

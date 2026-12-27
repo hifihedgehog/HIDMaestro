@@ -298,6 +298,10 @@ public static partial class DeviceManager
         return ((status & DN_STARTED) != 0, ArrivedAt(d));
     }
 
+    /// <summary>When the device in the tree under this id arrived. 0 with
+    /// none there, or when Windows gives no time.</summary>
+    internal static long ArrivalInTree(string instanceId) => LifeOf(instanceId, null)?.Arrived ?? 0;
+
     /// <summary>How often a wait re-checks its condition between
     /// notifications, so an event that is missed, or that the callback
     /// cannot match, costs at most this long.</summary>

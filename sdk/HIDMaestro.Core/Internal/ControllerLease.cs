@@ -133,10 +133,12 @@ internal sealed class ControllerLease : IDisposable
             // id (DeviceIdentity.SerialVariant), a keyless Valve persona's
             // 0xAE board and unit serials by the same variant, which Steam
             // names its config sets after (instanceSerial), and for every
-            // controller the HID serial HM-CTL-<index>, the DualSense and
-            // Switch Pro MAC bytes, a byte of the XUSB capabilities and the
-            // USB/IP bus id. A program restarted after a crash takes its old
-            // index back only when it is at least LegacyClearance.
+            // controller the DualSense and Switch Pro MAC bytes, a byte of
+            // the XUSB capabilities, the USB/IP bus id and a serial that goes
+            // by the index: a Bluetooth pad's address, and HM-CTL-<index> on
+            // UMDF2 for a profile that names none (SerialNumberSpec). A
+            // program restarted after a crash takes its old index back only
+            // when it is at least LegacyClearance.
             int floor = Floor(census);
             if (floor > 0)
                 DeviceOrchestrator.LogDiag($"    a v1.12.0 program runs: transport indices from {floor}");

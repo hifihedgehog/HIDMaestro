@@ -8,6 +8,7 @@ using System.Linq;
 using System.Threading;
 using HIDMaestro;
 using HIDMaestro.Internal;
+using HIDMaestro.Internal.Usbip;
 using Microsoft.Win32;
 using Windows.Gaming.Input;
 
@@ -315,42 +316,102 @@ internal static partial class Program
         Check("the HID interface opened the moment each create returned, with no retry", atOnce == times.Count, $"{atOnce} of {times.Count}");
     }
 
-    /// <summary>A controller made again under its key while Windows still has
-    /// the one before it in the tree, as in the moments after a dispose on a
-    /// busy PC. An open handle on its HID device, let go 300 ms into the
-    /// create, keeps it there. The create must return with the new device
-    /// started: its HID interface opens and answers, where the old one opens
-    /// and answers nothing.</summary>
+    // ── late ─────────────────────────────────────────────────────────────
+
+    /// <summary>A device made while the one before it, under the same key,
+    /// is still in the tree, as on a busy PC. A dispose returns once the
+    /// device is unplugged, and Windows takes it out when its Plug and Play
+    /// queue gets there. Here Windows is starting a third device, a wired
+    /// Xbox One pad, as the first is unplugged and the second attached, so
+    /// it has the first a while longer. The create has to return with the
+    /// second in the tree, which arrived at another time. Through 2.4.3 its
+    /// start wait took the first, and a program that opened the HID
+    /// interface got a device that answers nothing.</summary>
     static void Late()
     {
         Console.WriteLine();
         Console.WriteLine("=== A create while the device before it is still in the tree ===");
+        // Indices of their own for the first and the third, so the second's
+        // bus location is free.
+        const int BeforeIndex = 9, BusyIndex = 10;
+        const int Rounds = 3;
         using var ctx = new HMContext();
         ctx.LoadDefaultProfiles();
+        var busyForm = ctx.GetProfile("xbox-one-s")!.FormOn(HMBackend.Usbip).Inner;
+        var busyIdentity = DeviceIdentity.Resolve("late:busy", BusyIndex);
         foreach (string id in new[] { "dualsense", "xbox-360-wired", "xbox-series-xs", "xbox-series-xs-bt", "joycon-l" })
         {
             var p = ctx.GetProfile(id)!;
-            var first = ctx.CreateController(p, "late", HMBackend.Usbip);
-            string node = ParentOf(first)!;
-            s_usbIds.Add(node);
-            var held = Hid.Descendants(node).SelectMany(Hid.Interfaces).Select(path => Hid.Open(path, 0)).ToList();
-            first.Dispose();
-            bool there = Hid.Status(node).Present;
-            var letGo = System.Threading.Tasks.Task.Run(() =>
+            DeviceIdentity identity;
+            string node;
+            using (var c = ctx.CreateController(p, "late", HMBackend.Usbip))
             {
-                Thread.Sleep(300);
-                bool still = Hid.Status(node).Present;
-                foreach (var h in held) h.Dispose();
-                return still;
-            });
-            var sw = Stopwatch.StartNew();
-            using var second = ctx.CreateController(p, "late", HMBackend.Usbip);
-            long ms = sw.ElapsedMilliseconds;
-            var look = Hid.Read(node, out var errors);
-            string read = $"{look.Count} collection(s), product {string.Join(", ", look.Select(c => c.Product ?? "(none)"))}{(errors.Count > 0 ? ", " + string.Join("; ", errors) : "")}";
-            Check($"{id}: the create returns with the new device started", look.Count > 0 && errors.Count == 0 && look.All(c => c.Product != null),
-                  $"{read}, create {ms} ms, {held.Count} handle(s) held, the old device there after the dispose {there}, 300 ms later {letGo.Result}");
+                node = ParentOf(c)!;
+                identity = DeviceIdentity.Resolve(c.IdentityKey, c.TransportIndex);
+            }
+            s_usbIds.Add(node);
+            int met = 0, stale = 0, unread = 0;
+            var creates = new List<long>();
+            var stays = new List<long>();
+            string last = "";
+            for (int round = 0; round < Rounds; round++)
+            {
+                WaitFor(() => !Hid.Status(node).Present, 5000);
+                UsbipBackendHandle? before = null, busy = null;
+                try
+                {
+                    before = UsbipBackend.CreateDevice(p.FormOn(HMBackend.Usbip).Inner, BeforeIndex, identity);
+                    if (!WaitFor(() => Hid.Status(node).Started && Hid.Read(node, out var e).Count > 0 && e.Count == 0, 10000)) { last = "the device before it did not start"; unread++; continue; }
+                    long was = Hid.Arrival(node);
+                    var stay = Stopwatch.StartNew();
+                    System.Threading.Tasks.Task<long>? left = null;
+                    UsbipBackend.BeforeAttach = second =>
+                    {
+                        UsbipBackend.BeforeAttach = null;
+                        busy = UsbipBackend.CreateDevice(busyForm, BusyIndex, busyIdentity);
+                        WaitFor(() => Hid.Status(busy.Device.Descriptors.UsbInstanceId!).Present, 2000);
+                        VhciClient.DetachLocation("127.0.0.1", before.ServerPort, before.Device.BusId);
+                        if (Hid.Arrival(node) == was) met++;
+                        stay.Restart();
+                        left = System.Threading.Tasks.Task.Run(() => { WaitFor(() => Hid.Arrival(node) != was, 10000); return stay.ElapsedMilliseconds; });
+                    };
+                    var sw = Stopwatch.StartNew();
+                    using var second = ctx.CreateController(p, "late", HMBackend.Usbip);
+                    creates.Add(sw.ElapsedMilliseconds);
+                    if (Hid.Arrival(node) == was) stale++;
+                    var look = Hid.Read(node, out var errors);
+                    if (look.Count == 0 || errors.Count > 0 || look.Any(c => c.Product == null)) unread++;
+                    if (left != null) stays.Add(left.Result);
+                    last = $"{look.Count} collection(s), {string.Join(", ", look.Select(c => c.Product ?? "(none)"))}{(errors.Count > 0 ? ", " + string.Join("; ", errors) : "")}";
+                }
+                finally
+                {
+                    UsbipBackend.BeforeAttach = null;
+                    foreach (var (handle, index) in new[] { (before, BeforeIndex), (busy, BusyIndex) })
+                    {
+                        handle?.Dispose();
+                        SharedMemoryIO.DestroyController(index);
+                        RegistryLedger.Release(index);
+                    }
+                }
+            }
+            string times = $"create {string.Join(", ", creates)} ms, the old one left after {string.Join(", ", stays)} ms";
+            Check($"{id}: Windows still had the device before it as the next one was attached", met > 0, $"in {met} of {Rounds}, {times}");
+            Check($"{id}: the create returns with the new device in the tree, and it answers", stale == 0 && unread == 0,
+                  $"the old one {stale} time(s), no answer {unread} time(s), the last read {last}");
+            Check($"{id}: the create does not wait for its time limit", creates.All(ms => ms < 5000), $"slowest {(creates.Count == 0 ? -1 : creates.Max())} ms");
         }
+    }
+
+    static bool WaitFor(Func<bool> done, int ms)
+    {
+        var sw = Stopwatch.StartNew();
+        while (!done())
+        {
+            if (sw.ElapsedMilliseconds >= ms) return false;
+            Thread.Sleep(5);
+        }
+        return true;
     }
 
     // ── wgi ──────────────────────────────────────────────────────────────
