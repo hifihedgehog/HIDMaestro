@@ -26,7 +26,12 @@
 //                    host's next read after the last, then removes the
 //                    device. Read from this program's own mappings of the
 //                    input and acknowledgement sections, which outlive the
-//                    controller's.
+//                    controller's. With a desktop F24 must be up in
+//                    Windows afterward too, whether it was held until the
+//                    Dispose or let go right before it, and after a
+//                    context disposes three such keyboards together.
+//   --key-lag        How far Windows' key state runs behind a keyboard's
+//                    reports, for twenty of them on six new keyboards.
 //   --held-on-kill   A child holds Left Shift on a keyboard and is killed.
 //                    Prints Left Shift's key state, as GetAsyncKeyState and
 //                    this program's keyboard hook see it, before the kill and
@@ -206,7 +211,9 @@ internal static class Bench
     {
         Console.WriteLine($"=== Dispose with F24 held: the release frame delivered before the device goes, {cases} cases ===");
         var profile = Custom(0xF0C9, "HIDMaestro Dispose Ack Keyboard", "keyboard", new HidDescriptorBuilder().Keyboard());
-        int passed = 0;
+        // Windows' own state of the key, where this session has a desktop.
+        bool reads = !RawInputSink.NoRawInputHere(out _);
+        int passed = 0, stuck = 0;
         for (int i = 1; i <= cases; i++)
         {
             var k = ctx.CreateController(profile, "kbm-dispose-ack");
@@ -220,6 +227,8 @@ internal static class Bench
             var leds = k.KeyboardLeds;
             k.SubmitKeyboard(HMKeyModifiers.None, new[] { HMKey.F24 });
             k.SubmitKeyboard(HMKeyModifiers.None, new[] { HMKey.F24 });
+            // Every second case lets the key go itself, right before Dispose.
+            if (i % 2 == 0) k.SubmitKeyboard(HMKeyModifiers.None, Array.Empty<HMKey>());
             bool delivers = k.DeliversEveryReport;
             IntPtr inputH = OpenFileMappingW(4, false, $@"Global\HIDMaestroInput{index}");
             IntPtr ackH = OpenFileMappingW(4, false, $@"Global\HIDMaestroInputAck{index}");
@@ -251,16 +260,80 @@ internal static class Bench
             if (ack != IntPtr.Zero) UnmapViewOfFile(ack);
             if (inputH != IntPtr.Zero) CloseHandle(inputH);
             if (ackH != IntPtr.Zero) CloseHandle(ackH);
+            if (reads)
+            {
+                bool down = StaysDown();
+                detail += $", F24 {(down ? "still down" : "up")} in Windows";
+                if (down) { ok = false; stuck++; LetGo(VK_F24); }
+            }
             if (ok) passed++;
             Console.WriteLine($"  case {i}: {(ok ? "PASS" : "FAIL")}, {detail}");
         }
-        Console.WriteLine($"=== Dispose acknowledgement, {ctx.ResolveBackend(profile)}: {passed}/{cases} cases held the LED state Windows sent and delivered the release frame before the device went ===");
+        if (reads)
+        {
+            // Three keyboards their context disposes together, F24 down on
+            // each.
+            var together = new HMContext();
+            var three = Enumerable.Range(1, 3).Select(n => together.CreateController(profile, $"kbm-dispose-together-{n}")).ToArray();
+            var open = Stopwatch.StartNew();
+            while (three.Any(k => k.KeyboardLeds == null) && open.ElapsedMilliseconds < 15000) Thread.Sleep(10);
+            foreach (var k in three) k.SubmitKeyboard(HMKeyModifiers.None, new[] { HMKey.F24 });
+            var held = Stopwatch.StartNew();
+            while (!IsDown(VK_F24) && held.ElapsedMilliseconds < 2000 * Scale) Thread.Sleep(5);
+            bool before = IsDown(VK_F24);
+            var dw = Stopwatch.StartNew();
+            together.Dispose();
+            long ms = dw.ElapsedMilliseconds;
+            bool down = StaysDown();
+            cases++;
+            if (before && !down) passed++;
+            Console.WriteLine($"  three keyboards together: {(before && !down ? "PASS" : "FAIL")}, F24 {(before ? "down" : "up")} in Windows before the context's Dispose, " +
+                              $"{(down ? "still down" : "up")} after it, Dispose {ms} ms");
+            if (down) { stuck++; LetGo(VK_F24); }
+        }
+        Console.WriteLine($"=== Dispose acknowledgement, {ctx.ResolveBackend(profile)}: {passed}/{cases} cases held the LED state Windows sent and delivered the release frame before the device went, " +
+                          $"{(reads ? $"F24 stayed down in Windows in {stuck}" : "Windows' key state not read in this session")} ===");
         return passed == cases ? 0 : 1;
+    }
+
+    /// <summary>Whether Windows still has F24 down 250 ms from now. Its
+    /// input thread runs behind the keyboard's reports, so right after a
+    /// press and a Dispose the key can read up because even the press has
+    /// not been read.</summary>
+    static bool StaysDown()
+    {
+        Thread.Sleep((int)(250 * Scale));
+        return IsDown(VK_F24);
+    }
+
+    /// <summary>How far Windows' key state runs behind the reports: a new
+    /// keyboard's first F24, then nineteen more.</summary>
+    internal static int KeyLag(HMContext ctx, int rounds)
+    {
+        var profile = Custom(0xF0C9, "HIDMaestro Dispose Ack Keyboard", "keyboard", new HidDescriptorBuilder().Keyboard());
+        for (int r = 1; r <= rounds; r++)
+        {
+            using var k = ctx.CreateController(profile, "kbm-dispose-ack");
+            var sw = Stopwatch.StartNew();
+            while (k.KeyboardLeds == null && sw.ElapsedMilliseconds < 15000) Thread.Sleep(1);
+            var line = new List<string>();
+            for (int i = 0; i < 20; i++)
+            {
+                bool want = i % 2 == 0;
+                var t = Stopwatch.StartNew();
+                k.SubmitKeyboard(HMKeyModifiers.None, want ? new[] { HMKey.F24 } : Array.Empty<HMKey>());
+                while (IsDown(VK_F24) != want && t.ElapsedMilliseconds < 2000) Thread.SpinWait(50);
+                line.Add(t.Elapsed.TotalMilliseconds.ToString("F1", System.Globalization.CultureInfo.InvariantCulture));
+                if (i == 9) Thread.Sleep(300);
+            }
+            Console.WriteLine($"  keyboard {r}, ms until Windows has it: {string.Join(" ", line)}");
+        }
+        return 0;
     }
 
     // ── --held-on-kill ──────────────────────────────────────────────────
 
-    const int VK_LSHIFT = 0xA0;
+    const int VK_LSHIFT = 0xA0, VK_F24 = 0x87;
 
     /// <summary>The run's timeout scale, HIDMAESTRO_TIMEOUT_SCALE, at least 1.</summary>
     static readonly double Scale = Math.Max(1.0,

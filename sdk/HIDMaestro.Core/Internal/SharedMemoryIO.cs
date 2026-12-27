@@ -489,9 +489,18 @@ internal static partial class SharedMemoryIO
     }
 
     /// <summary>Memory of an input section's size that no device reads, for
-    /// a controller whose device the exit handler is about to remove. The
-    /// process ends with it.</summary>
-    internal static unsafe IntPtr UnreadInput() => (IntPtr)NativeMemory.AllocZeroed(SHARED_INPUT_SIZE);
+    /// every controller whose device the SDK is about to remove without a
+    /// Dispose (HMController.ReleaseForGood). One piece for the process,
+    /// which keeps it to its end.</summary>
+    internal static unsafe IntPtr UnreadInput()
+    {
+        lock (s_held)
+        {
+            if (s_unreadInput == IntPtr.Zero) s_unreadInput = (IntPtr)NativeMemory.AllocZeroed(SHARED_INPUT_SIZE);
+            return s_unreadInput;
+        }
+    }
+    private static IntPtr s_unreadInput;
 
     private static bool IsHeld(int controllerIndex)
     {

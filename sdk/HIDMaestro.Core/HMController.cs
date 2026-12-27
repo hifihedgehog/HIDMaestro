@@ -230,8 +230,9 @@ public sealed partial class HMController : IDisposable
     // Encoder built once from the profile descriptor at construction time;
     // SubmitState reuses it for every frame.
     private readonly HidReportBuilder _reportBuilder;
-    // The section the device reads, until the exit handler lets this
-    // controller go (ReleaseAtExit). Changed only under _submitLock.
+    // The section the device reads, until the SDK is about to remove the
+    // device of a controller not disposed (ReleaseForGood). Changed only
+    // under _submitLock.
     private IntPtr _inputView;
     // Named auto-reset event signaled by WriteInputFrame so the driver's
     // worker thread can wake immediately instead of busy-polling. Cached at
@@ -2131,10 +2132,11 @@ public sealed partial class HMController : IDisposable
         if (length < 0) return;
         var release = b.Release.AsSpan(0, length);
         bool withIds = _kbm.Map.UsesReportIds;
-        int slot = -1;
-        for (int i = 0; i < _releaseFrames.Count; i++)
-            if (!withIds || _releaseFrames[i][0] == release[0]) { slot = i; break; }
-        if (slot >= 0)
+        int slot = 0;
+        while (slot < _releaseFrames.Count && withIds && _releaseFrames[slot][0] != release[0]) slot++;
+        bool input = !frame[..length].SequenceEqual(release);
+        NoteInput(withIds ? release[0] : (byte)0, input && _kbm.Holds(frame, release), input);
+        if (slot < _releaseFrames.Count)
         {
             byte[] kept = _releaseFrames[slot];
             if (kept.AsSpan().SequenceEqual(release)) return;
@@ -2156,6 +2158,7 @@ public sealed partial class HMController : IDisposable
     /// Caller holds _submitLock.</summary>
     private void NoteTouchRelease(List<byte[]> lifts, byte reportId)
     {
+        NoteInput(reportId, lifts.Count > 0, lifts.Count > 0);
         bool withIds = _kbm!.Map.UsesReportIds;
         bool Touch(byte[] f) => !withIds || f[0] == reportId;
         var kept = _releaseFrames.FindAll(Touch);
@@ -2166,6 +2169,45 @@ public sealed partial class HMController : IDisposable
         _releaseFrames.AddRange(lifts);
         SharedMemoryIO.WriteReleaseFrames(Index, _releaseFrames, withIds);
         UsbipHandle?.Device.Release?.Keep(_releaseFrames, withIds);
+    }
+
+    // The IDs of the reports whose last frame holds something down, and when
+    // the last frame with input in it, or the one that let go, went out.
+    // Guarded by _submitLock.
+    private readonly List<byte> _holding = new();
+    private long _lastInputTicks;
+
+    /// <summary>A frame of the report <paramref name="id"/> went out. It
+    /// holds a key, button or contact, or has motion alone in it, or
+    /// neither. Caller holds _submitLock.</summary>
+    private void NoteInput(byte id, bool holds, bool input)
+    {
+        bool held = _holding.Contains(id);
+        if (input || held) _lastInputTicks = _lastFrameTicks;
+        if (holds == held) return;
+        if (holds) _holding.Add(id);
+        else _holding.Remove(id);
+    }
+
+    // How long a USB/IP device stays after its last input, as hmswd.exe
+    // keeps one whose program was killed.
+    private const int InputSettleMs = 100;
+
+    /// <summary>Hold the removal of a USB/IP device until Windows has had
+    /// <see cref="InputSettleMs"/> to read the device's last input. The host
+    /// controller unplugs a device about 2 ms after Dispose begins. HID
+    /// class has the last report by then (AwaitPreviousDelivery), and the
+    /// keyboard or mouse class driver keeps it until Windows' input thread
+    /// reads it. A key's release that thread had not read went with the
+    /// device, and the key stayed down. A device at rest for that long is
+    /// removed at once, and a UMDF2 device's removal takes longer than this
+    /// anyway.</summary>
+    internal void AwaitInputRead()
+    {
+        long at = Volatile.Read(ref _lastInputTicks);
+        if (UsbipHandle == null || at == 0) return;
+        double gone = System.Diagnostics.Stopwatch.GetElapsedTime(at).TotalMilliseconds;
+        if (gone < InputSettleMs) Thread.Sleep((int)Math.Ceiling(InputSettleMs - gone));
     }
 
     /// <summary>Send every release frame, so a key or button the consumer
@@ -2183,6 +2225,8 @@ public sealed partial class HMController : IDisposable
                 NoteFrameWritten();
             }
             AwaitPreviousDelivery();
+            if (_holding.Count > 0) _lastInputTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+            _holding.Clear();
         }
     }
 
@@ -2190,17 +2234,20 @@ public sealed partial class HMController : IDisposable
     // constructor until StopThreads.
     private static readonly HashSet<HMController> s_deliverEvery = new();
 
-    // The longest an exit waits for Windows to take the release frames of
-    // all its controllers together. The rest are sent without a wait.
-    private const int ExitReleaseMs = 1000;
+    // The longest ReleaseAll waits for HID class to take the release frames
+    // of all the controllers together. The rest are sent without a wait.
+    private const int ReleaseAllMs = 1000;
 
-    /// <summary>For the exit handler, before it removes the devices of a
-    /// program that did not dispose them (OwnerSweep.RemoveOwnDevicesAtExit):
-    /// every key and button the program holds goes up, as
-    /// <see cref="Dispose"/> sends it. The driver and hmswd.exe let go only
-    /// once the process has ended, and by then these devices are gone. Runs
-    /// again harmlessly.</summary>
-    internal static void ReleaseAllAtExit()
+    /// <summary>For the two removals of this program's devices that come
+    /// with no Dispose before them, the exit handler
+    /// (OwnerSweep.RemoveOwnDevicesAtExit) and the program's own Everything
+    /// sweep (DeviceOrchestrator.RemoveEverything): every key and button the
+    /// program holds goes up first, as <see cref="Dispose"/> sends it. The
+    /// driver and hmswd.exe let go only once the process has ended. Runs
+    /// again harmlessly, and with <paramref name="removing"/> waits until
+    /// Windows has had time to read what went out
+    /// (<see cref="AwaitInputRead"/>).</summary>
+    internal static void ReleaseAll(bool removing)
     {
         HMController[] all;
         lock (s_deliverEvery)
@@ -2208,9 +2255,19 @@ public sealed partial class HMController : IDisposable
             all = new HMController[s_deliverEvery.Count];
             s_deliverEvery.CopyTo(all);
         }
-        long end = Environment.TickCount64 + Internal.TimeoutScale.Apply(ExitReleaseMs);
+        ReleaseAll(all);
+        // Each waits by its own clock, and they all started above.
+        if (removing) foreach (var c in all) c.AwaitInputRead();
+    }
+
+    /// <summary>The same for the controllers a context disposes together, so
+    /// the waits of <see cref="AwaitInputRead"/> run side by side however
+    /// few threads dispose them.</summary>
+    internal static void ReleaseAll(HMController[] all)
+    {
+        long end = Environment.TickCount64 + Internal.TimeoutScale.Apply(ReleaseAllMs);
         foreach (var c in all)
-            try { c.ReleaseAtExit(wait: Environment.TickCount64 < end); } catch { }
+            try { c.ReleaseForGood(wait: Environment.TickCount64 < end); } catch { }
     }
 
     /// <summary>Send the release frames, then let the device go. The
@@ -2218,7 +2275,7 @@ public sealed partial class HMController : IDisposable
     /// would press the key again before the device is removed. So from here
     /// this controller's frames go into memory no device reads, and wait for
     /// no delivery.</summary>
-    private void ReleaseAtExit(bool wait)
+    private void ReleaseForGood(bool wait)
     {
         lock (_submitLock)
         {

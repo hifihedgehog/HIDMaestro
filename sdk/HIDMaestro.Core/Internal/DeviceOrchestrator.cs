@@ -3925,6 +3925,7 @@ internal static partial class DeviceOrchestrator
             lastMs = sweepSw.ElapsedMilliseconds;
         }
         LogDiag($">>> SWEEP ENTER preserveInstall={preserveInstall}");
+        HMController.ReleaseAll(removing: true);
 
         // The HID orphan phase knows a child whose parent is gone by its
         // prefix, and the prefixes come from the parent records the

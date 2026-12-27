@@ -2709,12 +2709,14 @@ function Scenario-Kbm-Descriptors {
 #
 # The --dispose-ack run needs no Raw Input, so it tests keyboards in every
 # session, session 0 included: a disposed keyboard delivers its release
-# frame before the device goes.
+# frame before the device goes. With a desktop it also reads F24 up in
+# Windows after each Dispose. A keyboard unplugged too soon after the
+# release leaves the key down in about half of them, so it takes eight.
 function Scenario-Kbm-Raw-Input {
     Invoke-Probe -Dir 'kbm_live_check' -Exe 'KbmLiveCheck.exe' `
                  -Message 'a virtual keyboard or mouse reached Raw Input wrong, lost input, or did not start (see probe stdout)' -SkipCodes 2, 3
-    Invoke-Probe -Dir 'kbm_live_check' -Exe 'KbmLiveCheck.exe' -Arguments '--dispose-ack 5' -Tag 'dispose-ack' `
-                 -Message 'a disposed keyboard did not deliver its release frame before it went (see probe stdout)' -SkipCodes 2
+    Invoke-Probe -Dir 'kbm_live_check' -Exe 'KbmLiveCheck.exe' -Arguments '--dispose-ack 8' -Tag 'dispose-ack' `
+                 -Message 'a disposed keyboard did not deliver its release frame before it went, or left its key down (see probe stdout)' -SkipCodes 2
 }
 
 # S71: programs that embed HIDMaestro, side by side on one machine. Each

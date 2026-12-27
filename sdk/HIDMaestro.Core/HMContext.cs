@@ -1314,6 +1314,7 @@ public sealed class HMContext : IDisposable
                 // A device Windows names by its port is found on that port
                 // while it is still there, so the ledger names its record.
                 try { Internal.WinUsbBinding.ResolveRecord(controller.UsbipHandle); } catch { }
+                controller.AwaitInputRead();
                 try { controller.UsbipHandle.Dispose(); } catch { }
                 try { Internal.SharedMemoryIO.DestroyController(controller.Index); } catch { }
                 // A WinUSB binding (HMController.BindWinUsb) and the usbflags
@@ -1452,6 +1453,7 @@ public sealed class HMContext : IDisposable
         _batchDisposing = true;
         try
         {
+            HMController.ReleaseAll(toDispose);
             DisposeConcurrently(toDispose, c =>
             {
                 try { c.Dispose(); } catch { /* swallow during shutdown */ }

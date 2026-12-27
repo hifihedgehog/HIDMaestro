@@ -52,7 +52,7 @@
 // with each one's output ring read from its first slot, read or not.
 // --owner-exit runs section J's killed consumer alone, and --typing-guard
 // section K alone.
-// --order N, --dispose-ack N and --held-on-kill are measurements on
+// --order N, --dispose-ack N, --key-lag and --held-on-kill are measurements on
 // either backend, described in Bench.cs. The first two need no Raw Input.
 
 using System;
@@ -470,14 +470,15 @@ internal static class Program
             return 2;
         }
         int orderAt = Array.IndexOf(argv, "--order"), ackAt = Array.IndexOf(argv, "--dispose-ack");
-        if (orderAt > 0 || ackAt > 0 || argv.Contains("--held-shift-child"))
+        if (orderAt > 0 || ackAt > 0 || argv.Contains("--held-shift-child") || argv.Contains("--key-lag"))
         {
             int at = orderAt > 0 ? orderAt : ackAt;
             int count = at > 0 && at + 1 < argv.Length && int.TryParse(argv[at + 1], out int c) ? c : 1;
             using var bctx = new HMContext();
             bctx.LoadDefaultProfiles();
             bctx.InstallDriver();
-            return orderAt > 0 ? Bench.Order(bctx, count)
+            return argv.Contains("--key-lag") ? Bench.KeyLag(bctx, 6)
+                 : orderAt > 0 ? Bench.Order(bctx, count)
                  : ackAt > 0 ? Bench.DisposeAck(bctx, count)
                  : Bench.HoldShiftChild(bctx);
         }

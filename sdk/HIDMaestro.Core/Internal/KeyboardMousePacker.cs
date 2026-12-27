@@ -506,6 +506,24 @@ internal sealed class KeyboardMousePacker
         return r.FrameBytes;
     }
 
+    /// <summary>True when <paramref name="frame"/> holds something its
+    /// <paramref name="release"/> (<see cref="ReleaseOf"/>) lets go: a key,
+    /// a button, a contact or a pen in range. Relative motion and the wheel
+    /// hold nothing.</summary>
+    public bool Holds(ReadOnlySpan<byte> frame, ReadOnlySpan<byte> release)
+    {
+        var r = Map.Find(HidReportKind.Input, Map.UsesReportIds ? frame[0] : (byte)0);
+        if (r == null) return false;
+        if (r.ReportId != 0) { frame = frame[1..]; release = release[1..]; }
+        foreach (var f in r.Fields)
+        {
+            if (f.Constant || f.Relative) continue;
+            for (int e = 0; e < f.Count; e++)
+                if (HidReportMap.ReadData(frame, f, e) != HidReportMap.ReadData(release, f, e)) return true;
+        }
+        return false;
+    }
+
     // ── Keyboard LEDs ────────────────────────────────────────────────────
 
     /// <summary>The LED state in an output report the host sent, or null

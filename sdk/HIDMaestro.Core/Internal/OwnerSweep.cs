@@ -200,7 +200,7 @@ internal static class OwnerSweep
         int Remaining() => (int)Math.Max(0, budget - clock.ElapsedMilliseconds);
         s_exiting = true;
         // First, so a held key goes up whatever the waits below take.
-        HMController.ReleaseAllAtExit();
+        HMController.ReleaseAll(removing: false);
         Refusals.Stop();
         DeviceManager.KeepUnsettledClaims = true;
         // The cleanup holds the gate for writing while it runs, so the wait
@@ -299,7 +299,7 @@ internal static class OwnerSweep
         WinUsbBinding.StopKeepingAll();
         // Once more, for a controller whose create ended while the handler
         // waited for it.
-        HMController.ReleaseAllAtExit();
+        HMController.ReleaseAll(removing: true);
         Usbip.UsbipBackend.DetachOwn();
         var groups = OwnGroups(census, own);
         if (groups.Count > 0)
