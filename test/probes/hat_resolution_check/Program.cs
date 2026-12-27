@@ -134,16 +134,19 @@ internal sealed class Program
                 total++;
             }
 
-            // ── HatHundredths: integer hundredths-of-degree, truncating ─
-            // Encoder uses (long)v * range / 36000 (truncation, matches vJoy).
+            // ── HatHundredths: hundredths of a degree, to the nearest ──
+            // 44.00 degrees is NE on eight positions and 350.00 is N. Until
+            // 2.4.4 the encoder cut the value off, to N and NW.
             (int hund, int idxExpected)[] hundCases = {
                 (0,        0),
-                (9000,     (int)((long)9000  * range / 36000)),
-                (18000,    (int)((long)18000 * range / 36000)),
-                (27000,    (int)((long)27000 * range / 36000)),
-                (35999,    (int)((long)35999 * range / 36000)),
-                // Wrap test: -100 normalizes to 35900 → near-but-not-zero idx
-                (-100,     (int)((long)35900 * range / 36000)),
+                (4400,     (int)Math.Round(44.0 / 360.0 * range) % range),
+                (9000,     range / 4),
+                (18000,    range / 2),
+                (27000,    3 * range / 4),
+                (35000,    (int)Math.Round(350.0 / 360.0 * range) % range),
+                (35999,    0),
+                // Wrap test: -100 is 359.00 degrees.
+                (-100,     (int)Math.Round(359.0 / 360.0 * range) % range),
             };
             foreach (var (hund, idxExpected) in hundCases)
             {
@@ -152,6 +155,21 @@ internal sealed class Program
                 bool pass = observed == expected;
                 Console.WriteLine($"    [{(pass ? "PASS" : "FAIL")}] " +
                                   $"HatHundredths={hund,7} → idx={idxExpected,3} expected={expected,4} observed={observed,4}");
+                if (!pass) failures++;
+                total++;
+            }
+
+            // ── HatHundredths and HatDegrees are one angle ─────────
+            // Every quarter degree over three turns, which a float holds
+            // exactly, so the points halfway between two directions too.
+            {
+                int first = int.MinValue, differ = 0, seen = 0;
+                for (int hund = -36000; hund < 72000; hund += 25, seen++)
+                    if (EncodeAndReadHat(layout, hatHundredths: hund) != EncodeAndReadHat(layout, hatDegrees: hund / 100f) && differ++ == 0)
+                        first = hund;
+                bool pass = differ == 0;
+                Console.WriteLine($"    [{(pass ? "PASS" : "FAIL")}] HatHundredths and HatDegrees give one position for {seen} angles" +
+                                  (pass ? "" : $", {differ} differ, {first} first"));
                 if (!pass) failures++;
                 total++;
             }
@@ -181,7 +199,7 @@ internal sealed class Program
                     hatHundredths: 9000, // idx = range/4 = E
                     hatRaw: (ushort)logMax,
                     hatEnum: 5);
-                int expected = logMin + (int)((long)9000 * range / 36000);
+                int expected = logMin + range / 4;
                 bool pass = observed == expected;
                 Console.WriteLine($"    [{(pass ? "PASS" : "FAIL")}] priority: hund=9000 raw=logMax hat=South → " +
                                   $"hund wins. expected={expected} observed={observed}");

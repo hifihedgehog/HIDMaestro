@@ -148,13 +148,7 @@ public sealed partial class HMController : IDisposable
             s.Hat = HMHat.None;
             return s;
         }
-        if (s is { HatDegrees: null, HatHundredths: { } hundredths })
-        {
-            // Cut off, not rounded, as the descriptor's hat field takes it.
-            s.Hat = (HMHat)(((hundredths % 36000) + 36000) % 36000 * 8 / 36000 + 1);
-            return s;
-        }
-        if (s is { HatDegrees: null, HatRaw: { } raw })
+        if (s is { HatDegrees: null, HatHundredths: null, HatRaw: { } raw })
         {
             int held = Math.Clamp((int)raw, _hatFirst, _hatLast);
             if (_hatRawIsAngle)
