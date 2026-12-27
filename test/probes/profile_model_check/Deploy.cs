@@ -40,6 +40,8 @@ internal static class Deploy
         var c = new Checks("deploy");
         Section(c, "the gate", Gate);
         Section(c, "the start", Start);
+        Section(c, "a USB/IP device a driver package binds as a composite", CreateWaits.Composites);
+        Section(c, "an install that restarts a HID collection", CreateWaits.Restarts);
         Section(c, "the deploy lock", LockHandle);
         Section(c, "what HMDriverVersionException says", Cases);
         Section(c, "a refused create", RefusedCreate);

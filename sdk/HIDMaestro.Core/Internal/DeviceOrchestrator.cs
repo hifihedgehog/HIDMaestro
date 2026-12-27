@@ -1082,7 +1082,16 @@ internal static partial class DeviceOrchestrator
     /// it is none in <see cref="AwaitUsbipBluetoothHidStart"/>. Before
     /// 2.4.4 this wait took it for one when its look fell between the
     /// refusal and the unplug, a millisecond or two apart (S113 on the
-    /// Surface, 2026-12-27).</para></summary>
+    /// Surface, 2026-12-27).</para>
+    ///
+    /// <para>Where a driver package binds the device as a composite, its HID
+    /// collections sit under the HID interface's own node, and the package
+    /// can put a node of its own beside it. The wait is for the HID
+    /// interface's node then (<see cref="StartNodeOf"/>), whichever Windows
+    /// lists first, and one that fails its start throws and names the
+    /// package (<see cref="UsbipStartError"/>). Before that, a package's own
+    /// node in first place hid the failure, and the create returned a device
+    /// without a HID collection.</para></summary>
     internal static string AwaitUsbipStart(string serialInstanceId, int vhciPort, int controllerIndex, int hidCollections,
                                            Func<bool> arrived, Func<bool> settling)
     {
@@ -1091,12 +1100,12 @@ internal static partial class DeviceOrchestrator
         string usbInstanceId = onPort ?? serialInstanceId;
         int left = (int)Math.Max(0, 10000 - sw.ElapsedMilliseconds / TimeoutScale.Factor);
         var child = WaitForHidChild(usbInstanceId, controllerIndex, timeoutMs: left, settling);
-        if (child == StartWait.Failed) throw StartError(usbInstanceId, controllerIndex);
-        string? childId = child == StartWait.Done ? HidChildOf(usbInstanceId) : null;
+        if (child == StartWait.Failed) throw UsbipStartError(usbInstanceId, controllerIndex);
+        string? childId = child == StartWait.Done ? StartNodeOf(usbInstanceId) : null;
         var started = childId != null
-            ? WaitForDeviceStarted(childId, usbInstanceId, controllerIndex, timeoutMs: 10000, settling)
+            ? WaitForNodeStarted(childId, usbInstanceId, controllerIndex, settling)
             : StartWait.TimedOut;
-        if (started == StartWait.Failed) throw StartError(usbInstanceId, controllerIndex, childId);
+        if (started == StartWait.Failed) throw UsbipStartError(usbInstanceId, controllerIndex, childId);
         // A started devnode is not yet an interface a program can open:
         // Windows publishes a collection's HID interface a moment after its
         // devnode starts, and starts a descriptor's further collections one
@@ -1110,10 +1119,38 @@ internal static partial class DeviceOrchestrator
         // logged and the create goes on.
         int ready = -1;
         if (started == StartWait.Done)
-            ready = AwaitHidCollections(usbInstanceId, controllerIndex, hidCollections, 2000, nodeFailureThrows: false);
+        {
+            ready = AwaitHidCollections(usbInstanceId, controllerIndex, hidCollections, 2000, nodeFailureThrows: false, settling);
+            // The HID interface's node came after another node, and Windows
+            // reports a problem on it: it gets the time the first node had.
+            if (ready == 0 && StartNodeOf(usbInstanceId) is { } late && !late.Equals(childId, StringComparison.OrdinalIgnoreCase)
+                && DevnodeStatus(late) is (true, var lateStatus, _) && (lateStatus & DN_HAS_PROBLEM) != 0)
+            {
+                childId = late;
+                started = WaitForNodeStarted(late, usbInstanceId, controllerIndex, settling);
+                if (started == StartWait.Failed) throw UsbipStartError(usbInstanceId, controllerIndex, late);
+                if (started == StartWait.Done)
+                    ready = AwaitHidCollections(usbInstanceId, controllerIndex, hidCollections, 2000, nodeFailureThrows: false, settling);
+            }
+        }
         LogDiag($"    usbip start wait {usbInstanceId} on port {vhciPort}{(onPort == null ? " (not found on the port)" : "")}: child {childId ?? "(none)"} {child}, start {started}" +
                 $"{(ready < 0 ? "" : $", {ready} of {hidCollections} HID collections open")} in {sw.ElapsedMilliseconds}ms");
         return usbInstanceId;
+    }
+
+    /// <summary><see cref="WaitForDeviceStarted"/> with the derived wait's
+    /// 10 s, for the child <see cref="StartNodeOf"/> gave. An interface node
+    /// that still shows a problem then, with an install pending on the
+    /// machine, is on a slow PC. It gets the registration gate's wait for the
+    /// installs (<see cref="DeviceManager.InstallQueueWaitMs"/>) and 2 s
+    /// more before its failure stands. A HID collection's failure stands at
+    /// the 10 s, as it always has.</summary>
+    private static StartWait WaitForNodeStarted(string childId, string usbInstanceId, int controllerIndex, Func<bool> settling)
+    {
+        var started = WaitForDeviceStarted(childId, usbInstanceId, controllerIndex, timeoutMs: 10000, settling);
+        if (started != StartWait.Failed || IsHidCollection(childId) || !DeviceManager.InstallsPending()) return started;
+        DeviceManager.InstallsSettle(TimeoutScale.Apply(DeviceManager.InstallQueueWaitMs));
+        return WaitForDeviceStarted(childId, usbInstanceId, controllerIndex, timeoutMs: 2000, settling);
     }
 
     /// <summary>The start wait of a form that a profile which runs on UMDF2
@@ -1146,20 +1183,23 @@ internal static partial class DeviceOrchestrator
     /// under the USB device are open to a program
     /// (<see cref="OpenHidCollections"/>), waking on each HID interface
     /// Windows publishes and every 25 ms. A failed start throws, as
-    /// <see cref="StartError"/> names it: a collection's, the device's own
-    /// and, with <paramref name="nodeFailureThrows"/>, an interface node's.
-    /// Once they are open their first install is waited out
+    /// <see cref="UsbipStartError"/> names it: a collection's, a HID
+    /// interface node's, which <paramref name="settling"/> can hold off
+    /// (<see cref="StartVerdict"/>), and, with
+    /// <paramref name="nodeFailureThrows"/>, any interface node's and the
+    /// device's own. Once they are open their first install is waited out
     /// (<see cref="AwaitCollectionInstalls"/>). Returns how many were open
     /// when the wait ended, fewer than <paramref name="expected"/> when
     /// <paramref name="timeoutMs"/>, scaled, ran out.</summary>
-    private static int AwaitHidCollections(string usbInstanceId, int controllerIndex, int expected, int timeoutMs, bool nodeFailureThrows)
+    private static int AwaitHidCollections(string usbInstanceId, int controllerIndex, int expected, int timeoutMs, bool nodeFailureThrows,
+                                           Func<bool>? settling = null)
     {
         int open = 0;
         DeviceManager.WaitOnHidInterfaces(() =>
         {
-            open = OpenHidCollections(usbInstanceId, controllerIndex, nodeFailureThrows);
+            open = OpenHidCollections(usbInstanceId, controllerIndex, nodeFailureThrows, settling);
             if (open >= expected) return true;
-            if (nodeFailureThrows && StartFailed(usbInstanceId, controllerIndex)) throw StartError(usbInstanceId, controllerIndex);
+            if (nodeFailureThrows && StartFailed(usbInstanceId, controllerIndex)) throw UsbipStartError(usbInstanceId, controllerIndex);
             return false;
         }, timeoutMs);
         return open >= expected ? AwaitCollectionInstalls(usbInstanceId, controllerIndex, expected, nodeFailureThrows) : open;
@@ -1198,6 +1238,9 @@ internal static partial class DeviceOrchestrator
     /// (<see cref="DeviceNodeCreator.LoadedStackHoldsRecordedFilters"/>):
     /// the install that restarts a started collection writes its filter
     /// first, so a record and a stack that agree have no restart to come.
+    /// An install that adds no filter shows none of that, so a collection
+    /// this wait saw without an INF is taken once it was down after its INF
+    /// was recorded and is open again (<see cref="LookAtCollections"/>).
     /// Collections that stay installed and open for
     /// <see cref="InstalledHoldMs"/> are taken as they are in any case, for
     /// a stack that cannot be read. With the queue quiet for a second and
@@ -1214,13 +1257,15 @@ internal static partial class DeviceOrchestrator
         int quietMs = TimeoutScale.Apply(1000), holdMs = TimeoutScale.Apply(InstalledHoldMs);
         long quietSince = -1, heldSince = -1;
         int loadedLooks = 0, last = int.MaxValue;
+        var own = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         while (true)
         {
             // The first look, and every look at collections that are
             // installed, asks the queue without waiting. While one is still
             // to install, a look waits on the queue up to a quarter second.
             bool idle = DeviceManager.InstallsSettle(last >= expected ? 0 : (int)Math.Clamp(until - Environment.TickCount64, 0, 250));
-            int installed = last = InstalledHidCollections(deviceInstanceId, out bool loaded);
+            var (installed, _, loaded) = LookAtCollections(deviceInstanceId, own);
+            last = installed;
             bool quiet = idle && !DeviceManager.InstallsPending();
             long now = Environment.TickCount64;
             if (installed >= expected)
@@ -1257,66 +1302,227 @@ internal static partial class DeviceOrchestrator
     /// its filters loaded, before a wait takes them as settled.</summary>
     private const int InstalledHoldMs = 3000;
 
-    /// <summary>How many HID collections under the device are open to a
-    /// program and installed: started, with the HID interface published and
-    /// an INF recorded. They sit where <see cref="OpenHidCollections"/>
-    /// finds them. <paramref name="loaded"/> is true when there is one and
-    /// each one's loaded stack holds the filters its record names. Throws
-    /// nothing.</summary>
-    private static int InstalledHidCollections(string deviceInstanceId, out bool loaded)
+    /// <summary>What one look found of a device's HID collections: how many
+    /// are open to a program and installed (started, with the HID interface
+    /// published and an INF recorded), how many a pending install can still
+    /// restart, and whether no installed one has a restart to come.</summary>
+    internal readonly record struct CollectionLook(int Installed, int Unsettled, bool Loaded);
+
+    /// <summary>Looks at each HID collection under the device, where
+    /// <see cref="OpenHidCollections"/> finds them. Throws nothing.
+    ///
+    /// <para>An install records its INF on a started collection, takes the
+    /// collection down and starts it again. On 2026-12-27 a driver package
+    /// with a co-installer had the INF recorded 0.15 s after its install
+    /// began, the collection down for 3.4 s and back 0.5 s later, and the
+    /// install over 0.05 s after that (setupapi.dev.log). So a collection
+    /// without an INF, or down with one, is unsettled while an install is
+    /// pending. One whose start failed is not: no restart is on its
+    /// way.</para>
+    ///
+    /// <para><paramref name="own"/> keeps, across the looks of one wait, the
+    /// collections seen started without an INF, whose install is still to
+    /// come, and true once one was down with its INF recorded. One of them
+    /// that is open again has had its restart, and so has one whose loaded
+    /// stack holds a filter its record names. Without either, the restart is
+    /// still to come and <see cref="CollectionLook.Loaded"/> is
+    /// false.</para></summary>
+    internal static CollectionLook LookAtCollections(string deviceInstanceId, Dictionary<string, bool> own)
     {
-        int installed = 0;
+        int installed = 0, unsettled = 0;
         bool all = true;
-        foreach (string child in DeviceManager.GetChildIds(deviceInstanceId))
+        foreach (string child in ChildIdsOf(deviceInstanceId))
         {
-            if (IsHidCollection(child)) { if (Installed(child)) { installed++; all &= DeviceNodeCreator.LoadedStackHoldsRecordedFilters(child); } continue; }
-            foreach (string hid in DeviceManager.GetChildIds(child))
-                if (IsHidCollection(hid) && Installed(hid)) { installed++; all &= DeviceNodeCreator.LoadedStackHoldsRecordedFilters(hid); }
+            if (IsHidCollection(child)) { Look(child); continue; }
+            foreach (string hid in ChildIdsOf(child))
+                if (IsHidCollection(hid)) Look(hid);
         }
-        loaded = installed > 0 && all;
-        return installed;
+        return new(installed, unsettled, installed > 0 && all);
 
-        static bool IsHidCollection(string id) => id.StartsWith(@"HID\", StringComparison.OrdinalIgnoreCase);
-
-        static bool Installed(string hid)
+        void Look(string hid)
         {
-            var (present, status, _) = DevnodeStatus(hid);
-            return present && (status & DN_STARTED) != 0 && Usbip.VhciClient.HasPresentInterface(hid, DeviceManager.HidInterfaceClass)
-                && DeviceNodeCreator.PublishedInfOf(hid) != null;
+            var (present, status, problem) = DevnodeStatus(hid);
+            bool open = present && (status & DN_STARTED) != 0 && HidInterfacePresent(hid);
+            bool recorded = InfOf(hid) != null;
+            if (open && recorded)
+            {
+                installed++;
+                var (loaded, filters) = LoadedFilters(hid);
+                all &= loaded && (filters || !own.TryGetValue(hid, out bool restarted) || restarted);
+                return;
+            }
+            if (present && (status & DN_HAS_PROBLEM) != 0 && IsFailedStart(problem)) return;
+            unsettled++;
+            if (recorded) { if (own.ContainsKey(hid)) own[hid] = true; }
+            else if (present && (status & DN_STARTED) != 0) own[hid] = false;
         }
+    }
+
+    private static bool IsHidCollection(string id) => id.StartsWith(@"HID\", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>A UMDF2 create's last step: waits out an install that can
+    /// still restart one of the device's HID collections, so a program that
+    /// opens a collection as the create returns keeps it. The create's
+    /// start wait is for the first collection
+    /// (<see cref="AwaitCollectionInstalls"/>). A driver package on the PC
+    /// can name another one's hardware ID, and Windows then installs it each
+    /// time the device is made, as Logitech's logitechble.inf does for the
+    /// second collection of two of its mice.
+    ///
+    /// <para>With no install pending on the machine and an INF recorded on
+    /// every collection it returns at once, without a wait. Windows makes the
+    /// nodes of all collections together, then configures and starts them
+    /// one by one, and an install is in its queue a moment after the start it
+    /// follows. So a collection with no INF and no problem has its
+    /// configuration or its install still to come. With an install pending,
+    /// which can be any device's, or such a collection, it returns once no
+    /// collection is unsettled (<see cref="LookAtCollections"/>):
+    /// at once when the queue empties, and with the queue busy after two
+    /// looks in a row at collections with no restart to come, or after
+    /// <see cref="InstalledHoldMs"/>. A collection still unsettled a second
+    /// after the queue emptied, and the end of the registration gate's wait
+    /// (<see cref="DeviceManager.InstallQueueWaitMs"/>), end it too. It
+    /// throws nothing.</para></summary>
+    internal static void AwaitPendingRestarts(string deviceInstanceId)
+    {
+        if (!DeviceManager.InstallsPending() && !AnyToConfigure(deviceInstanceId)) return;
+        var sw = Stopwatch.StartNew();
+        long until = Environment.TickCount64 + TimeoutScale.Apply(DeviceManager.InstallQueueWaitMs);
+        int quietMs = TimeoutScale.Apply(1000), holdMs = TimeoutScale.Apply(InstalledHoldMs);
+        long quietSince = -1, heldSince = -1;
+        int loadedLooks = 0;
+        var own = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        CollectionLook look;
+        while (true)
+        {
+            bool idle = DeviceManager.InstallsSettle(20);
+            look = LookAtCollections(deviceInstanceId, own);
+            bool quiet = idle && !DeviceManager.InstallsPending();
+            long now = Environment.TickCount64;
+            if (look.Unsettled == 0)
+            {
+                if (heldSince < 0) heldSince = now;
+                loadedLooks = look.Loaded ? loadedLooks + 1 : 0;
+                if (quiet || loadedLooks >= 2 || now - heldSince >= holdMs) break;
+            }
+            else
+            {
+                heldSince = -1;
+                loadedLooks = 0;
+                if (!quiet) quietSince = -1;
+                else if (quietSince < 0) quietSince = now;
+                else if (now - quietSince >= quietMs) break;
+            }
+            if (now >= until) break;
+            if (idle) Thread.Sleep(20);
+        }
+        LogDiag($"    {deviceInstanceId}: {sw.ElapsedMilliseconds}ms for an install that could restart a HID collection, ended with {look.Installed} installed and open, {look.Unsettled} not" +
+                $"{(DeviceManager.InstallsPending() ? ", and an install pending" : "")}");
+    }
+
+    /// <summary>Whether a HID collection of the device has no INF recorded
+    /// and no problem.</summary>
+    private static bool AnyToConfigure(string deviceInstanceId)
+    {
+        foreach (string child in ChildIdsOf(deviceInstanceId))
+            if (IsHidCollection(child) && InfOf(child) == null && DevnodeStatus(child) is (true, var status, _) && (status & DN_HAS_PROBLEM) == 0)
+                return true;
+        return false;
     }
 
     /// <summary>How many HID collections under the USB device a program can
     /// open now: started, with the HID interface published. They sit
     /// directly under a device HidUsb binds, and under an interface node
     /// (<c>USB\...&amp;MI_nn</c>) of a composite. A collection whose start
-    /// failed throws, naming the device, and so does a failed interface
-    /// node when <paramref name="nodeFailureThrows"/>: a form's interface
-    /// nodes are its HID interfaces, where a node another driver package
-    /// adds beside a derived device's HID interface is not this
-    /// create's.</summary>
-    private static int OpenHidCollections(string usbInstanceId, int controllerIndex, bool nodeFailureThrows)
+    /// failed throws, naming the device, and so does the failed node of a
+    /// HID interface (<see cref="IsHidInterfaceNode"/>), which is the
+    /// device's own. With <paramref name="nodeFailureThrows"/> any failed
+    /// node does: a form's interface nodes are its HID interfaces, where a
+    /// node another driver package adds beside a derived device's HID
+    /// interface is not this create's.</summary>
+    private static int OpenHidCollections(string usbInstanceId, int controllerIndex, bool nodeFailureThrows, Func<bool>? settling = null)
     {
         int open = 0;
-        foreach (string child in DeviceManager.GetChildIds(usbInstanceId))
+        foreach (string child in ChildIdsOf(usbInstanceId))
         {
-            if (IsHidCollection(child)) { if (HidCollectionOpen(child, usbInstanceId, controllerIndex)) open++; continue; }
-            if (nodeFailureThrows && StartFailed(child, controllerIndex)) throw StartError(usbInstanceId, controllerIndex, child);
-            foreach (string hid in DeviceManager.GetChildIds(child))
-                if (IsHidCollection(hid) && HidCollectionOpen(hid, usbInstanceId, controllerIndex)) open++;
+            if (IsHidCollection(child)) { if (HidCollectionOpen(child, usbInstanceId, controllerIndex, settling)) open++; continue; }
+            if ((nodeFailureThrows || (IsHidInterfaceNode(child) && !DeviceManager.InstallsPending()))
+                && StartVerdict(child, controllerIndex, settling))
+                throw UsbipStartError(usbInstanceId, controllerIndex, child);
+            foreach (string hid in ChildIdsOf(child))
+                if (IsHidCollection(hid) && HidCollectionOpen(hid, usbInstanceId, controllerIndex, settling)) open++;
         }
         return open;
-
-        static bool IsHidCollection(string id) => id.StartsWith(@"HID\", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool HidCollectionOpen(string hid, string usbInstanceId, int controllerIndex)
+    private static bool HidCollectionOpen(string hid, string usbInstanceId, int controllerIndex, Func<bool>? settling)
     {
         var (present, status, _) = DevnodeStatus(hid);
-        if (present && (status & DN_STARTED) != 0) return Usbip.VhciClient.HasPresentInterface(hid, DeviceManager.HidInterfaceClass);
-        if (StartFailed(hid, controllerIndex)) throw StartError(usbInstanceId, controllerIndex, hid);
+        if (present && (status & DN_STARTED) != 0) return HidInterfacePresent(hid);
+        if (StartVerdict(hid, controllerIndex, settling)) throw UsbipStartError(usbInstanceId, controllerIndex, hid);
         return false;
     }
+
+    /// <summary>The child of a USB device whose start is the device's: a HID
+    /// collection, or the node of its HID interface where the device is
+    /// bound as a composite. The first child when neither is there yet, null
+    /// when there is none.</summary>
+    internal static string? StartNodeOf(string usbInstanceId)
+    {
+        if (HidChildOf(usbInstanceId) is not { } first) return null;
+        if (IsHidCollection(first) || IsHidInterfaceNode(first)) return first;
+        foreach (string child in ChildIdsOf(usbInstanceId))
+            if (IsHidCollection(child) || IsHidInterfaceNode(child)) return child;
+        return first;
+    }
+
+    /// <summary>What a USB/IP device's failed start throws:
+    /// <see cref="StartError"/>'s exception, and where a driver package that
+    /// is not Windows' own binds the device or the failed node, that package
+    /// and what the user can do about it.</summary>
+    internal static Exception UsbipStartError(string usbInstanceId, int controllerIndex, string? childId = null)
+    {
+        Exception error = StartError(usbInstanceId, controllerIndex, childId);
+        if (error is HMDriverVersionException) return error;
+        foreach (string? node in new[] { childId, usbInstanceId })
+        {
+            if (node == null || InfOf(node) is not { } inf || WinUsbBinding.IsInboxOrNone(inf)) continue;
+            string? provider = DriverProviderOf(node);
+            if (string.Equals(provider, WinUsbBinding.Provider, StringComparison.OrdinalIgnoreCase)) continue;
+            string maker = string.IsNullOrEmpty(provider) ? "" : $" from {provider}";
+            return new InvalidOperationException(
+                $"{error.Message} The driver package {inf}{maker} on this PC runs {node} in place of the driver Windows has for it. " +
+                "Update or uninstall the program that installed that package, then create the controller again.");
+        }
+        return error;
+    }
+
+    /// <summary>The children a devnode has in the device tree. This and the
+    /// five below are fields, so a check gives the waits a device of its
+    /// own.</summary>
+    internal static Func<string, List<string>> ChildIdsOf = DeviceManager.GetChildIds;
+
+    /// <summary>Whether a HID collection's interface is published.</summary>
+    internal static Func<string, bool> HidInterfacePresent = id => Usbip.VhciClient.HasPresentInterface(id, DeviceManager.HidInterfaceClass);
+
+    /// <summary>The INF recorded on a devnode, or null.</summary>
+    internal static Func<string, string?> InfOf = DeviceNodeCreator.PublishedInfOf;
+
+    /// <summary>The provider of the driver package on a devnode, or
+    /// null.</summary>
+    internal static Func<string, string?> DriverProviderOf = DeviceProperties.DriverProviderOf;
+
+    /// <summary>Whether a devnode's loaded stack holds every filter its
+    /// record names, and whether it names one.</summary>
+    internal static Func<string, (bool Loaded, bool Names)> LoadedFilters = DeviceNodeCreator.LoadedFilters;
+
+    /// <summary>Whether a devnode is the HID interface of a USB device
+    /// bound as a composite: Windows names an interface's node by its number
+    /// (<c>&amp;MI_nn</c>) and gives it the compatible ID of its class
+    /// (Microsoft Learn, "Standard USB identifiers"). A node without either
+    /// is not judged as the device's own.</summary>
+    internal static Func<string, bool> IsHidInterfaceNode = id =>
+        id.Contains("&MI_", StringComparison.OrdinalIgnoreCase) && WinUsbBinding.HasCompatibleId(id, @"USB\Class_03");
 
     /// <summary>The GIP function's start wait, the UMDF2 create's xinputhid
     /// wait for the USB device: Windows' GIP driver takes the Hello, the
@@ -2647,6 +2853,9 @@ internal static partial class DeviceOrchestrator
             }
         }
 
+        // ── Step 8: an install that can still restart a HID collection ───
+        if ((mainInstanceId ?? companionId) is { } made) AwaitPendingRestarts(made);
+
         // Return main instance ID, or companion ID for companion-only profiles
         returnedId = mainInstanceId ?? companionId;
         return returnedId;
@@ -2751,10 +2960,12 @@ internal static partial class DeviceOrchestrator
         if (RemovalPending(instanceId)) return true;
         if (!present || (status & DN_HAS_PROBLEM) == 0) return false;
         if (final) return true;
-        return problem is CM_PROB_FAILED_START or CM_PROB_FAILED_ADD or CM_PROB_FAILED_DRIVER_ENTRY
-                or CM_PROB_DRIVER_FAILED_LOAD or CM_PROB_FAILED_POST_START
-            && !DeviceManager.InstallsPending();
+        return IsFailedStart(problem) && !DeviceManager.InstallsPending();
     }
+
+    private static bool IsFailedStart(uint problem) =>
+        problem is CM_PROB_FAILED_START or CM_PROB_FAILED_ADD or CM_PROB_FAILED_DRIVER_ENTRY
+            or CM_PROB_DRIVER_FAILED_LOAD or CM_PROB_FAILED_POST_START;
 
     /// <summary><see cref="StartFailed"/> for a wait on a device that can
     /// refuse a start itself. A USB/IP device whose record holds another

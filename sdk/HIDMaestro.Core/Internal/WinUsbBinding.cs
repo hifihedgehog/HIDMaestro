@@ -1429,7 +1429,7 @@ DeviceName = ""{deviceName}""
         && !string.IsNullOrEmpty(priorInf)
         && !string.Equals(Path.GetFileName(priorInf), "winusb.inf", StringComparison.OrdinalIgnoreCase);
 
-    private static bool IsInboxOrNone(string? inf) =>
+    internal static bool IsInboxOrNone(string? inf) =>
         string.IsNullOrEmpty(inf)
         || !Path.GetFileName(inf).StartsWith("oem", StringComparison.OrdinalIgnoreCase);
 
@@ -1549,7 +1549,7 @@ DeviceName = ""{deviceName}""
 
     /// <summary>True when the present devnode lists <paramref name="id"/>
     /// among its compatible IDs.</summary>
-    private static bool HasCompatibleId(string instanceId, string id) =>
+    internal static bool HasCompatibleId(string instanceId, string id) =>
         CM_Locate_DevNodeW(out uint dev, instanceId, CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS
         && ReadMultiSz(dev, CM_DRP_COMPATIBLEIDS).Any(c => c.Equals(id, StringComparison.OrdinalIgnoreCase));
 

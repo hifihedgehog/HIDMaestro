@@ -3309,6 +3309,9 @@ function Scenario-Arith-Roundtrip {
 # profile gives (hidPid, hidVersionNumber, hidProductString) reach the
 # driver's values, the deploy floor is 2.0.0, the start waits hold a failed
 # start while Windows installs or the device settles after one it refused,
+# a USB/IP device a driver package binds as a composite fails its create
+# with the package's name when its HID interface fails, a UMDF2 create
+# waits out an install that restarts a later HID collection,
 # FromProfile copies the whole profile, and HMProfile's maps, extended
 # reports and layout read as copies a program can change without changing
 # the profile. Offline.

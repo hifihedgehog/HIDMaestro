@@ -64,6 +64,13 @@ internal static partial class DeviceProperties
         pid = 4
     };
 
+    // DEVPKEY_Device_DriverProvider = {a8b865dd-2e3d-4094-ad97-e593a70c75d6}, 9
+    private static DEVPROPKEY DEVPKEY_DriverProvider = new()
+    {
+        fmtid = new Guid(0xa8b865dd, 0x2e3d, 0x4094, 0xad, 0x97, 0xe5, 0x93, 0xa7, 0x0c, 0x75, 0xd6),
+        pid = 9
+    };
+
     // DEVPKEY_Device_InstanceId = {78c34fc8-104a-4aca-9ea4-524d52996e57}, 256
     private static DEVPROPKEY DEVPKEY_InstanceId = new()
     {
@@ -89,6 +96,11 @@ internal static partial class DeviceProperties
 
     private const uint DEVPROP_TYPE_EMPTY = 0x00;
     private const uint DEVPROP_TYPE_STRING = 0x12;
+
+    /// <summary>Who made the driver package on a present devnode, as its
+    /// INF names the provider, or null.</summary>
+    internal static string? DriverProviderOf(string instanceId) =>
+        CM_Locate_DevNodeW(out uint node, instanceId, 0) == 0 ? ReadString(node, ref DEVPKEY_DriverProvider) : null;
 
     // ── a Bluetooth LE device's address and maker ────────────────────────
 

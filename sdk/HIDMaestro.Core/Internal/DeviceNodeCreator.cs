@@ -551,12 +551,20 @@ internal static partial class DeviceNodeCreator
     /// device 16 ms later (setupapi.dev.log, "Configuring device" to
     /// "Restarting device completed"). False when the record or the stack
     /// cannot be read.</summary>
-    internal static bool LoadedStackHoldsRecordedFilters(string instId)
+    internal static bool LoadedStackHoldsRecordedFilters(string instId) => LoadedFilters(instId).Loaded;
+
+    /// <summary><see cref="LoadedStackHoldsRecordedFilters"/>'s answer, and
+    /// whether the record names a filter at all.</summary>
+    internal static (bool Loaded, bool Names) LoadedFilters(string instId)
     {
-        if (CM_Locate_DevNodeW(out uint dev, instId, 0) != 0) return false;
+        if (CM_Locate_DevNodeW(out uint dev, instId, 0) != 0) return (false, false);
         var filters = RecordedFilters(instId);
-        if (filters == null) return false;
-        if (filters.Count == 0) return true;
+        if (filters == null) return (false, false);
+        return filters.Count == 0 ? (true, false) : (StackHolds(dev, filters), true);
+    }
+
+    private static bool StackHolds(uint dev, System.Collections.Generic.List<string> filters)
+    {
         var key = DEVPKEY_Device_Stack;
         uint len = 0;
         CM_Get_DevNode_PropertyW(dev, ref key, out _, null, ref len, 0);
