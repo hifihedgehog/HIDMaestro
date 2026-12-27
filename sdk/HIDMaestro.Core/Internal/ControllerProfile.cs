@@ -1430,9 +1430,12 @@ public sealed class ControllerProfile
     /// it reads the IDs from the name of the HID device, which has none under
     /// ROOT\HIDClass. Windows also takes a mouse there for a built-in
     /// pointing device and drops its left clicks after a typed letter
-    /// (issue #81). The digitizers stay as they are.</summary>
+    /// (issue #81). A digitizer stays under ROOT, and so does an "other"
+    /// profile whose descriptor is a touch device or a pen.</summary>
     [JsonIgnore]
-    internal bool TakesOwnContainer => HasDescriptor && !IsDigitizer;
+    internal bool TakesOwnContainer => HasDescriptor && !IsDigitizer
+        && !(string.Equals(Type, "other", StringComparison.OrdinalIgnoreCase)
+             && GetOrBuildKeyboardMousePacker() is { } packer && (packer.HasTouch || packer.HasPen));
 
     /// <summary>The report a keyboard or mouse that gets every report
     /// delivered sends a data-only frame as: its dataReportId, else the
