@@ -469,6 +469,20 @@ internal sealed class LiteralChecks
     bool Binds(ulong v, bool idForm, bool composite, bool constant, (bool Vendor, bool Product, bool Strong) n) =>
         (n.Vendor || n.Product) && (idForm || ((composite || constant || n.Strong) && v != 0) || CatalogId(v));
 
+    // Whether the token at i is in an initializer that sets fmtid too: the
+    // pid beside it is the number of a property key (DEVPROPKEY and
+    // PROPERTYKEY have these two fields), whatever its value.
+    bool InPropertyKey(int i)
+    {
+        int open = i - 1;
+        while (open >= 0 && !Is(open, "{"))
+            open = t[open].Kind == Tk.Punct && t[open].Text is "}" or ")" or "]" && m[open] < open ? m[open] - 1 : open - 1;
+        if (open < 0) return false;
+        for (int k = open + 1; k < Math.Min(m[open], t.Count - 1); k = Skip(k) + 1)
+            if (IsIdent(k) && t[k].Text == "fmtid" && Is(k + 1, "=")) return true;
+        return false;
+    }
+
     // A literal or a constant expression compared with, switched on or
     // assigned to an expression named for an ID (Binds says when). By value
     // alone, a catalog vendor ID as a four-digit hex literal or a constant
@@ -489,7 +503,7 @@ internal sealed class LiteralChecks
         if (ctx != null && operand != null)
         {
             var n = NamingOf(operand);
-            if (Binds(v, idForm, composite, false, n))
+            if (Binds(v, idForm, composite, false, n) && !(operand == "pid" && ctx == "initializer" && InPropertyKey(i)))
             {
                 string what = n.Product ? "product" : "vendor";
                 sink.Hit(x.Line, n.Product ? HitGroups.Product : HitGroups.Vendor, $"{what} ID {ctx}", operand + " " + text);
