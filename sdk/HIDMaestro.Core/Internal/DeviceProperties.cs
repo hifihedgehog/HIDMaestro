@@ -64,6 +64,13 @@ internal static partial class DeviceProperties
         pid = 4
     };
 
+    // DEVPKEY_Device_InstanceId = {78c34fc8-104a-4aca-9ea4-524d52996e57}, 256
+    private static DEVPROPKEY DEVPKEY_InstanceId = new()
+    {
+        fmtid = new Guid(0x78c34fc8, 0x104a, 0x4aca, 0x9e, 0xa4, 0x52, 0x4d, 0x52, 0x99, 0x6e, 0x57),
+        pid = 256
+    };
+
     // DEVPKEY_Bluetooth_DeviceAddress = {2bd67d8b-8beb-48d5-87e0-6cda3428040a}, 1
     // (bthguid.h), PKEY_DeviceInterface_Bluetooth_DeviceAddress in hidapi
     private static DEVPROPKEY DEVPKEY_BluetoothAddress = new()
@@ -151,7 +158,7 @@ internal static partial class DeviceProperties
         CM_Set_DevNode_PropertyW(devInst, ref DEVPKEY_BusReportedDeviceDesc,
             DEVPROP_TYPE_STRING, strBytes, (uint)strBytes.Length, 0);
 
-        if (CM_Get_Child(out uint childInst, devInst, 0) == 0)
+        if (HidChild(devInst, out uint childInst))
         {
             if (hidDescription == null) { NameHidDevice(childInst, null, description); return; }
             byte[] hidBytes = Encoding.Unicode.GetBytes(hidDescription + "\0");
@@ -176,7 +183,7 @@ internal static partial class DeviceProperties
         CM_Set_DevNode_PropertyW(devInst, ref DEVPKEY_DeviceDesc,
             DEVPROP_TYPE_STRING, strBytes, (uint)strBytes.Length, 0);
 
-        if (CM_Get_Child(out uint childInst, devInst, 0) == 0)
+        if (HidChild(devInst, out uint childInst))
         {
             if (hidName == null) { NameHidDevice(childInst, null, name); return true; }
             byte[] hidBytes = Encoding.Unicode.GetBytes(hidName + "\0");
@@ -213,10 +220,19 @@ internal static partial class DeviceProperties
             DEVPROP_TYPE_STRING, strBytes, len, 0);
 
         // HID child (if any): the same triple, with the HID device's name
-        if (CM_Get_Child(out uint childInst, devInst, 0) == 0)
+        if (HidChild(devInst, out uint childInst))
             NameHidDevice(childInst, hidName, name);
         return true;
     }
+
+    /// <summary>The first child of <paramref name="parent"/> when it is a HID
+    /// device. An Xbox 360 pad's XUSB companion has the pad's HID parent for
+    /// a child, which has a name of its own.</summary>
+    private static bool HidChild(uint parent, out uint child) =>
+        CM_Get_Child(out child, parent, 0) == 0 && IsHid(child);
+
+    private static bool IsHid(uint inst) =>
+        ReadString(inst, ref DEVPKEY_InstanceId)?.StartsWith(@"HID\", StringComparison.OrdinalIgnoreCase) == true;
 
     /// <summary>Names one HID device: <paramref name="hidName"/>, or, with
     /// null, the name Windows gives it.
@@ -330,7 +346,7 @@ internal static partial class DeviceProperties
                             DEVPROP_TYPE_STRING, strBytes, (uint)strBytes.Length, 0);
                         CM_Set_DevNode_PropertyW(devInst, ref DEVPKEY_DeviceDesc,
                             DEVPROP_TYPE_STRING, strBytes, (uint)strBytes.Length, 0);
-                        if (CM_Get_Child(out uint childInst, devInst, 0) == 0)
+                        if (HidChild(devInst, out uint childInst))
                             NameHidDevice(childInst, hidName, name);
                     }
                 }
@@ -407,7 +423,7 @@ internal static partial class DeviceProperties
                     if (CM_Get_Child(out uint child, devInst, 0) == 0)
                     {
                         uint cur = child;
-                        do { NameHidDevice(cur, hidName, name); }
+                        do { if (IsHid(cur)) NameHidDevice(cur, hidName, name); }
                         while (CM_Get_Sibling(out cur, cur, 0) == 0);
                     }
                 }

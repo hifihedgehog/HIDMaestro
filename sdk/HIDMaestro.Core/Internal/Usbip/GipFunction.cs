@@ -86,6 +86,15 @@ internal static class GipFunction
     static bool HasIdentity(string name) =>
         Root.TryGetProperty("identities", out var ids) && ids.ValueKind == JsonValueKind.Object && ids.TryGetProperty(name, out _);
 
+    /// <summary>The version number of the USB device a pad on a cable is, the
+    /// <c>bcdDevice</c> of the identity the profile names, or null for a
+    /// profile that names none of the model's.</summary>
+    internal static ushort? VersionOf(ControllerProfile profile) =>
+        profile.Gip?.Identity is { Length: > 0 } name
+        && Root.TryGetProperty("identities", out var ids) && ids.ValueKind == JsonValueKind.Object
+        && ids.TryGetProperty(name, out var identity) && identity.TryGetProperty("bcdDevice", out var version)
+            ? ModelRegistry.ParseId(version.GetString()!, $"$.gipFunction.identities.{name}.bcdDevice") : null;
+
     /// <summary>The VID, PID and version of the HID child Windows' GIP
     /// driver makes for a GIP device, from the model's <c>hidChild</c>: the
     /// device under whose XInput child xinputhid sits.</summary>
