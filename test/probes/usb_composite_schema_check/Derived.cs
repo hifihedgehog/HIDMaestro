@@ -84,7 +84,8 @@ internal static partial class Program
                                                               && UsbPresentation.Resolve(p.Inner) is { Kind: UsbPresentationKind.DerivedHid }),
               $"{bluetoothHid.Count}: {string.Join(", ", bluetoothHid.Select(p => p.Id))}");
         var xusb = deployable.Where(p => XInputPresentation.Resolve(p.Inner).XusbCompanion && p.Inner.UsbConfiguration == null).ToList();
-        var derived = deployable.Where(p => p.SupportsBackend(HMBackend.Usbip) && p.Inner.UsbConfiguration == null && !xusb.Contains(p) && !gip.Contains(p)).ToList();
+        // A usbConfiguration of pins, as joycon-charging-grip's, is derived too.
+        var derived = deployable.Where(p => p.SupportsBackend(HMBackend.Usbip) && p.Inner.UsbConfiguration is not { IsAuthored: true } && !xusb.Contains(p) && !gip.Contains(p)).ToList();
         var authored = deployable.Where(p => p.Inner.UsbConfiguration is { IsAuthored: true }).ToList();
         Console.WriteLine($"  [note] {derived.Count} derive their presentation, {bluetoothHid.Count} of them from their Bluetooth HID form, {xusb.Count} present the XUSB function, {gip.Count} the GIP function, {authored.Count} author it");
         Check("every UMDF2-default profile with a descriptor and no XInput stack of its own derives one",
@@ -92,7 +93,7 @@ internal static partial class Program
               $"{derived.Count} + {xusb.Count} + {gip.Count} + {refused.Count} + {authored.Count} of {deployable.Count}");
 
         var golden = new StringBuilder();
-        golden.AppendLine("# The device and configuration descriptors each profile with no usbConfiguration presents on the USB/IP backend.");
+        golden.AppendLine("# The device and configuration descriptors each profile that authors none presents on the USB/IP backend.");
         golden.AppendLine("# usb_composite_schema_check (S42) compares them. 'UsbCompositeSchemaCheck.exe write' rewrites this file.");
         var failures = new List<string>();
         foreach (var p in derived.OrderBy(p => p.Id, StringComparer.Ordinal))
@@ -210,7 +211,8 @@ internal static partial class Program
         if (d[2] != 0x00 || d[3] != 0x02 || d[4] != 0 || d[17] != 1) return "bcdUSB, class or configuration count";
         if (set.NumInterfaces != 1 || !set.HasHidInterface || set.HidInterfaceNumber != 0) return "not one HID interface";
         if (c[2] + (c[3] << 8) != c.Length) return "wTotalLength";
-        if (c[7] != 0x80 || c[8] != 250) return $"bmAttributes 0x{c[7]:X2}, bMaxPower {c[8]}";
+        var pins = p.Inner.UsbConfiguration;
+        if (c[7] != (pins?.Attributes ?? 0x80) || c[8] != (pins?.MaxPowerMilliamps ?? 500) / 2) return $"bmAttributes 0x{c[7]:X2}, bMaxPower {c[8]}";
         var hid = set.GetHidDescriptor(0x21, 0)!;
         int declared = hid[7] | (hid[8] << 8);
         if (declared != p.GetDescriptorBytes()!.Length) return "HID class descriptor length";
@@ -225,11 +227,13 @@ internal static partial class Program
         if (set.Speed != (high ? 3u : 2u)) return $"speed {set.Speed}, longest report {Math.Max(longestIn, longestOut)}";
         int cap = high ? 1024 : 64;
         if (!set.Endpoints.TryGetValue(0x81, out var inEp) || inEp.TransferType != 3 || inEp.MaxPacketSize != Math.Min(longestIn > 0 ? longestIn : 8, cap)
-            || inEp.Interval != (high ? 4 : 1))
+            || inEp.Interval != (pins?.InEndpoint?.Interval ?? (high ? 4 : 1)))
             return "IN endpoint";
-        bool hasOut = set.Endpoints.TryGetValue(0x01, out var outEp);
+        byte outAt = Convert.ToByte(pins?.OutEndpoint?.Address ?? "0x01", 16);
+        bool hasOut = set.Endpoints.TryGetValue(outAt, out var outEp);
         if (hasOut != (outs.Count > 0)) return $"OUT endpoint {(hasOut ? "present" : "absent")}, {outs.Count} output reports";
-        if (hasOut && (outEp.TransferType != 3 || outEp.MaxPacketSize != Math.Min(longestOut, cap))) return "OUT endpoint size";
+        if (hasOut && (outEp.TransferType != 3 || outEp.MaxPacketSize != Math.Min(longestOut, cap)
+                       || outEp.Interval != (pins?.OutEndpoint?.Interval ?? (high ? 4 : 1)))) return "OUT endpoint size or interval";
         if (set.Endpoints.Count != (hasOut ? 2 : 1)) return "endpoint count";
         if (set.UsbInstanceId == null || !set.UsbInstanceId.StartsWith($@"USB\VID_{p.VendorId:X4}&PID_{p.ProductId:X4}\", StringComparison.Ordinal))
             return $"USB instance id {set.UsbInstanceId ?? "none"}";

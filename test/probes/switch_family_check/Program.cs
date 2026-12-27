@@ -32,6 +32,11 @@
 //     SDL's USB setup with the device type and sends the 64-byte 0x30 report
 //     after it
 //
+// Last joycon-charging-grip, the grip with both Joy-Cons as one HID
+// interface, in the form both backends run: silent until a host speaks,
+// then 0x81 and 0x21 answers and the 0x30 report with both halves, and
+// never the 0x3F a wired pad does not send.
+//
 // Exit 0 PASS, 1 FAIL.
 using System;
 using System.Collections.Generic;
@@ -269,6 +274,7 @@ internal static class Program
             CheckPad(pad, p, proto);
             CheckOnUsb(pad, byId);
         }
+        CheckGrip(byId);
     }
 
     static byte[] Subcommand(ref byte number, byte id, int length, params byte[] data)
@@ -486,5 +492,144 @@ internal static class Program
         var build = new Build { Engine = e };
         int n = runner.Visit(build);
         Check($"{formId}: after the handshake the 64-byte 0x30 report", n == 64 && build.Buffer[0] == 0x30, $"{n} bytes");
+    }
+
+    /// <summary>joycon-charging-grip: both Joy-Cons in the grip as one HID
+    /// interface, the right one's (SDL_hidapi_switch.c
+    /// CalculateControllerType takes every interface but 1 for the right).
+    /// Its protocol is the UMDF2 form, which the USB/IP backend runs behind
+    /// the derived device.</summary>
+    static void CheckGrip(Dictionary<string, ControllerProfile> byId)
+    {
+        const string id = "joycon-charging-grip";
+        Console.WriteLine($"  {id}");
+        if (!byId.TryGetValue(id, out var g) || !byId.TryGetValue("joycon-r-usb", out var right)) { Check($"{id}: in the catalog", false); return; }
+        Check($"{id}: 057E:200E, version 2.00, on USB, on both backends",
+              g.VendorId == 0x057E && g.ProductId == 0x200E && g.VersionNumber == 0x0200 && !g.IsBluetooth
+              && !g.RequiresUsbipBackend && UsbPresentation.NotPresentableReason(g) == null,
+              $"{g.VendorId:X4}:{g.ProductId:X4} {g.VersionNumber:X4} {g.Connection}");
+
+        // The report descriptor and what it declares: 0x3F is not in it.
+        var map = HidReportMap.Parse(g.GetDescriptorBytes()!);
+        string Ids(HidReportKind kind) => string.Join(" ", map.Reports.Where(q => q.Kind == kind).Select(q => q.ReportId.ToString("X2")).Order());
+        Check($"{id}: the real grip's descriptor, inputs 21 30 81 and outputs 01 10 80 82",
+              g.Descriptor == right.Descriptor && Ids(HidReportKind.Input) == "21 30 81" && Ids(HidReportKind.Output) == "01 10 80 82",
+              $"in {Ids(HidReportKind.Input)}, out {Ids(HidReportKind.Output)}");
+
+        // The USB/IP device: the grip's own device descriptor, attributes,
+        // current and endpoints (linux-hardware.org probe 5c2a36d024), with
+        // one interface where the grip has two.
+        var usb = new UsbDescriptorSet(g);
+        var real = new UsbDescriptorSet(right);
+        byte[] c = usb.ConfigurationDescriptor, w = real.ConfigurationDescriptor;
+        Check($"{id}: on USB/IP the grip's device descriptor, attributes, current and endpoints of interface 0",
+              usb.DeviceDescriptor.AsSpan().SequenceEqual(real.DeviceDescriptor) && c.Length == 41 && c[4] == 1
+              && c.AsSpan(7, 34).SequenceEqual(w.AsSpan(7, 34)), Convert.ToHexString(c));
+
+        CompiledProtocol? proto = null;
+        try { g.ValidateDeviceModel(); proto = CompiledProtocol.Compile(g, null); }
+        catch (Exception ex) { Check($"{id}: its protocol compiles", false, ex.Message); }
+        Check($"{id}: carries a protocol", proto != null);
+        if (proto == null) return;
+        const int index = 1;
+        var (e, runner) = Engine(g, proto, index);
+        var build = new Build { Engine = e };
+        var spec = g.StateBlockSpecForCodec();
+        byte[] Block(HMGamepadState st, float lx = 0.5f, float ly = 0.5f, float rx = 0.5f, float ry = 0.5f)
+        {
+            var block = new byte[spec.Size];
+            VendorBlobCodec.EncodeInput(spec, st, lx, ly, rx, ry, 0f, 0f, block, new VendorBlobCodec.EncoderState());
+            return block;
+        }
+        byte[] Send(params byte[] command)
+        {
+            var packet = new byte[64];
+            command.CopyTo(packet, 0);
+            e.HandleCommand(packet, Stopwatch.GetTimestamp());
+            var r = new byte[64];
+            int k = e.TakeReply(r.Length, r);
+            return r[..Math.Max(0, k)];
+        }
+
+        int before = VisitWith(runner, build, Block(new HMGamepadState { Buttons = HMButton.A }));
+        Check($"{id}: no report before a host speaks, a button pressed or not", runner.Visit(build) == 0 && before == 0, $"{before} bytes");
+
+        // SDL's USB setup (SDL_hidapi_switch.c BTrySetupUSB and
+        // BReadDeviceInfo) against dekuNukem's sample of a grip with a right
+        // Joy-Con, 81 01 00 02 and the address (USB-HID-Notes.md).
+        byte[] status = Send(0x80, 0x01), hello = Send(0x80, 0x02), baud = Send(0x80, 0x03), noTimeout = Send(0x80, 0x04);
+        Check($"{id}: 80 01 answers 81 01 00 02 and the address, least significant byte first",
+              status.Length == 64 && status.AsSpan(0, 10).SequenceEqual(new byte[] { 0x81, 0x01, 0x00, 0x02, 0x30 + index, 0x4D, 0x48, 0xE9, 0xB6, 0x98 }),
+              status.Length > 9 ? Convert.ToHexString(status.AsSpan(0, 10)) : "none");
+        Check($"{id}: 80 02 and 80 03 answer 81 02 and 81 03, and 80 04 nothing",
+              hello.Length == 64 && hello[0] == 0x81 && hello[1] == 0x02 && baud.Length == 64 && baud[0] == 0x81 && baud[1] == 0x03
+              && noTimeout.Length == 0);
+
+        byte number = 0;
+        byte[] info = Send(Subcommand(ref number, 0x02, 49));
+        Check($"{id}: the device info subcommand answers type 02 and the address of 81 01 in a 64-byte 0x21 reply",
+              info.Length == 64 && info[0] == 0x21 && info[13] == 0x82 && info[14] == 0x02 && info[17] == 0x02
+              && Enumerable.Range(0, 6).All(i => info[19 + i] == status[9 - i]), info.Length > 26 ? Convert.ToHexString(info.AsSpan(13, 14)) : "none");
+        byte[] cal = Send(Subcommand(ref number, 0x10, 49, Spi(0x603D, 0x12)));
+        var leftCal = new byte[9]; var rightCal = new byte[9];
+        ReadSpi(byId["joycon-l-usb"], 0x603D, leftCal);
+        ReadSpi(right, 0x6046, rightCal);
+        Check($"{id}: the stick calibration is the Joy-Con (L)'s left stick and the Joy-Con (R)'s right one",
+              cal.Length == 64 && cal[13] == 0x90 && cal.AsSpan(15, 5).SequenceEqual(Spi(0x603D, 0x12))
+              && cal.AsSpan(20, 9).SequenceEqual(leftCal) && cal.AsSpan(29, 9).SequenceEqual(rightCal) && leftCal[0] != 0xFF && rightCal[1] != 0xFF,
+              cal.Length > 37 ? Convert.ToHexString(cal.AsSpan(20, 18)) : "none");
+
+        int n = VisitWith(runner, build, g.StateBlockAtRest());
+        Check($"{id}: after the handshake the 64-byte 0x30 report, byte 2 91 and byte 12 0A",
+              n == 64 && build.Buffer[0] == 0x30 && build.Buffer[2] == 0x91 && build.Buffer[12] == 0x0A,
+              n > 12 ? Convert.ToHexString(build.Buffer.AsSpan(0, 13)) : $"{n} bytes");
+
+        // Each button on the bit the Joy-Con that has it sends: the right
+        // one's in byte 3, both in byte 4, the left one's in byte 5
+        // (dekuNukem bluetooth_hid_notes.md, SDL HandleFullControllerState).
+        var miss = new List<string>();
+        foreach (var (bit, at, mask) in new[]
+        {
+            (0, 3, 0x04), (1, 3, 0x08), (2, 3, 0x01), (3, 3, 0x02), (5, 3, 0x40), (7, 3, 0x80),
+            (8, 4, 0x01), (9, 4, 0x02), (11, 4, 0x04), (10, 4, 0x08), (12, 4, 0x10), (13, 4, 0x20),
+            (4, 5, 0x40), (6, 5, 0x80),
+        })
+        {
+            int m = VisitWith(runner, build, Block(new HMGamepadState { Buttons = (HMButton)(1u << bit) }));
+            if (m != 64 || build.Buffer[at] != mask || Enumerable.Range(3, 3).Any(i => i != at && build.Buffer[i] != 0))
+                miss.Add($"#{bit}->{(m == 64 ? Convert.ToHexString(build.Buffer.AsSpan(3, 3)) : "none")}");
+        }
+        foreach (var (hat, mask) in new[] { (HMHat.South, 0x01), (HMHat.North, 0x02), (HMHat.East, 0x04), (HMHat.West, 0x08) })
+        {
+            int m = VisitWith(runner, build, ArrowBlock(spec, hat));
+            if (m != 64 || build.Buffer[5] != mask || build.Buffer[3] != 0 || build.Buffer[4] != 0)
+                miss.Add($"{hat}->{(m == 64 ? Convert.ToHexString(build.Buffer.AsSpan(3, 3)) : "none")}");
+        }
+        Check($"{id}: the 14 buttons and four arrows of both halves on their 0x30 bits", miss.Count == 0, string.Join(" ", miss));
+
+        // Both sticks, 12 bits an axis: left in bytes 6 to 8, right in 9 to
+        // 11, X low, and up is high.
+        static (int X, int Y) Stick(byte[] b, int at) => (b[at] | ((b[at + 1] & 0x0F) << 8), (b[at + 1] >> 4) | (b[at + 2] << 4));
+        VisitWith(runner, build, Block(new HMGamepadState(), lx: 1f, ly: 0f));
+        var (l1, r1) = (Stick(build.Buffer, 6), Stick(build.Buffer, 9));
+        VisitWith(runner, build, Block(new HMGamepadState(), rx: 0f, ry: 1f));
+        var (l2, r2) = (Stick(build.Buffer, 6), Stick(build.Buffer, 9));
+        Check($"{id}: each half's stick in its own three bytes",
+              l1 == (3584, 3584) && r2 == (512, 512) && l2.X is >= 2046 and <= 2049 && r1.X is >= 2046 and <= 2049, $"{l1} {r1} {l2} {r2}");
+
+        byte[] mode = Send(Subcommand(ref number, 0x03, 49, 0x3F));
+        int simple = VisitWith(runner, build, Block(new HMGamepadState { Buttons = HMButton.B }));
+        byte[] back = Send(Subcommand(ref number, 0x03, 49, 0x30));
+        int full = VisitWith(runner, build, g.StateBlockAtRest());
+        Check($"{id}: simple mode stops the reports and never sends 0x3F, and full mode starts them again",
+              mode.Length == 64 && mode[13] == 0x80 && simple == 0 && back.Length == 64 && full == 64 && build.Buffer[0] == 0x30, $"{simple} {full}");
+    }
+
+    /// <summary>What <paramref name="p"/>'s SPI image holds at
+    /// <paramref name="address"/>.</summary>
+    static void ReadSpi(ControllerProfile p, uint address, byte[] into)
+    {
+        var (e, _) = Engine(p, CompiledProtocol.Compile(p, p.RequiresUsbipBackend ? new UsbDescriptorSet(p) : null)!, 0);
+        e.ReadMemory(0, address, into);
     }
 }

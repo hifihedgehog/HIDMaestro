@@ -366,8 +366,10 @@ ibuffalo-snes
   chrome rawinput: USB,2-axis 8-button gamepad (STANDARD GAMEPAD Vendor: 0583 Product: 2060)
 
 joycon-charging-grip
-  hid 057E:200E version 0100 usage 0001:0005 product "Joy-Con Charging Grip" bus USB
-  wgi "HID-compliant game controller" 057E:200E wired gamepad no buttons 16 axes 4 switches 1
+  hid 057E:200E version 0200 usage 0001:0004 product "Joy-Con Charging Grip" bus USB
+  wgi "HID-compliant game controller" 057E:200E wired gamepad no buttons 18 axes 4 switches 1
+  # SDL's Switch driver names a pad by the type it answers over the Switch protocol, 057E:2007 for the right Joy-Con (SDL_hidapi_switch.c, HIDAPI_SetDeviceProduct), as it names one in a real grip.
+  sdl "Nintendo Switch Joy-Con (R)" 057E:2007 version 0200 bus USB driver h type 1 gamepad joyconright/joyconright connection wired
   chrome rawinput: Joy-Con Charging Grip (STANDARD GAMEPAD Vendor: 057e Product: 200e)
 
 joycon-l
@@ -704,9 +706,9 @@ n64-nso
   chrome rawinput: N64 Controller (Vendor: 057e Product: 2019)
 
 n64-nso-usb
-  hid 057E:2019 version 0210 usage 0001:0004 product "N64 Controller" bus USB
+  hid 057E:2019 version 0200 usage 0001:0004 product "N64 Controller" bus USB
   wgi "HID-compliant game controller" 057E:2019 wired gamepad no buttons 18 axes 4 switches 1
-  sdl "Nintendo N64 Controller" 057E:2019 version 0210 bus USB driver h type 1 gamepad standard/standard connection wired
+  sdl "Nintendo N64 Controller" 057E:2019 version 0200 bus USB driver h type 1 gamepad standard/standard connection wired
   chrome rawinput: N64 Controller (Vendor: 057e Product: 2019)
 
 nacon-bigben-ps4

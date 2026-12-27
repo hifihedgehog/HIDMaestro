@@ -38,9 +38,10 @@
 // `live` (elevated, creates devices): the reports the installed driver
 // sends. Three controllers are up and read in one window. dualshock-4-v2,
 // whose report did not change, is the positive control: report 0x01
-// carrying the submitted left stick X. joycon-charging-grip must arrive as report
-// 0x3F carrying the submitted button and never as 0x21, the report the
-// driver sent before InputReportId. microsoft-designer-keyboard's
+// carrying the submitted left stick X. A profile of the Switch Bluetooth
+// descriptor with no protocol must arrive as report 0x3F carrying the
+// submitted button and never as 0x21, the report the driver sent before
+// InputReportId. microsoft-designer-keyboard's
 // data-only frame must arrive as its keyboard report 0x01, seen through
 // Raw Input as F24. Then logitech-wingman-formula-gp must arrive as its
 // 5-byte report with Y whole at byte 2, where it was 3 bytes with Y one
@@ -507,16 +508,16 @@ internal static class Program
         var catalog = ProfileDatabase.LoadEmbedded().All;
         ControllerProfile Get(string id) => catalog.First(x => x.Id == id);
 
-        // joycon-charging-grip fills 0x3F, 12 bytes, of the Switch
-        // Bluetooth descriptor, with no protocol of its own. The value is
-        // that ID, that length and the descriptor. A v1.12.0 program writes
-        // the same descriptor with InputReportByteLength 49 (its count of
-        // 0x21) and no InputReportId, so a value a killed program left
-        // beside it is ignored, and 0x3F never goes out at 49 bytes.
-        var nso = Get("joycon-charging-grip");
+        // The Switch Bluetooth descriptor (joycon-l's) with no protocol
+        // fills its 0x3F, 12 bytes. The value is that ID, that length and
+        // the descriptor. A v1.12.0 program writes the same descriptor with
+        // InputReportByteLength 49 (its count of 0x21) and no InputReportId,
+        // so a value a killed program left beside it is ignored, and 0x3F
+        // never goes out at 49 bytes.
+        var nso = Synthetic(Get("joycon-l").Descriptor!);
         byte[]? v = IdValue(nso);
         byte[] d = nso.GetDescriptorBytes()!;
-        Check("joycon-charging-grip's InputReportId is 0x3F, 12 and its descriptor",
+        Check("the Switch Bluetooth descriptor's InputReportId is 0x3F, 12 and the descriptor",
             v != null && v.Length == 5 + d.Length && v[0] == 0x3F
             && System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(v.AsSpan(1, 4)) == 12 && v.AsSpan(5).SequenceEqual(d),
             v == null ? "none" : Convert.ToHexString(v.AsSpan(0, 5)));
@@ -526,6 +527,14 @@ internal static class Program
         changed[^1] ^= 0xFF;
         Check("beside another descriptor of the same length the driver ignores it",
             v != null && DriverTakes(v, 12, changed) == null);
+
+        // joycon-charging-grip is a wired pad: its driver report is the
+        // 64-byte 0x30 of the grip's USB descriptor, which declares no 0x3F.
+        var (gid, glen) = DriverReport(Get("joycon-charging-grip"));
+        Check("joycon-charging-grip's driver report is 0x30, 64 bytes, and its descriptor declares no 0x3F",
+            gid == 0x30 && glen == 64
+            && HidReportMap.Parse(Get("joycon-charging-grip").GetDescriptorBytes()!).Find(HidReportKind.Input, 0x3F) == null,
+            $"0x{gid:X2} {glen}");
 
         // switch-pro names 0x31's 362 bytes for the 12-byte 0x3F it fills:
         // no value, so no 0x3F at 362.
