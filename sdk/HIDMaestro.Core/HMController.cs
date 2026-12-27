@@ -136,21 +136,35 @@ public sealed partial class HMController : IDisposable
     /// and a codec field marked <c>"dpad": "resolved"</c> read all four, and
     /// every other encoder, the XUSB companion's among them, reads Hat alone.
     /// HatRaw becomes the angle it stands for where its number would be read
-    /// in another range than the profile's.</summary>
+    /// in another range than the profile's. An angle that is no number is no
+    /// direction, as an axis that is none is at its rest.</summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     internal HMGamepadState WithHat(in HMGamepadState state)
     {
         var s = state;
+        if (s.HatDegrees is { } degrees && !float.IsFinite(degrees))
+        {
+            s.HatDegrees = null; s.HatHundredths = null; s.HatRaw = null;
+            s.Hat = HMHat.None;
+            return s;
+        }
         if (s is { HatDegrees: null, HatHundredths: { } hundredths })
         {
             // Cut off, not rounded, as the descriptor's hat field takes it.
             s.Hat = (HMHat)(((hundredths % 36000) + 36000) % 36000 * 8 / 36000 + 1);
             return s;
         }
-        if (_hatRawIsAngle && s is { HatDegrees: null, HatRaw: { } raw })
+        if (s is { HatDegrees: null, HatRaw: { } raw })
         {
-            s.HatDegrees = (Math.Clamp((int)raw, _hatFirst, _hatLast) - _hatFirst) * 360f / (_hatLast - _hatFirst + 1);
-            s.HatRaw = null;
+            int held = Math.Clamp((int)raw, _hatFirst, _hatLast);
+            if (_hatRawIsAngle)
+            {
+                s.HatDegrees = (held - _hatFirst) * 360f / (_hatLast - _hatFirst + 1);
+                s.HatRaw = null;
+            }
+            // The hat field holds a number past its range at its last
+            // direction, and the companion's slice goes out beside it.
+            else if (_packsGipBuffer) s.HatRaw = (ushort)held;
         }
         s.Hat = VendorBlobCodec.OctantOf(in s);
         return s;
@@ -854,8 +868,6 @@ public sealed partial class HMController : IDisposable
         // presented form encodes what the slots read.
         _cachedSticks = profile.Sticks;
         _cachedTriggers = profile.Triggers;
-        _slotLx = _cachedSticks.Count > 0 ? _cachedSticks[0].XAxis : HMAxis.X;
-        _slotLy = _cachedSticks.Count > 0 && _cachedSticks[0].YAxis != HMAxis.None ? _cachedSticks[0].YAxis : HMAxis.Y;
         _slotLtDeclared = _cachedTriggers.Count > 0;
         _slotRtDeclared = _cachedTriggers.Count > 1;
         _slotLtField = _slotLtDeclared ? _cachedTriggers[0].Axis : HMAxis.None;
@@ -863,24 +875,44 @@ public sealed partial class HMController : IDisposable
 
         // Resolve the canonical trigger axes once (issue #34): axisMap-
         // declared override wins, else the Z/Rz defaults PadForge writes.
+        // An axis has one use, so a default counts only when the profile has
+        // no stick there and not the other trigger.
+        // HidDescriptorBuilder puts a right stick on Z and Rz and the
+        // triggers on Rx and Ry, and an Xbox 360 pad with such a descriptor
+        // had both triggers half pulled in XInput while the stick was at
+        // rest.
         var axisMap = profile.Inner.AxisMap;
-        _canonicalLt = ResolveCanonicalAxis(axisMap, "lefttrigger", HMAxis.Z);
-        _canonicalRt = ResolveCanonicalAxis(axisMap, "righttrigger", HMAxis.Rz);
+        HMAxis Named(string role) => ResolveCanonicalAxis(axisMap, role, HMAxis.None);
+        HMAxis namedLt = Named("lefttrigger"), namedRt = Named("righttrigger");
+        HMAxis namedLx = Named("leftstickx"), namedLy = Named("leftsticky");
+        HMAxis namedRx = Named("rightstickx"), namedRy = Named("rightsticky");
+        bool OnAStick(HMAxis axis)
+        {
+            foreach (var s in _cachedSticks) if (s.XAxis == axis || s.YAxis == axis) return true;
+            return axis == namedLx || axis == namedLy || axis == namedRx || axis == namedRy;
+        }
+        _canonicalLt = namedLt != HMAxis.None ? namedLt : OnAStick(HMAxis.Z) || _slotRtField == HMAxis.Z ? HMAxis.None : HMAxis.Z;
+        _canonicalRt = namedRt != HMAxis.None ? namedRt : OnAStick(HMAxis.Rz) || _slotLtField == HMAxis.Rz ? HMAxis.None : HMAxis.Rz;
+        // A stick the profile does not list, or lists with one way, takes
+        // the axis its axisMap names, else its usual one, but never one that
+        // another stick or a trigger has: a wheel's pedals are not a stick.
+        HMAxis Usual(HMAxis axis) =>
+            OnAStick(axis) || axis == _slotLtField || axis == _slotRtField || axis == namedLt || axis == namedRt ? HMAxis.None : axis;
+        HMAxis LeftAxis(HMAxis listed, HMAxis named, HMAxis usual) =>
+            listed != HMAxis.None ? listed : named != HMAxis.None ? named : Usual(usual);
+        _slotLx = LeftAxis(_cachedSticks.Count > 0 ? _cachedSticks[0].XAxis : HMAxis.None, namedLx, HMAxis.X);
+        _slotLy = LeftAxis(_cachedSticks.Count > 0 ? _cachedSticks[0].YAxis : HMAxis.None, namedLy, HMAxis.Y);
         // The right stick is the second stick the profile lists, or the axes
         // its axisMap names, as a guitar's does for its whammy bar and tilt.
         // A profile with neither takes Rx and Ry, or Sony's Z and Rz when a
-        // program writes those instead, but never the axis of a trigger the
-        // profile lists or names: a wheel's pedals are not its right stick.
+        // program writes those instead.
         (HMAxis First, HMAxis Else) RightAxis(bool x)
         {
             if (_cachedSticks.Count > 1) return (x ? _cachedSticks[1].XAxis : _cachedSticks[1].YAxis, HMAxis.None);
             HMAxis usual = x ? HMAxis.Rx : HMAxis.Ry, other = x ? HMAxis.Z : HMAxis.Rz;
-            HMAxis named = ResolveCanonicalAxis(axisMap, x ? "rightstickx" : "rightsticky", HMAxis.None);
-            if (named != HMAxis.None) return (named, usual == named ? HMAxis.None : usual);
-            bool trigger = other == _slotLtField || other == _slotRtField
-                || other == ResolveCanonicalAxis(axisMap, "lefttrigger", HMAxis.None)
-                || other == ResolveCanonicalAxis(axisMap, "righttrigger", HMAxis.None);
-            return (usual, trigger ? HMAxis.None : other);
+            HMAxis named = x ? namedRx : namedRy;
+            if (named != HMAxis.None) return (named, usual == named ? HMAxis.None : Usual(usual));
+            return (Usual(usual), Usual(other));
         }
         (_slotRx, _slotRxElse) = RightAxis(true);
         (_slotRy, _slotRyElse) = RightAxis(false);
@@ -1161,7 +1193,7 @@ public sealed partial class HMController : IDisposable
     /// its constructor read.</summary>
     private static double SlotTrigger(Dictionary<HMAxis, float> axes, HMAxis canonical, bool declared, HMAxis field)
     {
-        if (axes.TryGetValue(canonical, out var v)) return WireArith.Normalized(v, 0.0);
+        if (canonical != HMAxis.None && axes.TryGetValue(canonical, out var v)) return WireArith.Normalized(v, 0.0);
         if (declared && axes.TryGetValue(field, out v)) return WireArith.Normalized(v, 0.0);
         // A descriptor with no declared triggers (every Valve state
         // packet, both Switch 2 Pro profiles) has no field to fall back
@@ -1682,13 +1714,13 @@ public sealed partial class HMController : IDisposable
     }
 
     private static double SlotAxis(Dictionary<HMAxis, float> axes, HMAxis key, double rest) =>
-        axes.TryGetValue(key, out var v) ? WireArith.Normalized(v, rest) : rest;
+        key != HMAxis.None && axes.TryGetValue(key, out var v) ? WireArith.Normalized(v, rest) : rest;
 
     /// <summary>The value at <paramref name="key"/>, or without one the value
     /// at <paramref name="other"/>, when there is another axis to
     /// read.</summary>
     private static double SlotAxis(Dictionary<HMAxis, float> axes, HMAxis key, HMAxis other, double rest) =>
-        axes.TryGetValue(key, out var v) || (other != HMAxis.None && axes.TryGetValue(other, out v)) ? WireArith.Normalized(v, rest) : rest;
+        (key != HMAxis.None && axes.TryGetValue(key, out var v)) || (other != HMAxis.None && axes.TryGetValue(other, out v)) ? WireArith.Normalized(v, rest) : rest;
 
     /// <summary>The six simple-slot values as the port encoders take them.</summary>
     internal void ResolveSlots(in HMGamepadState state, out float lx, out float ly, out float rx,
