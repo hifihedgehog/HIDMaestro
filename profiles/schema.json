@@ -105,14 +105,14 @@
         "string",
         "null"
       ],
-      "description": "Device Manager display name of the device node (from vendor INF or Windows HID class). Null means use productString. This is what FriendlyName gets set to on the device node: on UMDF2 the root devnode, the xinputhid path's SWD parent and the XUSB companion. hidDeviceDescription and joystickName default to it."
+      "description": "Device Manager display name of the device node (from vendor INF or Windows HID class). Null means use productString. This is what FriendlyName gets set to on the device node: on UMDF2 the root devnode, the xinputhid path's SWD parent and the XUSB companion. joystickName defaults to it."
     },
     "hidDeviceDescription": {
       "type": [
         "string",
         "null"
       ],
-      "description": "The name the SDK gives the HID device node, the HID child under the device node and every node under it, which Windows.Gaming.Input reports for a UMDF2 controller. A profile whose real device's Windows.Gaming.Input name differs from its HID node's Device Manager name sets the Windows.Gaming.Input name. On USB/IP Windows names the HID node from its own INF. Null means deviceDescription, then productString."
+      "description": "The name the SDK gives the HID device node, the HID child under the device node and every node under it, which Windows.Gaming.Input reports for a UMDF2 controller. A profile whose real device's Windows.Gaming.Input name differs from its HID node's Device Manager name sets the Windows.Gaming.Input name. On USB/IP Windows names the HID node from its own INF. Null leaves the HID node the name Windows gives it, as a real device's has, \"HID-compliant game controller\" for a game controller. Before 2.4.4 null meant deviceDescription, then productString."
     },
     "joystickName": {
       "type": [
