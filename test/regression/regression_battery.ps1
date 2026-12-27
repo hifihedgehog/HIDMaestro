@@ -2821,20 +2821,25 @@ function Scenario-Json-Parity {
 # sequences through the SDK's hooks: a removal is complete, and its id may
 # be registered again, only after the REMOVED notification and the PHANTOM
 # record's removal, and no locate cancels a removal. The live part then
-# requires every removal of three profiles' disposes to end with its devnode
-# gone, and each devnode in the tree when its removal test started to leave
-# on that notification. Between the two, with no device, a stand-in for
-# hmswd.exe (swd_bound_check) shows that a software device's create and
-# remove wait for the helper by the steps it prints, up to the SDK's bound to
-# reach its close and 8 s for the close, run it once, and name why they
-# failed, with the HRESULT, and that the deploy's pnputil adds get Windows'
-# device installation time-out and fail when stopped. It shows as well that
-# the removal of HIDMaestro's packages waits for this process's cleanup of
-# removed devices' records, and runs a delete again when a record went during
-# it. Its slow helper runs at scale 0.25, 5 s. Last, on the UMDF2 backend, a
-# controller is disposed while a second handle keeps its HID child open, once
-# with a holder that never reads and once with one that closes at its read
-# error: the device must go, and the next create at its identity must start.
+# requires every removal of three profiles' disposes, one of them also made
+# under ROOT, to end with its devnode gone, and each devnode in the tree
+# when its removal test started to leave on that notification. Between the
+# two, with no device, a stand-in for hmswd.exe (swd_bound_check) shows that
+# a software device's create and remove wait for the helper by the steps it
+# prints, up to the SDK's bound to reach its close and 8 s for the close,
+# run it once, and name why they failed, with the HRESULT, and that the
+# deploy's pnputil adds get Windows' device installation time-out and fail
+# when stopped. It shows as well that the removal of HIDMaestro's packages
+# waits for this process's cleanup of removed devices' records, and runs a
+# delete again when a record went during it. Its slow helper runs at scale
+# 0.25, 5 s. Last, on the UMDF2 backend, a controller is disposed while a
+# second handle keeps its HID child open, once with a holder that never
+# reads and once with one that closes at its read error, each as the
+# software device it is and under ROOT, where 2.4.3 made it and a
+# touchscreen's parent still is: the device must go, and the next create at
+# its identity must start. A create of the software device must start while
+# the handle is still open too, and a create over a record left without its
+# driver starts on a path of its own in both places.
 function Scenario-Pnp-Notify {
     Invoke-Probe -Dir 'pnp_notify_check' -Exe 'PnpNotifyCheck.exe' -Arguments 'offline' -Tag 'offline' `
                  -Message 'the removal test or the registration gate answered before a removal was complete (see probe stdout)'
@@ -3127,7 +3132,7 @@ function Scenario-Profile-Model {
 
 # S93: the version contract on the live UMDF2 driver. A fresh-token
 # controller's driver reads its index from the identity entry before its
-# first start, on the ROOT path and on the SWD xinputhid path, a device
+# first start, for a plain HID device and an xinputhid pad, a device
 # without report IDs answers its message after HID class's leading 0, each
 # catalog profile with a model, read back by HMDeviceExtractor, names the
 # model its identity gives it and, created on the same index, answers as
