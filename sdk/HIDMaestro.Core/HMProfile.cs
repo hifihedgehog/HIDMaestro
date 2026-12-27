@@ -482,7 +482,8 @@ public sealed class HMProfile
     /// (<see cref="AsPedals"/>). A program writes
     /// each to <see cref="HMGamepadState.Axes"/> at the entry's
     /// <c>Axis</c>. Each rests at 0, released, and a rudder at its center,
-    /// 0.5.</summary>
+    /// 0.5. The rudder of <c>xbox-360-flight-stick</c> is XInput's left
+    /// trigger and rests at 0.</summary>
     public IReadOnlyList<HMSimpleTrigger> Triggers => GetSimpleTriggers();
 
     /// <summary>The axes whose value 0 in <see cref="HMGamepadState.Axes"/>

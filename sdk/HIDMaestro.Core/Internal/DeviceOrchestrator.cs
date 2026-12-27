@@ -1708,9 +1708,10 @@ internal static partial class DeviceOrchestrator
     }
 
     /// <summary>2.1.0: whether HMController waits on the driver's delivery
-    /// acknowledgement for a UMDF2 controller of this profile: the same two
-    /// tests it makes, every report delivered (DeliversEveryReport) and a
-    /// protocol host (ProtocolHost's reply wait on SectionChannel.Delivered).</summary>
+    /// acknowledgement for a UMDF2 controller of this profile: the same three
+    /// tests it makes, every report delivered (DeliversEveryReport), a
+    /// protocol host (ProtocolHost's reply wait on SectionChannel.Delivered)
+    /// and a Guide report of its own (GuideInItsOwnReport).</summary>
     internal static bool WaitsOnDelivery(ControllerProfile profile) =>
         (profile.HasDescriptor && profile.DeliversEveryReport(profile.GetOrBuildKeyboardMousePacker()))
         || (!profile.RequiresUsbipBackend && profile.Protocol != null)
