@@ -63,7 +63,8 @@ public sealed class BluetoothHidSpec
     /// xinputhid on the HID child, as it did for every profile through
     /// 2.4.3, and the pad reads as wired there.
     /// <see cref="HIDMaestro.HMProfileBuilder.Build"/> sets it on a copy
-    /// whose descriptor or maps the program replaced.</summary>
+    /// whose maps the program replaced, or whose descriptor it replaced with
+    /// one xinputhid reads (<see cref="XinputhidLayout"/>).</summary>
     [JsonPropertyName("backend")]
     public string? Backend { get; set; }
 

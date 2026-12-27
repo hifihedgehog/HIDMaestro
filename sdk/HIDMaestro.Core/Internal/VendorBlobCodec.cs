@@ -1210,6 +1210,14 @@ internal static class VendorBlobCodec
         left = d > 202.5 && d < 337.5;
     }
 
+    /// <summary>The octant <see cref="ResolveDpad"/> reads from a state, or
+    /// None.</summary>
+    internal static HMHat OctantOf(in HMGamepadState state)
+    {
+        ResolveDpad(in state, out bool up, out bool down, out bool left, out bool right);
+        return Octant(up, down, left, right);
+    }
+
     /// <summary>The octant of four resolved directions, or None. A NaN
     /// angle lights none.</summary>
     private static HMHat Octant(bool up, bool down, bool left, bool right) =>
