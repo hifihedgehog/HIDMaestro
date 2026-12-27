@@ -469,10 +469,12 @@ internal sealed class Case5Driver : IOracleCase
     /// profile that presents an XUSB companion and ROOT\HIDClass otherwise
     /// (PresentationPlan.Of from v2.0.0, where at 9bd6279 Microsoft's vendor
     /// ID chose the first)
-    /// (DeviceNodeCreator.cs:89-133). From v2.4.3 a mouse's is
-    /// SWD\VID_vvvv&amp;PID_pppp, or SWD\ with its Bluetooth segment
-    /// (issue #81). Instance IDs compare without regard
-    /// to case, and the ROOT enumerator is given in capitals.</summary>
+    /// (DeviceNodeCreator.cs:89-133). A plain device's is
+    /// SWD\VID_vvvv&amp;PID_pppp, or SWD\ with its Bluetooth segment, a
+    /// mouse's from v2.4.3 (issue #81) and every other one's from v2.4.4,
+    /// and ROOT\HIDClass is left to the digitizers. Instance IDs compare
+    /// without regard to case, and the ROOT enumerator is given in
+    /// capitals.</summary>
     internal static string DevnodePrefix(ControllerProfile p)
     {
         // v2.0.0: the SDK's presentation plan picks the enumerator

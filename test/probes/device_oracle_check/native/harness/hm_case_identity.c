@@ -6,16 +6,19 @@
  * before WdfDeviceCreate and takes the token from its last segment.
  *
  * Every device this harness adds carries the instance ID the SDK gives
- * its device node (DevnodeInstanceId): the HID device ROOT\HIDCLASS\<token>,
+ * its device node (DevnodeInstanceId, Case5Driver.DevnodePrefix): the HID
+ * device SWD\VID_xxxx&PID_xxxx\<token>, SWD\<Bluetooth segment>\<token>,
  * ROOT\VID_xxxx&PID_xxxx&IG_00\<token> (DeviceNodeCreator.cs:106-133) or
  * SWD\HIDMAESTRO_VID_xxxx_PID_xxxx&IG_00\<token> (DeviceOrchestrator.cs:761,
- * 818-836), as its profile takes the xinputhid path, Microsoft's vendor ID
- * or neither, and the XUSB companion SWD\HIDMAESTRO\<token>
- * (DeviceOrchestrator.cs:945-954). The SDK passes ROOT\HIDClass\<token>
- * (DeviceNodeCreator.cs:133). Instance IDs compare without regard to case,
- * and the harness gives the ROOT enumerator in capitals. The token is the
- * controller's (ControllerToken): HM_<index in four digits> unless a
- * stream gives it a keyed one.
+ * 818-836), as its profile is a plain USB or Bluetooth device, has an XUSB
+ * companion or takes the xinputhid path, and the companion
+ * SWD\HIDMAESTRO\<token> (DeviceOrchestrator.cs:945-954). A device with no
+ * profile is ROOT\HIDCLASS\<token>, where a digitizer's node is and every
+ * plain device's was up to v2.4.3, a mouse's up to v2.4.2. The SDK passes
+ * ROOT\HIDClass\<token> (DeviceNodeCreator.cs:133). Instance IDs compare
+ * without regard to case, and the harness gives the ROOT enumerator in
+ * capitals. The token is the controller's (ControllerToken): HM_<index in
+ * four digits> unless a stream gives it a keyed one.
  *
  * The 9bd6279 driver reads neither the instance ID nor the tag, so its
  * streams under the tag parameters show what it does at protocols 4 to 4.
