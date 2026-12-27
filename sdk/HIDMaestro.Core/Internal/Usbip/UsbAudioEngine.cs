@@ -46,7 +46,7 @@ internal sealed partial class UsbAudioEngine : IDisposable
         public byte[] OutPayload = Array.Empty<byte>();     // OUT only: the PCM the host sent
         public int OutLength;
         public long DueTick;            // Stopwatch timestamp when the last packet's window closes
-        public int FrameAtCompletion;   // virtual frame counter value to report
+        public int StartFrame;          // the bus frame its first packet went out in, set as it completes
         public byte InterfaceNumber;    // the streaming interface the endpoint belongs to
         public byte AltSetting;         // the alternate setting that declares the endpoint
         public UsbipServer.Connection? Import; // the connection the URB came on, which its answer goes to
@@ -113,9 +113,17 @@ internal sealed partial class UsbAudioEngine : IDisposable
     private static readonly long TicksPerMs = Stopwatch.Frequency / 1000;
     private static readonly double TicksPerUs = Stopwatch.Frequency / 1_000_000.0;
 
-    // Virtual USB frame counter: milliseconds since engine start. Reported
-    // in ret_submit.start_frame, mirroring a real HC's running frame index.
-    private readonly long _epoch = Stopwatch.GetTimestamp();
+    // Whether the bus time Windows reads on this device's hub is Windows' own
+    // interrupt time, in milliseconds, which every transfer's start frame is
+    // then given in: 1 when it is, 2 when not, 0 until a stream opens.
+    private int _frameClock;
+
+    // When the pump last sent a microphone transfer. The pump's alone.
+    private long _micAnsweredAt;
+
+    // Which way each streaming interface runs, by its number.
+    private readonly HashSet<byte> _inInterfaces = new();
+    private readonly HashSet<byte> _outInterfaces = new();
 
     // Microphone source ring. The consumer feeds PCM via SubmitMicSamples;
     // the pump drains one service interval per packet. Underrun reads
@@ -240,7 +248,9 @@ internal sealed partial class UsbAudioEngine : IDisposable
         int micFrame = 0;
         foreach (var iface in cfg.Interfaces)
         {
+            if (iface.Function == "audioStreamingOut") _outInterfaces.Add(iface.InterfaceNumber);
             if (iface.Function != "audioStreamingIn") continue;
+            _inInterfaces.Add(iface.InterfaceNumber);
             foreach (var alt in iface.AltSettings)
             {
                 var stream = alt.AudioStream;
@@ -352,6 +362,7 @@ internal sealed partial class UsbAudioEngine : IDisposable
                 {
                     _altSetting[iface] = urb.AltSetting;
                     _inferredOpen.Add(iface);
+                    if (urb.IsIn) DropOldMicLocked();
                     QueueAltLocked(iface, urb.AltSetting);
                 }
             }
@@ -425,6 +436,9 @@ internal sealed partial class UsbAudioEngine : IDisposable
     /// interface's stream state follows SET_INTERFACE alone.</summary>
     public void SetAltSetting(byte interfaceNumber, byte altSetting)
     {
+        // Read here, on the connection's reader, so the pump does not stop
+        // to ask as the stream's first transfer completes.
+        if (altSetting != 0) FramesFollowInterruptTime();
         lock (_lock) _explicitAlt.Add(interfaceNumber);
         ApplyAltSetting(interfaceNumber, altSetting);
     }
@@ -438,17 +452,33 @@ internal sealed partial class UsbAudioEngine : IDisposable
     {
         lock (_lock)
         {
+            bool wasOpen = _altSetting.TryGetValue(interfaceNumber, out var was) && was != 0;
             _altSetting[interfaceNumber] = altSetting;
             _inferredOpen.Remove(interfaceNumber);
             if (altSetting == 0)
             {
                 // Parking a stream resets its cursor so the next start
-                // re-anchors instead of completing a burst instantly.
-                _outCursor = 0;
-                _inCursor = 0;
+                // re-anchors instead of completing a burst instantly. The
+                // other direction's stream goes on by its own.
+                if (_outInterfaces.Contains(interfaceNumber)) _outCursor = 0;
+                if (_inInterfaces.Contains(interfaceNumber)) _inCursor = 0;
+            }
+            else if (!wasOpen && _inInterfaces.Contains(interfaceNumber))
+            {
+                DropOldMicLocked();
             }
             QueueAltLocked(interfaceNumber, altSetting);
         }
+    }
+
+    /// <summary>A recording starts with the sound of its own time: what the
+    /// program fed while nobody recorded goes, in whole frames, so a partial
+    /// frame at the end keeps its place. Caller holds
+    /// <see cref="_lock"/>.</summary>
+    private void DropOldMicLocked()
+    {
+        int buffered = (_micHead - _micTail + _micRing.Length) % _micRing.Length;
+        _micTail = (_micTail + buffered - buffered % _micFrameBytes) % _micRing.Length;
     }
 
     /// <summary>Queue a stream state change for the event thread. Caller
@@ -800,7 +830,6 @@ internal sealed partial class UsbAudioEngine : IDisposable
                     var p = _pending[i];
                     if (p.DueTick <= now)
                     {
-                        p.FrameAtCompletion = (int)((p.DueTick - _epoch) / TicksPerMs);
                         completedThisTick.Add(p);
                         _completing.Add(p);
                         _pending.RemoveAt(i);
@@ -898,20 +927,61 @@ internal sealed partial class UsbAudioEngine : IDisposable
                     break;
                 }
             }
-            if (length == 0) return;
+            // Dispose may have come while this copied, or in the handler
+            // before: nothing is raised after it.
+            if (length == 0 || _stop) return;
             OutSubmitted?.Invoke(new ReadOnlyMemory<byte>(_arrived, 0, length));
         }
+    }
+
+    /// <summary>The bus frame the first packet of a transfer went out in,
+    /// for one that completes now: this millisecond less the transfer's
+    /// length. usbaudio takes the bus time, which the root hub's filter
+    /// answers with Windows' interrupt time in milliseconds
+    /// (UsbipDriverInstaller.HubFilter.cs), less this frame and the length
+    /// for the age of a recording's data, and places the recording by it.
+    /// So the frame is read off the same clock, as a host controller fills
+    /// in its own frame number. On a hub whose bus time is not that clock
+    /// the frame is 0.</summary>
+    private int StartFrameOf(PendingIso p)
+    {
+        if (!FramesFollowInterruptTime()) return 0;
+        QueryInterruptTime(out ulong now);
+        return unchecked((int)(uint)(now / 10_000) - p.PacketCount);
+    }
+
+    /// <summary>Asked once for each engine, as its first stream opens: the
+    /// hub's filter cannot change while a device sits on the hub.</summary>
+    private bool FramesFollowInterruptTime()
+    {
+        int clock = Volatile.Read(ref _frameClock);
+        if (clock == 0) Volatile.Write(ref _frameClock, clock = UsbipDriverInstaller.BusTimeIsInterruptTime() ? 1 : 2);
+        return clock == 1;
+    }
+
+    /// <summary>What each packet of a microphone transfer carries: one
+    /// service interval, or no more than its shortest packet has room for.
+    /// Every packet of a transfer carries the same.</summary>
+    internal static int MicBytesPerPacket(PendingIso p, int interval)
+    {
+        long room = long.MaxValue;
+        for (int i = 0; i < p.PacketCount; i++) room = Math.Min(room, p.Packets[i].Length);
+        return p.PacketCount == 0 ? interval : (int)Math.Min(interval, room);
     }
 
     private void CompleteIso(PendingIso p)
     {
         if (p.IsIn)
         {
+            // A pass that comes late finds more than one transfer due. A
+            // recording's transfers complete one after the other, never two
+            // at once, so its data stays in order.
+            while (Stopwatch.GetTimestamp() - _micAnsweredAt < TicksPerMs / 2 && !_stop) Thread.SpinWait(20);
+
             // Fill each packet from the microphone ring, compacted per the
             // protocol. Baseline one service interval per packet; underrun
             // fills silence so the stream never starves usbaudio.
-            int per = Math.Min(_micBytesPerInterval, p.PacketCount > 0 ? (int)p.Packets[0].Length : _micBytesPerInterval);
-            if (per <= 0) per = _micBytesPerInterval;
+            int per = MicBytesPerPacket(p, _micBytesPerInterval);
             int length = per * p.PacketCount;
             if (_micOut.Length < length) _micOut = new byte[length];
             var data = _micOut.AsSpan(0, length);
@@ -929,7 +999,9 @@ internal sealed partial class UsbAudioEngine : IDisposable
                 // The rest is silence.
                 data[take..].Clear();
             }
+            p.StartFrame = StartFrameOf(p);
             _complete(p, data, per);
+            _micAnsweredAt = Stopwatch.GetTimestamp();
         }
         else
         {
@@ -938,13 +1010,16 @@ internal sealed partial class UsbAudioEngine : IDisposable
                 var pcm = new ReadOnlyMemory<byte>(p.OutPayload, 0, p.OutLength);
                 // One that came after the pass looked for arrivals and was
                 // due at once: its arrival is raised here, ahead of its end.
+                // Dispose can end between the two, and in either handler:
+                // nothing is raised after it.
                 if (!p.Announced)
                 {
                     p.Announced = true;
-                    OutSubmitted?.Invoke(pcm);
+                    if (!_stop) OutSubmitted?.Invoke(pcm);
                 }
-                OutFrames?.Invoke(pcm);
+                if (!_stop) OutFrames?.Invoke(pcm);
             }
+            p.StartFrame = StartFrameOf(p);
             _complete(p, ReadOnlySpan<byte>.Empty, 0);
         }
         // Sent, and no list holds it: the URB goes back for the next submit,
@@ -1025,4 +1100,7 @@ internal sealed partial class UsbAudioEngine : IDisposable
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool CloseHandle(IntPtr h);
+
+    [LibraryImport("kernelbase.dll")]
+    private static partial void QueryInterruptTime(out ulong interruptTime);
 }

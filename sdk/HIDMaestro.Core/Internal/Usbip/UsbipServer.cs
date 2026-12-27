@@ -750,7 +750,7 @@ internal sealed class UsbipServer : IDisposable
             {
                 var buf = TxBuffer(total);
                 int actual = p.IsIn ? perPacketActual * n : p.TransferBufferLength;
-                UsbipProtocol.WriteRetSubmit(buf, p.Seqnum, 0, actual, p.FrameAtCompletion, n, 0);
+                UsbipProtocol.WriteRetSubmit(buf, p.Seqnum, 0, actual, p.StartFrame, n, 0);
                 if (dataLen > 0) inCompacted.CopyTo(buf.AsSpan(UsbipProtocol.HeaderSize));
                 int d = UsbipProtocol.HeaderSize + dataLen;
                 for (int i = 0; i < n; i++)
