@@ -1785,6 +1785,11 @@ internal static partial class DeviceOrchestrator
         // branding or the `&IG_` suffix (load-bearing for HIDAPI/SDL3
         // blocklist + xinputhid INF match).
         //
+        // An Xbox pad on a cable carries its own IDs ahead of that,
+        // `HIDMAESTRO_VID&<vid>_PID&<pid>_VID_<vid>_PID_<HID device's>&IG_00`,
+        // for GameInput (PresentationPlan.CableSegment). That name holds no
+        // `VID_*&PID_*&IG_*` either.
+        //
         // Always a new device. A prior life of it still in the tree goes at
         // the registration gate (CreateSoftwareParent), by its close, which
         // no program refuses. Through 2.4.2 a prior life on this transport
@@ -2215,7 +2220,8 @@ internal static partial class DeviceOrchestrator
             companionIndexes.Add(controllerIndex);  // include current even if HIDMAESTRO isn't enum-visible yet
 
             // Sweep BOTH ROOT (legacy `VID_*&IG_00`) and SWD (any HIDMAESTRO*
-            // gamepad-parent enumerator, currently HIDMAESTRO_VID_*_PID_*&IG_00).
+            // gamepad-parent enumerator, currently HIDMAESTRO_VID_*_PID_*&IG_00
+            // or HIDMAESTRO_VID&*_PID&*_VID_*_PID_*&IG_00).
             foreach (var enumRoot in new[] { "ROOT", "SWD" })
             {
                 using var rootEnum = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\{enumRoot}");

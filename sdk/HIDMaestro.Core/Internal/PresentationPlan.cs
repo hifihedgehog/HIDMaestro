@@ -247,7 +247,9 @@ internal sealed class PresentationPlan
                 Path = CreatePath.XinputhidGamepad,
                 // Issue #80: a Bluetooth pad's child path carries its
                 // transport's marker and &IG_00, as a real one's does.
-                Enumerator = bluetooth ? BluetoothSegment(profile, vid, pid, xinput: true) : $"HIDMAESTRO_VID_{vid}_PID_{hwPid:X4}&IG_00",
+                Enumerator = bluetooth ? BluetoothSegment(profile, vid, pid, xinput: true)
+                    : profile.HidPid != null ? CableSegment(vid, pid, $"{profile.HidProductId:X4}")
+                    : $"HIDMAESTRO_VID_{vid}_PID_{hwPid:X4}&IG_00",
                 HardwarePid = hwPid,
                 HardwareIds = new[] { $"root\\VID_{vid}&PID_{hwPid:X4}&IG_00", "root\\HIDMaestroGamepad", "root\\HIDMaestro" },
                 CompatibleIds = compat,
@@ -539,9 +541,26 @@ internal sealed class PresentationPlan
             && string.Compare(enumerator, 17, "&IG_00", 0, 6, StringComparison.OrdinalIgnoreCase) == 0;
     }
 
+    /// <summary>The segment of an Xbox pad on a cable whose HID device has a
+    /// product ID of its own (<see cref="ControllerProfile.HidPid"/>), as
+    /// Windows gives the HID device of every such pad 045E:02FF. HidClass
+    /// copies it into the HID device's path.
+    /// <para>GameInput takes a pad's IDs from the instance ID of the node
+    /// xinputhid is on, at the first <c>VID</c> in it, written
+    /// <c>VID_xxxx&amp;PID_yyyy</c> or <c>VID&amp;xxxx_PID&amp;yyyy</c>. Where
+    /// it finds neither it asks the XUSB device, but takes nothing from one
+    /// that answers 045E:02FF, and the pad then has no IDs. So the pad's own
+    /// come first, in the second form. The pair after them is the HID
+    /// device's, for a program that reads <c>VID_</c> and <c>PID_</c> out of a
+    /// name with <c>IG_</c> in it and compares them with what DirectInput
+    /// gives, to tell an XInput pad from another.</para></summary>
+    static string CableSegment(string vid, string pid, string hidPid) =>
+        $"HIDMAESTRO_VID&{vid}_PID&{pid}_VID_{vid}_PID_{hidPid}&IG_00";
+
     /// <summary>Whether <paramref name="enumerator"/> is one a plan creates
     /// SWD parents under: <c>HIDMAESTRO_VID_xxxx_PID_yyyy&amp;IG_00</c>
-    /// (the xinputhid path), <c>VID_xxxx&amp;PID_yyyy</c> with four hex digits
+    /// or <c>HIDMAESTRO_VID&amp;xxxx_PID&amp;zzzz_VID_xxxx_PID_yyyy&amp;IG_00</c>
+    /// (the xinputhid path, <see cref="CableSegment"/>), <c>VID_xxxx&amp;PID_yyyy</c> with four hex digits
     /// each (a mouse, issue #81), or a Bluetooth profile's: a mouse's
     /// segment, an Xbox pad's own node (<see cref="TransportSegment"/>), or
     /// the segment with <c>&amp;IG_00</c> of a pad that names no Bluetooth HID
@@ -557,6 +576,14 @@ internal sealed class PresentationPlan
                 && IsHex4(enumerator, 4)
                 && string.Compare(enumerator, 8, "&PID_", 0, 5, StringComparison.OrdinalIgnoreCase) == 0
                 && IsHex4(enumerator, 13);
+        // HIDMAESTRO_VID&xxxx_PID&zzzz ahead of the rest (CableSegment):
+        // 15 + 4 + 5 + 4 characters.
+        if (enumerator.Length == 52
+            && enumerator.StartsWith("HIDMAESTRO_VID&", StringComparison.OrdinalIgnoreCase)
+            && IsHex4(enumerator, 15)
+            && string.Compare(enumerator, 19, "_PID&", 0, 5, StringComparison.OrdinalIgnoreCase) == 0
+            && IsHex4(enumerator, 24))
+            enumerator = string.Concat("HIDMAESTRO", enumerator.AsSpan(28));
         // HIDMAESTRO_VID_xxxx_PID_yyyy&IG_00: 15 + 4 + 5 + 4 + 6 characters.
         if (enumerator.Length != 34) return false;
         return enumerator.StartsWith("HIDMAESTRO_VID_", StringComparison.OrdinalIgnoreCase)

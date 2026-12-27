@@ -780,6 +780,7 @@ internal static class Program
             before = Readers.Take();
         }
         Sdl.Stop();
+        if (record == null) GameInputIds.Run(ctx, backend, profiles, Scale, (name, ok, detail) => Check(name, ok, detail));
         if (record == null && backend == HMBackend.Umdf2 && (ids.Length == 0 || ids.Contains(NamesOf, StringComparer.OrdinalIgnoreCase))) HidDeviceNames(ctx);
         Console.WriteLine($"  {profiles.Count} profiles in {total.Elapsed.TotalSeconds:N0} s" + (record == null ? $", {matched} gave the pinned reading" : "") +
                           (uncompared > 0 ? $", {uncompared} not compared" : ""));

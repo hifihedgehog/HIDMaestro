@@ -249,6 +249,9 @@ internal static class RivalScan
         foreach (var (e, want) in new[]
         {
             ("HIDMAESTRO_VID_045E_PID_0B13&IG_00", true),
+            ("HIDMAESTRO_VID&045E_PID&0B12_VID_045E_PID_02FF&IG_00", true),
+            ("HIDMAESTRO_VID&045E_PID&0B12&IG_00", false), ("HIDMAESTRO_VID&045E_PID&0B1_VID_045E_PID_02FF&IG_000", false),
+            ("HIDMAESTRO_VID&045E_PID&0B12_VID&045E_PID&02FF&IG_00", false), ("HIDMAESTRO_VID_045E_PID_0B12_VID_045E_PID_02FF&IG_00", false),
             ("VID_046D&PID_C08B", true), ("vid_046d&pid_c08b", true),
             ("{00001124-0000-1000-8000-00805f9b34fb}_VID&0002045e_PID&077c", true),
             ("{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&02045e_PID&0b13_REV&0523_000000000000", true),

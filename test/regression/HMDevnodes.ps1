@@ -13,7 +13,9 @@
 # "HIDMaestro". Every controller devnode the SDK creates carries one of
 # the three, under any enumerator: ROOT\HIDClass,
 # ROOT\VID_xxxx&PID_yyyy&IG_00, SWD\HIDMAESTRO,
-# SWD\HIDMAESTRO_VID_xxxx_PID_yyyy&IG_00, since 2.4.2 a Bluetooth
+# SWD\HIDMAESTRO_VID_xxxx_PID_yyyy&IG_00, since 2.4.4 with the pad's own
+# IDs ahead for an Xbox pad on a cable,
+# SWD\HIDMAESTRO_VID&xxxx_PID&zzzz_VID_xxxx_PID_yyyy&IG_00, since 2.4.2 a Bluetooth
 # profile's segment, {00001124-...}_VID&... or {00001812-...}&Dev&VID_...
 # (issue #80), and since 2.4.3 a mouse's SWD\VID_xxxx&PID_yyyy
 # (issue #81). A parent's children (its HID
