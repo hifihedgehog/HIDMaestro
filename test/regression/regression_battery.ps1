@@ -360,7 +360,7 @@ if ($verMatch.Success) {
 # PadForge-style custom profile authored via the SDK's HMProfileBuilder
 # + HidDescriptorBuilder API surface.
 $Profiles = @{
-    Xbox360       = 'xbox-360-wired'           # non-xinputhid: ROOT main HID + XUSB SwDevice companion
+    Xbox360       = 'xbox-360-wired'           # non-xinputhid: XUSB SwDevice companion, HID SwDevice below it
     XboxBT        = 'xbox-series-xs-bt'        # xinputhid: SwDevice gamepad parent
     XboxOneBT     = 'xbox-one-s-bt'            # xinputhid: alternate xinputhid-INF match
     XboxEliteBT   = 'xbox-elite-v2-bt'         # xinputhid: third xinputhid-INF match
@@ -1831,14 +1831,14 @@ function Scenario-Multi-RapidMultiSlotSwap {
 # S20: Explicit HMContext.Dispose cascade with a heterogeneous mix.
 # Every prior scenario's `quit` exercises HMContext.Dispose implicitly,
 # but only with up-to-4 controllers. This one stresses the per-controller
-# parallel-dispose path with every kind of device at once: a root device
-# with an XUSB companion under SWD, the software devices of two xinputhid
-# pads, and a plain pad's software device. The parallel cascade in
-# HMContext.DisposeControllersInParallel must correctly tear down every
-# kind without cross-stack interference.
+# parallel-dispose path with every kind of device at once: an XUSB
+# companion with the pad's HID parent below it, the software devices of
+# two xinputhid pads, and a plain pad's software device. The parallel
+# cascade in HMContext.DisposeControllersInParallel must correctly tear
+# down every kind without cross-stack interference.
 function Scenario-Multi-HeterogeneousCascade {
     $proc = Start-HMTestProcess -ProfileIds @(
-        $Profiles.Xbox360,    # ROOT main HID + SWD XUSB companion
+        $Profiles.Xbox360,    # XUSB companion, the HID parent below it
         $Profiles.XboxBT,     # SWD gamepad-companion (xinputhid)
         $Profiles.XboxOneBT,  # SWD gamepad-companion (xinputhid, alt INF)
         $Profiles.DualSense   # plain HID under SWD, no companions
@@ -2471,22 +2471,22 @@ function Scenario-Valve-Raw-Path {
 # S57: XUSB-companion virtuals are ONE WGI gamepad (issue #59, from
 # PadForge discussion #378). A virtual Xbox 360 registered twice in
 # Windows.Gaming.Input, so shell surfaces read every press twice. WGI
-# only honors the xinputhid tripwire on a re-arrival, so creation now
-# stamps it into the pre-registration property state AND restarts the
-# main devnode once in step 5. Three fresh cycles assert one Gamepad,
-# one RawGameController, one XUSB interface, XInput intact, and the
-# 10-button descriptor unchanged (the xinputhid synthesis trap). A fourth
-# asserts the same while another program has the new pad open, so that
-# Windows refuses the restart. Thirty quick create-and-dispose cycles under
-# one identity key then assert that no XInput slot reads connected again
-# after Dispose returns.
+# counts a HID device to the XUSB device above it, so since 2.4.4 the pad's
+# HID parent stands below its XUSB companion, as a real pad's HID device
+# stands below its XUSB device. Three fresh cycles assert that order, one
+# XUSB interface, one Gamepad, one RawGameController, XInput intact, the
+# 10-button descriptor (xinputhid would give it 15) and one arrival of the
+# HID device. A fourth asserts the same while another program has the new
+# pad open. Thirty quick create-and-dispose cycles under one identity key
+# then assert that no XInput slot reads connected again after Dispose
+# returns.
 function Scenario-Xusb-Wgi-Single {
     $probe = Resolve-ProbeBinary 'xusb_wgi_single_check' 'XusbWgiSingleCheck.exe'
     $p = Start-Process -FilePath $probe -PassThru -NoNewWindow
     $null = $p.Handle
     Wait-Exit -Proc $p -What (Split-Path $probe -Leaf)
     if ($p.ExitCode -ne 0) {
-        throw ("XusbWgiSingleCheck exited " + $p.ExitCode + " - a 360-family virtual doubled in WGI again, lost its tripwire, lost XInput, its HID child stopped reporting 10 buttons, or its XInput slot came back after Dispose (see probe stdout)")
+        throw ("XusbWgiSingleCheck exited " + $p.ExitCode + " - a 360-family virtual doubled in WGI again, its HID device is not below its XUSB companion, arrived twice or stopped reporting 10 buttons, XInput lost it, or its XInput slot came back after Dispose (see probe stdout)")
     }
 }
 
