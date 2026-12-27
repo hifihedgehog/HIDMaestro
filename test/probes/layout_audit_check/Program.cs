@@ -205,10 +205,12 @@ internal static class Program
         {
             byte[] blob = XusbAnswers.Compile(p.Inner, 0)!;
             var function = HIDMaestro.Internal.Usbip.XusbFunction.For(p.Inner);
-            // The pad behind the receiver gives its revision in bytes 14 and
-            // 15 of its link control packet, type 0x0F, high byte first.
+            // The pad behind the receiver gives its revision in byte 15 of
+            // its link control packet, type 0x0F. On Windows 11 build 26200
+            // xusb22 reported 0x0016 for 00 16 in bytes 14 and 15, and 0x0034
+            // for 12 34.
             byte[]? link = function.StartMessages.Select(m => m.Template).FirstOrDefault(m => m.Length > 15 && m[1] == 0x0F);
-            int want = link != null ? link[14] << 8 | link[15] : function.DeviceDescriptor[12] | (function.DeviceDescriptor[13] << 8);
+            int want = link != null ? link[15] : function.DeviceDescriptor[12] | (function.DeviceDescriptor[13] << 8);
             int at = BitConverter.ToInt32(blob, 8) * XusbAnswers.EntrySize + XusbAnswers.HeaderSize, got = -1;
             for (int e = 0; e < BitConverter.ToInt32(blob, 8); e++)
             {
