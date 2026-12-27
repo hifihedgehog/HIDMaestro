@@ -361,7 +361,7 @@ internal static partial class Program
         foreach (var p in ctx.AllProfiles)
         {
             if (!p.SupportsBackend(HMBackend.Usbip)) continue;
-            var set = new UsbDescriptorSet(p.Inner, 0);
+            var set = new UsbDescriptorSet(p.FormOn(HMBackend.Usbip).Inner, 0);
             built++;
             if (set.Speed < 3 && set.Endpoints.Values.Any(e => e.TransferType == 2)) bulk.Add(p.Id);
             if (set.ImportSpeed != set.Speed) raised.Add(p.Id);
