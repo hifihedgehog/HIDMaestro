@@ -3230,15 +3230,16 @@ function Scenario-Xusb-Wgi-Family {
 # when a profile's layout declares no triggers (switch-pro-usb,
 # dualshock-3, hori-horipad-switch, logitech-f310, logitech-f710). Offline
 # every catalog profile with a stick, and since 2.4.4 what Sticks and
-# Triggers call each control and where each axis rests over the catalog.
-# Live the right stick in the HID report on the backend the run resolves
-# to, then through SDL 3.4.18's release DLL for this architecture beside
+# Triggers call each control, where each axis rests over the catalog, which
+# way the pedals and throttles count, and whole reports of real devices.
+# Live the right stick and five of those reports in the HID report on the
+# backend the run resolves to, then through SDL 3.4.18's release DLL for this architecture beside
 # the tree, as S108 reads it.
 function Scenario-Standard-Axes {
     $failed = @()
     foreach ($a in @('offline'), @('live', 'auto')) {
         try { Invoke-Probe -Dir 'standard_axes_check' -Exe 'StandardAxesCheck.exe' -Arguments ($a -join ' ') -Tag $a[0] `
-                           -Message 'a stick lost its value to the trigger values, or a control has the wrong name or rest (see probe stdout)' } catch { $failed += $_.Exception.Message }
+                           -Message 'a stick lost its value to the trigger values, or a control has the wrong name, rest or direction (see probe stdout)' } catch { $failed += $_.Exception.Message }
     }
     $sdl = Join-Path (Split-Path $repoRoot) ('SDL3-release-3.4.18' + $(if ((Get-MachineArch) -eq 'arm64') { '-arm64' } else { '' }))
     try { Invoke-Probe -Dir 'standard_axes_check' -Exe 'StandardAxesCheck.exe' -Arguments "sdl auto `"$sdl`"" -Tag 'sdl' `
@@ -3459,11 +3460,13 @@ function Scenario-Backend-Parity {
 # USB/IP on ARM64, against identity-pins.txt: the HID class with the bus
 # hidapi's rule reads, XInput, Windows.Gaming.Input, SDL 3.4.18 with its
 # default hints, and the id Chrome builds, computed with Chromium's own rules
-# and tables. A pinned line holds for both backends unless it names one, and
-# on every Windows unless it names the build it holds from. A line that
-# names either follows a comment that says why. A profile whose device a
-# driver package from outside Windows and HIDMaestro drives on the machine
-# is named and not compared. Offline: the pins cover every deployable
+# and tables. Each HID device gives the profile's manufacturer string, or
+# none where Windows' own driver of the real device gives none, and on UMDF2
+# the strings by index. A pinned line holds for both backends unless it
+# names one, and on every Windows unless it names the build it holds from.
+# A line that names either follows a comment that says why. A profile whose
+# device a driver package from outside Windows and HIDMaestro drives on the
+# machine is named and not compared. Offline: the pins cover every deployable
 # profile, no reader is pinned to another device's IDs without a reason,
 # the USB/IP pins read what the real devices on record read
 # (real-devices.txt), and every profile whose IDs and connection an inbox
@@ -3483,7 +3486,7 @@ function Scenario-Identity-Fidelity {
     foreach ($backend in $backends) {
         try {
             Invoke-Probe -Dir 'identity_fidelity_check' -Exe 'IdentityFidelityCheck.exe' -Arguments "live $backend `"$sdl`"" -Tag "live-$backend" -SkipCodes @(2) `
-                         -Message "a profile on $backend no longer reads to the HID class, XInput, Windows.Gaming.Input, SDL or Chrome as its pins say (see probe stdout)"
+                         -Message "a profile on $backend no longer reads to the HID class, XInput, Windows.Gaming.Input, SDL or Chrome as its pins say, or gives another manufacturer string (see probe stdout)"
         } catch { $failed += $_.Exception.Message }
     }
     if ($failed.Count -gt 0) { throw ($failed -join ' AND ') }

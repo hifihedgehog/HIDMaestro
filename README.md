@@ -119,6 +119,9 @@ Without a line of code, `HIDMaestroTest.exe emulate dualsense` from the same ZIP
 - Every button of the `dualshock-3` profile stands where the real pad sends it, with the D-pad and analog L2 and R2 (2.4.1).
 - 23 Xbox profiles carry the names that Windows' own drivers give the real controllers (2.4.1).
 - The triggers of the Xbox 360 pads, and the pedals, rudders and dials of wheels and flight sticks, move the axes they move on the real devices, and an axis that a program leaves out rests where its control rests (2.4.4).
+- A pedal or throttle that counts down on the real device counts down in the report too, so a game reads an untouched pedal as released. A program writes 0 for released on every device (2.4.4).
+- 13 wheels and the T.Flight HOTAS One carry the report descriptor of the real device, and `HMGamepadState.HighButtons` holds buttons 33 to 96 (2.4.4).
+- A controller on the UMDF2 driver gives its manufacturer's name to programs that ask for it (2.4.4).
 - A profile whose extended report no program can receive is listed in `HMContext.ProfileLoadIssues`, and `HIDMaestroProfileCheck` prints it (2.4.4).
 
 The [release notes](https://github.com/hifihedgehog/HIDMaestro/releases) have every other change and how each was tested.
