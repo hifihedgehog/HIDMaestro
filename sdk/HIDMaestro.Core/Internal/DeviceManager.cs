@@ -3651,24 +3651,29 @@ public static partial class DeviceManager
     /// checks. Null outside them.</summary>
     internal static Func<string, string, bool>? DriverlessChildHook;
 
-    /// <summary>A record HID\&lt;enumerator&gt;\&lt;prefix&gt;&amp;N that is
+    /// <summary>A record HID\&lt;segment&gt;\&lt;prefix&gt;&amp;N that is
     /// not in the tree, has no Driver value and names HIDMaestro in its
-    /// hardware ids.</summary>
+    /// hardware ids, under any segment a parent under
+    /// <paramref name="enumerator"/> gives its child
+    /// (<see cref="PresentationPlan.ChildSegments"/>).</summary>
     static bool DriverlessChild(string enumerator, string prefix)
     {
         try
         {
-            using var segment = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\HID\{enumerator}");
-            if (segment == null) return false;
-            foreach (string name in segment.GetSubKeyNames())
+            foreach (string child in PresentationPlan.ChildSegments(enumerator))
             {
-                if (!name.StartsWith(prefix + "&", StringComparison.OrdinalIgnoreCase)) continue;
-                using var record = segment.OpenSubKey(name);
-                if (record == null || !string.IsNullOrEmpty(record.GetValue("Driver") as string)) continue;
-                if (record.GetValue("HardwareID") is not string[] ids
-                    || !Array.Exists(ids, id => id.Contains("HIDMaestro", StringComparison.OrdinalIgnoreCase)))
-                    continue;
-                if (Locate($@"HID\{enumerator}\{name}", CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) return true;
+                using var segment = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\HID\{child}");
+                if (segment == null) continue;
+                foreach (string name in segment.GetSubKeyNames())
+                {
+                    if (!name.StartsWith(prefix + "&", StringComparison.OrdinalIgnoreCase)) continue;
+                    using var record = segment.OpenSubKey(name);
+                    if (record == null || !string.IsNullOrEmpty(record.GetValue("Driver") as string)) continue;
+                    if (record.GetValue("HardwareID") is not string[] ids
+                        || !Array.Exists(ids, id => id.Contains("HIDMaestro", StringComparison.OrdinalIgnoreCase)))
+                        continue;
+                    if (Locate($@"HID\{child}\{name}", CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) return true;
+                }
             }
         }
         catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException or System.IO.IOException) { }

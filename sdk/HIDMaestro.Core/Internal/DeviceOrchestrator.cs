@@ -1899,6 +1899,7 @@ internal static partial class DeviceOrchestrator
                     }
                     catch (Exception e) { LogDiag($"    xinputhid stays on the record of {swdId}: {e.Message}"); }
                 }
+                DriverDeploy.RefreshRecord(swdId, "HIDMaestro", "hidmaestro.inf");
 
                 result = SwdDeviceFactory.Create(
                     identity.Token,
@@ -1969,12 +1970,17 @@ internal static partial class DeviceOrchestrator
         // prefix through the removal, so the child of the second create
         // arrives under it. The wait polls for the child (it replaced a fixed
         // 2000 ms sleep), and a failed start fails the create in step 4.
+        //
+        // The parent is made again too when it started on a driver before
+        // protocol 4, which writes no protocol: a program on 1.12.0 set its
+        // driver up between DriverDeploy.RefreshRecord's look and the start.
+        // The second create finds that driver and has this one installed.
         CompanionPrefixWriteHook?.Invoke(id);
         DeviceIdentity.ApplyParentIdPrefix(id, childPrefix, createKey: false);
-        if (WaitForHidChild(id, controllerIndex, timeoutMs: 5000) == StartWait.Done
-            && HidChildOf(id) is string early && !CarriesPrefix(early, childPrefix))
+        if (WaitForHidChild(id, controllerIndex, timeoutMs: 5000) == StartWait.Done && HidChildOf(id) is string early
+            && (!CarriesPrefix(early, childPrefix) || DriverHalf(controllerIndex) is { Protocol: 0, ConfigError: 0 }))
         {
-            LogDiag($"      {early} arrived before {id}'s ParentIdPrefix was written: " +
+            LogDiag($"      {early} arrived before {id}'s ParentIdPrefix was written, or on an older driver: " +
                     $"removing the parent and creating it again under {childPrefix}");
             DeviceManager.RemoveDevice(id, timeoutMs: 120_000, forceFallbacks: true);
             id = CreateParent();
@@ -2093,6 +2099,7 @@ internal static partial class DeviceOrchestrator
         {
             if (pnp == null)
                 throw CompanionNotCreated("XUSB companion", xusbId, profile.Id, controllerIndex, null);
+            DriverDeploy.RefreshRecord(xusbId, "HMXInput", "hidmaestro_xusb.inf");
 
             result = SwdDeviceFactory.Create(
                 instanceSuffix,
@@ -2963,6 +2970,12 @@ internal static partial class DeviceOrchestrator
         _ => $"error {error}",
     };
 
+    /// <summary>What a program can do about a device that started on a
+    /// driver older than this SDK's.</summary>
+    private const string OlderDriverAdvice =
+        "A program built on an older release set its driver up during this create. Create the controller again, " +
+        "and Windows installs this SDK's driver for it.";
+
     /// <summary>What a failed start throws: an
     /// <see cref="HMDriverVersionException"/> naming the value when the
     /// driver set its error word, else the devnode's problem. With the HID
@@ -2982,14 +2995,14 @@ internal static partial class DeviceOrchestrator
         }
         if (half.ConfigError != 0)
         {
-            // InstallDriver helps only where it replaces the driver: one of
-            // an older release than this SDK's. A newer one is kept
-            // (DriverDeploy.Run), and one of this release reads what this
-            // SDK writes.
+            // A driver of an older release ran because a program built on it
+            // set it up during this create (DriverDeploy.RefreshRecord). A
+            // newer one is kept (DriverDeploy.Run), and one of this release
+            // reads what this SDK writes.
             var ours = DriverDeploy.EmbeddedDriver().Release;
             var theirs = half.Version is { } hv ? new Version(hv.Major, hv.Minor, Math.Max(0, hv.Build)) : null;
             string advice = theirs == null || theirs < ours
-                ? " This SDK and that driver disagree on the value's format: InstallDriver puts this SDK's driver in place."
+                ? " " + OlderDriverAdvice
                 : theirs > ours
                     ? " That driver is newer and is never replaced by this SDK's: use an SDK of its release."
                     : "";
@@ -3025,7 +3038,7 @@ internal static partial class DeviceOrchestrator
         // newer driver is never replaced by an older SDK's.
         string advice = half.ProtocolMin > SharedMemoryIO.SDK_PROTOCOL
             ? "That driver is newer and is never replaced by this SDK's: use an SDK of its release."
-            : "InstallDriver puts this SDK's driver in place.";
+            : OlderDriverAdvice;
         throw new HMDriverVersionException(HMDriverVersionProblem.ProtocolNotServed,
             $"The HIDMaestro driver {half.Version?.ToString() ?? "of an older release"} on {instanceId} {range}, " +
             $"and this SDK speaks protocol {SharedMemoryIO.SDK_PROTOCOL}. The create removed the device. {advice}",
