@@ -1258,33 +1258,19 @@ xbox-elite-v2
 
 xbox-elite-v2-bt
   hid 045E:0B05 version 0100 usage 0001:0005 product "Xbox Wireless Controller" bus Bluetooth IG_
-  # On USB/IP xinputhid sits on the device's own node, as on a real Bluetooth pad's, and XInput and Windows.Gaming.Input report the pad wireless, with the pad's own descriptor and its collections. On UMDF2 xinputhid sits on the HID child, the arrangement of a pad on a cable, and they report it wired.
   # Windows starts the pad's keyboard collection, beside the game controller's, from build 26100. Windows 10 leaves it not started with problem 10 (read on build 19044), so nothing reads it there. The Windows 11 builds before 26100 have not been read.
-  usbip:hid>=26100 045E:0B05 version 0100 usage 0001:0006 product "Xbox Wireless Controller" bus Bluetooth IG_
-  # On USB/IP xinputhid sits on the device's own node, as on a real Bluetooth pad's, and XInput and Windows.Gaming.Input report the pad wireless, with the pad's own descriptor and its collections. On UMDF2 xinputhid sits on the HID child, the arrangement of a pad on a cable, and they report it wired.
-  umdf2:xinput type 1 subtype 1 wired 045E:0B05 revision 0100
-  # On USB/IP xinputhid sits on the device's own node, as on a real Bluetooth pad's, and XInput and Windows.Gaming.Input report the pad wireless, with the pad's own descriptor and its collections. On UMDF2 xinputhid sits on the HID child, the arrangement of a pad on a cable, and they report it wired.
-  usbip:xinput type 1 subtype 1 wireless 045E:0B05 revision 0100
-  # On USB/IP xinputhid sits on the device's own node, as on a real Bluetooth pad's, and XInput and Windows.Gaming.Input report the pad wireless, with the pad's own descriptor and its collections. On UMDF2 xinputhid sits on the HID child, the arrangement of a pad on a cable, and they report it wired.
-  umdf2:wgi "HID-compliant game controller" 045E:0B05 wired gamepad yes buttons 14 axes 6 switches 0
-  # On USB/IP xinputhid sits on the device's own node, as on a real Bluetooth pad's, and XInput and Windows.Gaming.Input report the pad wireless, with the pad's own descriptor and its collections. On UMDF2 xinputhid sits on the HID child, the arrangement of a pad on a cable, and they report it wired.
-  usbip:wgi "HID-compliant game controller" 045E:0B05 wireless gamepad yes buttons 14 axes 6 switches 0
+  hid>=26100 045E:0B05 version 0100 usage 0001:0006 product "Xbox Wireless Controller" bus Bluetooth IG_
+  xinput type 1 subtype 1 wireless 045E:0B05 revision 0100
+  wgi "HID-compliant game controller" 045E:0B05 wireless gamepad yes buttons 14 axes 6 switches 0
   sdl "Xbox One Elite 2 Controller" 045E:0B05 version 0100 bus USB driver x type 1 gamepad xboxone/xboxone connection unknown
   chrome wgi: HID-compliant game controller (STANDARD GAMEPAD Vendor: 045e Product: 0b05)
 
 xbox-elite-v2-bt-v2
   hid 045E:0B22 version 0513 usage 0001:0005 product "Xbox Wireless Controller" bus Bluetooth LE IG_
-  # On USB/IP xinputhid sits on the device's own node, as on a real Bluetooth pad's, and XInput and Windows.Gaming.Input report the pad wireless, with the pad's own descriptor and its collections. On UMDF2 xinputhid sits on the HID child, the arrangement of a pad on a cable, and they report it wired.
   # Windows starts the pad's keyboard collection, beside the game controller's, from build 26100. Windows 10 leaves it not started with problem 10 (read on build 19044), so nothing reads it there. The Windows 11 builds before 26100 have not been read.
-  usbip:hid>=26100 045E:0B22 version 0513 usage 0001:0006 product "Xbox Wireless Controller" bus Bluetooth LE IG_
-  # On USB/IP xinputhid sits on the device's own node, as on a real Bluetooth pad's, and XInput and Windows.Gaming.Input report the pad wireless, with the pad's own descriptor and its collections. On UMDF2 xinputhid sits on the HID child, the arrangement of a pad on a cable, and they report it wired.
-  umdf2:xinput type 1 subtype 1 wired 045E:0B22 revision 0513
-  # On USB/IP xinputhid sits on the device's own node, as on a real Bluetooth pad's, and XInput and Windows.Gaming.Input report the pad wireless, with the pad's own descriptor and its collections. On UMDF2 xinputhid sits on the HID child, the arrangement of a pad on a cable, and they report it wired.
-  usbip:xinput type 1 subtype 1 wireless 045E:0B22 revision 0513
-  # On USB/IP xinputhid sits on the device's own node, as on a real Bluetooth pad's, and XInput and Windows.Gaming.Input report the pad wireless, with the pad's own descriptor and its collections. On UMDF2 xinputhid sits on the HID child, the arrangement of a pad on a cable, and they report it wired.
-  umdf2:wgi "HID-compliant game controller" 045E:0B22 wired gamepad yes buttons 14 axes 6 switches 0
-  # On USB/IP xinputhid sits on the device's own node, as on a real Bluetooth pad's, and XInput and Windows.Gaming.Input report the pad wireless, with the pad's own descriptor and its collections. On UMDF2 xinputhid sits on the HID child, the arrangement of a pad on a cable, and they report it wired.
-  usbip:wgi "HID-compliant game controller" 045E:0B22 wireless gamepad yes buttons 14 axes 6 switches 0
+  hid>=26100 045E:0B22 version 0513 usage 0001:0006 product "Xbox Wireless Controller" bus Bluetooth LE IG_
+  xinput type 1 subtype 1 wireless 045E:0B22 revision 0513
+  wgi "HID-compliant game controller" 045E:0B22 wireless gamepad yes buttons 14 axes 6 switches 0
   sdl "Xbox One Elite 2 Controller" 045E:0B22 version 0513 bus USB driver x type 1 gamepad xboxone/xboxone connection unknown
   chrome wgi: HID-compliant game controller (STANDARD GAMEPAD Vendor: 045e Product: 0b22)
 
@@ -1329,27 +1315,15 @@ xbox-one-s
 
 xbox-one-s-bt
   hid 045E:02FD version 0100 usage 0001:0005 product "Xbox Wireless Controller" bus Bluetooth IG_
-  # On USB/IP xinputhid sits on the device's own node, as on a real Bluetooth pad's, and XInput and Windows.Gaming.Input report the pad wireless, with the pad's own descriptor and its collections. On UMDF2 xinputhid sits on the HID child, the arrangement of a pad on a cable, and they report it wired.
-  umdf2:xinput type 1 subtype 1 wired 045E:02FD revision 0100
-  # On USB/IP xinputhid sits on the device's own node, as on a real Bluetooth pad's, and XInput and Windows.Gaming.Input report the pad wireless, with the pad's own descriptor and its collections. On UMDF2 xinputhid sits on the HID child, the arrangement of a pad on a cable, and they report it wired.
-  usbip:xinput type 1 subtype 1 wireless 045E:02FD revision 0100
-  # On USB/IP xinputhid sits on the device's own node, as on a real Bluetooth pad's, and XInput and Windows.Gaming.Input report the pad wireless, with the pad's own descriptor and its collections. On UMDF2 xinputhid sits on the HID child, the arrangement of a pad on a cable, and they report it wired.
-  umdf2:wgi "HID-compliant game controller" 045E:02FD wired gamepad yes buttons 14 axes 6 switches 0
-  # On USB/IP xinputhid sits on the device's own node, as on a real Bluetooth pad's, and XInput and Windows.Gaming.Input report the pad wireless, with the pad's own descriptor and its collections. On UMDF2 xinputhid sits on the HID child, the arrangement of a pad on a cable, and they report it wired.
-  usbip:wgi "HID-compliant game controller" 045E:02FD wireless gamepad yes buttons 14 axes 6 switches 0
+  xinput type 1 subtype 1 wireless 045E:02FD revision 0100
+  wgi "HID-compliant game controller" 045E:02FD wireless gamepad yes buttons 14 axes 6 switches 0
   sdl "Xbox One S Controller" 045E:02FD version 0100 bus USB driver x type 1 gamepad xboxone/xboxone connection unknown
   chrome wgi: HID-compliant game controller (STANDARD GAMEPAD Vendor: 045e Product: 02fd)
 
 xbox-one-s-bt-full
   hid 045E:02FD version 0100 usage 0001:0005 product "Xbox Wireless Controller" bus Bluetooth IG_
-  # On USB/IP xinputhid sits on the device's own node, as on a real Bluetooth pad's, and XInput and Windows.Gaming.Input report the pad wireless, with the pad's own descriptor and its collections. On UMDF2 xinputhid sits on the HID child, the arrangement of a pad on a cable, and they report it wired.
-  umdf2:xinput type 1 subtype 1 wired 045E:02FD revision 0100
-  # On USB/IP xinputhid sits on the device's own node, as on a real Bluetooth pad's, and XInput and Windows.Gaming.Input report the pad wireless, with the pad's own descriptor and its collections. On UMDF2 xinputhid sits on the HID child, the arrangement of a pad on a cable, and they report it wired.
-  usbip:xinput type 1 subtype 1 wireless 045E:02FD revision 0100
-  # On USB/IP xinputhid sits on the device's own node, as on a real Bluetooth pad's, and XInput and Windows.Gaming.Input report the pad wireless, with the pad's own descriptor and its collections. On UMDF2 xinputhid sits on the HID child, the arrangement of a pad on a cable, and they report it wired.
-  umdf2:wgi "HID-compliant game controller" 045E:02FD wired gamepad yes buttons 14 axes 6 switches 0
-  # On USB/IP xinputhid sits on the device's own node, as on a real Bluetooth pad's, and XInput and Windows.Gaming.Input report the pad wireless, with the pad's own descriptor and its collections. On UMDF2 xinputhid sits on the HID child, the arrangement of a pad on a cable, and they report it wired.
-  usbip:wgi "HID-compliant game controller" 045E:02FD wireless gamepad yes buttons 14 axes 6 switches 0
+  xinput type 1 subtype 1 wireless 045E:02FD revision 0100
+  wgi "HID-compliant game controller" 045E:02FD wireless gamepad yes buttons 14 axes 6 switches 0
   sdl "Xbox One S Controller" 045E:02FD version 0100 bus USB driver x type 1 gamepad xboxone/xboxone connection unknown
   chrome wgi: HID-compliant game controller (STANDARD GAMEPAD Vendor: 045e Product: 02fd)
 
@@ -1380,14 +1354,8 @@ xbox-series-xs
 
 xbox-series-xs-bt
   hid 045E:0B13 version 0523 usage 0001:0005 product "Xbox Wireless Controller" bus Bluetooth LE IG_
-  # On USB/IP xinputhid sits on the device's own node, as on a real Bluetooth pad's, and XInput and Windows.Gaming.Input report the pad wireless, with the pad's own descriptor and its collections. On UMDF2 xinputhid sits on the HID child, the arrangement of a pad on a cable, and they report it wired.
-  umdf2:xinput type 1 subtype 1 wired 045E:0B13 revision 0523
-  # On USB/IP xinputhid sits on the device's own node, as on a real Bluetooth pad's, and XInput and Windows.Gaming.Input report the pad wireless, with the pad's own descriptor and its collections. On UMDF2 xinputhid sits on the HID child, the arrangement of a pad on a cable, and they report it wired.
-  usbip:xinput type 1 subtype 1 wireless 045E:0B13 revision 0523
-  # On USB/IP xinputhid sits on the device's own node, as on a real Bluetooth pad's, and XInput and Windows.Gaming.Input report the pad wireless, with the pad's own descriptor and its collections. On UMDF2 xinputhid sits on the HID child, the arrangement of a pad on a cable, and they report it wired.
-  umdf2:wgi "HID-compliant game controller" 045E:0B13 wired gamepad yes buttons 14 axes 6 switches 0
-  # On USB/IP xinputhid sits on the device's own node, as on a real Bluetooth pad's, and XInput and Windows.Gaming.Input report the pad wireless, with the pad's own descriptor and its collections. On UMDF2 xinputhid sits on the HID child, the arrangement of a pad on a cable, and they report it wired.
-  usbip:wgi "HID-compliant game controller" 045E:0B13 wireless gamepad yes buttons 14 axes 6 switches 0
+  xinput type 1 subtype 1 wireless 045E:0B13 revision 0523
+  wgi "HID-compliant game controller" 045E:0B13 wireless gamepad yes buttons 14 axes 6 switches 0
   sdl "Xbox Series X Controller" 045E:0B13 version 0523 bus USB driver x type 1 gamepad xboxone/xboxone connection unknown
   chrome wgi: HID-compliant game controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)
 
