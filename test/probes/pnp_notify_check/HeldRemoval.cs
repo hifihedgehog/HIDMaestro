@@ -1189,11 +1189,14 @@ internal static class HeldRemoval
     static void LeftoverChecks(Action<string, bool, string> check)
     {
         // The offline lease is index 15's, and the create's profile is
-        // dualshock-4-v2, whose one device is ROOT\HIDClass\<token>.
+        // dualshock-4-v2, whose one device is
+        // SWD\VID_054C&PID_09CC\<token>. Through 2.4.3 it was
+        // ROOT\HIDCLASS\<token>, where a touch screen's still is.
         string token = DeviceIdentity.ForIndex(15).Token;
         string pad = $@"ROOT\VID_045E&PID_028E&IG_00\{token}", companion = $@"SWD\HIDMAESTRO\{token}";
         string wireless = $@"ROOT\VID_045E&PID_02A1&IG_00\{token}";
-        string mouse = $@"SWD\VID_046D&PID_C08B\{token}", own = $@"ROOT\HIDCLASS\{token}";
+        string mouse = $@"SWD\VID_046D&PID_C08B\{token}", own = $@"SWD\VID_054C&PID_09CC\{token}";
+        string root = $@"ROOT\HIDCLASS\{token}";
 
         // Which owners' devices the lease takes for a closed program's.
         var census = new OwnerCensus();
@@ -1211,15 +1214,17 @@ internal static class HeldRemoval
         string ParentOf(string id) => PresentationPlan.Of(Profile(id).Inner).ParentId(token) ?? "";
         var plans = new[]
         {
-            ("dualshock-4-v2", $@"ROOT\HIDClass\{token}"),
+            ("dualshock-4-v2", own),
+            ("switch-pro", $@"SWD\{{00001124-0000-1000-8000-00805f9b34fb}}_VID&0002057e_PID&2009\{token}"),
             ("logitech-g502-hero", mouse),
             ("microsoft-sculpt-touch-mouse", $@"SWD\{{00001124-0000-1000-8000-00805f9b34fb}}_VID&0002045e_PID&077c\{token}"),
             ("xbox-360-wired", pad),
             ("xbox-360-wireless", wireless),
+            (Touchscreen, root),
             ("dualsense-composite", ""),
         };
         var wrong = plans.Where(p => !string.Equals(ParentOf(p.Item1), p.Item2, StringComparison.OrdinalIgnoreCase)).ToList();
-        check("the parent ID a plan gives, by kind: a pad's under ROOT, a USB and a Bluetooth mouse's under SWD, a wired and a wireless Xbox 360 pad's each its own and neither the companion's, none for a composite",
+        check("the parent ID a plan gives, by kind: a USB and a Bluetooth pad's and mouse's under SWD, a touch screen's under ROOT, a wired and a wireless Xbox 360 pad's each its own and neither the companion's, none for a composite",
               wrong.Count == 0, wrong.Count == 0 ? $"{plans.Length} plans" : string.Join("; ", wrong.Select(p => $"{p.Item1}: {ParentOf(p.Item1)}")));
 
         (Machine M, string AtSetup, bool Released, Exception? Thrown) Create(string kind, OwnerCensus.DeviceGroup? left, bool holder, params string[] present)
@@ -1266,15 +1271,24 @@ internal static class HeldRemoval
               same.AtSetup == pad.Replace(token, "<token>") && same.M.Calls.SequenceEqual(new[] { $"close {companion}" }),
               $"in the tree when the create began its device: {same.AtSetup}; {Calls(same.M)}");
 
-        var b = Create("dualshock-4-v2", Left(own, mouse), holder: false, own, mouse);
-        check("a closed program's mouse beside a prior life of the create's own device -> the mouse goes, and the prior life is left to the registration gate",
-              b.AtSetup == own.Replace(token, "<token>") && b.M.Calls.SequenceEqual(new[] { $"close {mouse}" }),
+        var b = Create(Touchscreen, Left(root, mouse), holder: false, root, mouse);
+        check("a closed program's mouse beside a prior life of the create's own ROOT device -> the mouse goes, and the prior life is left to the registration gate",
+              b.AtSetup == root.Replace(token, "<token>") && b.M.Calls.SequenceEqual(new[] { $"close {mouse}" }),
               $"in the tree when the create began its device: {b.AtSetup}; {Calls(b.M)}");
 
-        // A software device under the create's own parent ID: a mouse's, and
-        // an xinputhid pad's, which through 2.4.2 was restarted and kept.
+        // 2.4.3 made the same DualShock 4 under ROOT. Left there it would run
+        // beside the new one, two devices of one controller on one index.
+        var moved = Create("dualshock-4-v2", Left(root), holder: false, root);
+        check("a DualShock 4 a closed program on 2.4.3 left under ROOT, under the identity of the same profile's create -> it goes before the create makes a device",
+              moved.AtSetup == "none" && moved.M.Violations.Count == 0
+              && moved.M.Calls.SequenceEqual(new[] { $"query {root}", $"remove {root}" }),
+              $"in the tree when the create began its device: {moved.AtSetup}; {Calls(moved.M)}");
+
+        // A software device under the create's own parent ID: a pad's, a
+        // mouse's, and an xinputhid pad's, which through 2.4.2 was restarted
+        // and kept.
         string btPad = ParentOf("xbox-series-xs-bt");
-        foreach (var (kind, id) in new[] { ("logitech-g502-hero", mouse), ("xbox-series-xs-bt", btPad) })
+        foreach (var (kind, id) in new[] { ("dualshock-4-v2", own), ("logitech-g502-hero", mouse), ("xbox-series-xs-bt", btPad) })
         {
             var again2 = Create(kind, Left(id), holder: false, id);
             check($"a closed program's {kind} under the identity of the same profile's create -> it is closed before the create makes a device, and none is restarted",
@@ -1745,9 +1759,18 @@ internal static class HeldRemoval
         return lease;
     }
 
-    /// <summary>The catalog's profile of <paramref name="id"/>.</summary>
+    /// <summary>A touch screen a program builds, whose parent stays under
+    /// ROOT\HIDClass. The catalog has none.</summary>
+    const string Touchscreen = "check-touchscreen";
+
+    /// <summary>The catalog's profile of <paramref name="id"/>, or the touch
+    /// screen.</summary>
     static HMProfile Profile(string id)
     {
+        if (id == Touchscreen)
+            return new HMProfileBuilder().Id(id).Name("Check Touch Screen").Vendor("HIDMaestro").Vid(0x1209).Pid(0x0010)
+                .ProductString("Check Touch Screen").Type("touchscreen").Connection("usb")
+                .FromDescriptorBuilder(new HidDescriptorBuilder().Touchscreen()).Build();
         var asm = typeof(HMContext).Assembly;
         foreach (string res in asm.GetManifestResourceNames().Where(n => n.StartsWith("HIDMaestro.Profiles.", StringComparison.Ordinal)))
         {
