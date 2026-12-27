@@ -785,7 +785,10 @@ public sealed class HMContext : IDisposable
     /// it is passed. One identity is held by one live controller on the
     /// whole machine, in whichever program created it: dispose the first
     /// before creating the second. A different profile at the same key
-    /// keeps the identity and refreshes the descriptor.</para></summary>
+    /// keeps the container id and the parts of the paths that come from the
+    /// key. The paths of most devices also hold the vendor and product ID,
+    /// so with a profile whose IDs differ a program that goes by the path
+    /// sees another device.</para></summary>
     /// <exception cref="ArgumentNullException"><paramref name="profile"/> is null.</exception>
     /// <exception cref="HMProfileException">A defect of the profile itself:
     /// it has no descriptor, its descriptor's hex does not parse, its layout
@@ -893,7 +896,7 @@ public sealed class HMContext : IDisposable
         // The profile the device runs: the one asked for, or the form a pad
         // that reaches XInput through xinputhid presents (HMProfile.FormOn).
         var presented = profile;
-        if (resolved == HMBackend.Umdf2 && profile.Inner.PresentsBluetoothHid)
+        if (resolved == HMBackend.Umdf2 && profile.Inner.PresentsBluetoothHidOnUmdf2)
         {
             try { presented = new HMProfile(profile.Inner.BluetoothHidForm()); }
             catch (Exception e) when (Internal.ProfileDefects.IsDefect(e))

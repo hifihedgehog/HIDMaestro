@@ -498,10 +498,15 @@
         "productString": {
           "type": ["string", "null"],
           "description": "The product string the pad's HID device serves over Bluetooth. Null for the profile's productString."
+        },
+        "backend": {
+          "type": ["string", "null"],
+          "enum": ["usbip", null],
+          "description": "2.4.4: the backend that presents the block's device. Null for both. 'usbip' for the USB/IP backend alone: the UMDF2 backend then presents the profile's own descriptor and maps, with xinputhid on the HID child, as it did for every profile through 2.4.3, and XInput reads the pad as wired there. HMProfileBuilder.Build sets it on a copy whose descriptor or maps the program replaced."
         }
       },
       "required": ["descriptor"],
-      "description": "For a Bluetooth pad that reaches XInput through xinputhid: the HID device the pad is over the air. Windows installs xinputhid for such a pad on the pad's transport node, above the HID driver (xinputhid.inf, sections Bth_Bus and Btle_Bus), and the pad's game controller collection sits below it as a plain HID device whose path carries &IG_. The profile presents that arrangement on both backends: one HID device with this descriptor and the profile's VID and PID, and xinputhid on the device's own transport node. XInput, Windows.Gaming.Input and SDL then read the profile's pad, wireless, by its own VID and PID. The profile's own descriptor is the layout Windows' GIP driver gives xinputhid."
+      "description": "For a Bluetooth pad that reaches XInput through xinputhid: the HID device the pad is over the air. Windows installs xinputhid for such a pad on the pad's transport node, above the HID driver (xinputhid.inf, sections Bth_Bus and Btle_Bus), and the pad's game controller collection sits below it as a plain HID device whose path carries &IG_. The profile presents that arrangement on both backends, or on USB/IP alone when 'backend' says so: one HID device with this descriptor and the profile's VID and PID, and xinputhid on the device's own transport node. XInput, Windows.Gaming.Input and SDL then read the profile's pad, wireless, by its own VID and PID. The profile's own descriptor is the layout Windows' GIP driver gives xinputhid."
     },
     "usbConfiguration": {
       "type": "object",

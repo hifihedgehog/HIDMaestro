@@ -393,12 +393,19 @@ public sealed class ControllerProfile
     internal bool IsBluetoothLe => IsBluetooth && string.Equals(BluetoothTransport, "le", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>True when the profile presents its
-    /// <see cref="BluetoothHid"/> device, on both backends: a Bluetooth
+    /// <see cref="BluetoothHid"/> device on the USB/IP backend: a Bluetooth
     /// identity that reaches XInput through xinputhid, carries the block and
     /// authors no USB device of its own.</summary>
     [JsonIgnore]
     internal bool PresentsBluetoothHid =>
         BluetoothHid != null && IsBluetooth && UsbConfiguration == null && XInputPresentation.Resolve(this).Xinputhid;
+
+    /// <summary><see cref="PresentsBluetoothHid"/> for the UMDF2 backend,
+    /// which presents the profile's own descriptor instead when the block
+    /// says it is the USB/IP backend's
+    /// (<see cref="BluetoothHidSpec.Backend"/>).</summary>
+    [JsonIgnore]
+    internal bool PresentsBluetoothHidOnUmdf2 => PresentsBluetoothHid && BluetoothHid!.Backend == null;
 
     /// <summary>Set on the form <see cref="BluetoothHidForm"/> builds: the
     /// device takes xinputhid on its transport node, as Windows installs it
@@ -1216,6 +1223,8 @@ public sealed class ControllerProfile
                 throw new ProfileDefectException("$.bluetoothHid", "describes the HID device the profile presents, and this profile's usbConfiguration describes its USB device itself.");
             if (string.IsNullOrWhiteSpace(bluetoothHid.Descriptor))
                 throw new ProfileDefectException("$.bluetoothHid.descriptor", "is required: the pad's own report descriptor over Bluetooth.");
+            if (bluetoothHid.Backend is not (null or BluetoothHidSpec.UsbipAlone))
+                throw new ProfileDefectException("$.bluetoothHid.backend", $"is \"{bluetoothHid.Backend}\". Leave it out for both backends, or write \"{BluetoothHidSpec.UsbipAlone}\" for the USB/IP backend alone.");
             if (checkModelGroups) _ = BluetoothHidForm();
         }
         // A usbConfiguration on a profile whose default is UMDF2 is the USB
