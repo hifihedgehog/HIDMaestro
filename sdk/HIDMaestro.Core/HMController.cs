@@ -273,8 +273,17 @@ public sealed partial class HMController : IDisposable
     //   [8..9]  LT  10-bit unsigned in the low bits
     //   [10..11] RT 10-bit unsigned in the low bits
     //   [12]    btnLow  (A=0x01 B=0x02 X=0x04 Y=0x08 LB=0x10 RB=0x20 LS=0x40 RS=0x80)
-    //   [13]    btnHigh (Back=0x01 Start=0x02 …)
+    //   [13]    btnHigh (Back=0x01 Start=0x02, the hat in bits 2 to 5,
+    //           Guide=0x40, Share=0x80)
     private readonly byte[] _gipBuf = new byte[14];
+
+    // Whether the pad beside the companion has a Share button. The
+    // companion gives it to its readers, Windows.Gaming.Input and GameInput,
+    // as the pad's own XUSB interface gives it to XInput.
+    private readonly bool _companionShare;
+
+    // The axes of a raw frame the companion hears of. Under _submitLock.
+    private Dictionary<HMAxis, float>? _rawAxes;
 
     // v1.3.0: per-controller reusable HID input report buffer. SubmitState
     // calls BuildReportInto(_reportBuffer, ...) instead of BuildReport which
@@ -827,6 +836,8 @@ public sealed partial class HMController : IDisposable
         _packsGipBuffer = usbipHandle == null && plan.PacksGip;
         _rumbleByCompanion = usbipHandle == null && plan.WgiOnCompanion;
         if (_rumbleByCompanion) _companionRumble = XinputhidRumble.For(presented.Inner.GetOrBuildReportMap());
+        _companionShare = _packsGipBuffer && presented.Layout is HMGamepadLayout pad
+                          && System.Linq.Enumerable.Any(pad.ExtraButtons, b => b.Role == HMButtonRole.Share);
         // From here a sweep's release of this process's sections leaves the
         // ones this controller's threads write until its own Dispose
         // (SharedMemoryIO.Hold). The create mapped them before this, and
@@ -1406,7 +1417,11 @@ public sealed partial class HMController : IDisposable
         // bound, so the bytes are unused: skip the per-frame packing
         // entirely (~60-80 instructions saved). The downstream Marshal.Copy
         // is also skipped via the gipData=null path in WriteInputFrame.
-        if (_packsGipBuffer) PackXusbSlice(in state, mlx, mly, mrx, mry, mlt, mrt, _gipBuf);
+        if (_packsGipBuffer)
+        {
+            PackXusbSlice(in state, mlx, mly, mrx, mry, mlt, mrt, _gipBuf);
+            if (_companionShare && (state.Buttons & HMButton.Share) != 0) _gipBuf[13] |= 0x80;
+        }
 
         if (_host != null) AwaitHostReply();
 
@@ -1520,6 +1535,19 @@ public sealed partial class HMController : IDisposable
                      | (((uint)(byte)state.Hat & 0x0F) << 2)
                      | ((b & (uint)HMButton.Guide) >> 4);
         gip[13] = (byte)btnHigh;
+    }
+
+    /// <summary>The companion's slice of a raw frame, so its readers get
+    /// what the frame says and not the last <see cref="SubmitState"/>.
+    /// Caller holds <see cref="SubmitLock"/>.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private void PackXusbSliceOfRaw(ReadOnlySpan<byte> report)
+    {
+        var state = _reportBuilder.ReadState(report, _rawAxes ??= new());
+        ResolveSimpleSlots(in state, out double mlx, out double mly, out double mrx,
+                           out double mry, out double mlt, out double mrt);
+        PackXusbSlice(in state, mlx, mly, mrx, mry, mlt, mrt, _gipBuf);
+        if (_companionShare && (state.Buttons & HMButton.Share) != 0) _gipBuf[13] |= 0x80;
     }
 
     /// <summary>The XUSB slice's 10-bit trigger for <paramref name="v"/>, in [0, 1]:
@@ -1700,6 +1728,12 @@ public sealed partial class HMController : IDisposable
     /// <para>For profiles with no Report ID (e.g. Xbox 360 Wired), pass the
     /// full report as-is.</para>
     ///
+    /// <para>On an Xbox controller, XInput, Windows.Gaming.Input and
+    /// GameInput get what the frame's own fields say: its sticks, triggers,
+    /// D-pad and buttons. A button the HID report has no place for, such as
+    /// Guide on the Xbox 360 controllers, reads released after a raw
+    /// frame.</para>
+    ///
     /// <para>A pad whose device has another form than its profile, such as
     /// the five Bluetooth Xbox profiles, takes the raw frames of that form,
     /// which <see cref="HMProfile.FormOn"/> gives. A frame of a length only
@@ -1781,6 +1815,7 @@ public sealed partial class HMController : IDisposable
     private void SubmitRawReportCore(ReadOnlySpan<byte> report)
     {
         if (_host != null) AwaitHostReply();
+        if (_packsGipBuffer) PackXusbSliceOfRaw(report);
         // A frame with no fixed bytes to overlay and no report id to prepend
         // goes into the section from the caller's own span, in the one copy
         // the section takes.
@@ -1826,9 +1861,8 @@ public sealed partial class HMController : IDisposable
                     _rawReportBuffer[idx] = (byte)p.Value;
             }
         }
-        // Raw mode reuses the GIP buffer at whatever state SubmitState last
-        // left it in (or zero if SubmitState was never called): raw consumers
-        // are expected to also call SubmitState if they need GIP/XInput.
+        // The companion's slice was packed from this frame above
+        // (PackXusbSliceOfRaw).
         // T30-2: pass null for gipData on non-Xbox profiles, same logic as
         // SubmitState's Xbox-only GIP packing. Saves the 14-byte Marshal.Copy
         // per raw frame on DualSense / Switch Pro / generic gamepad paths.

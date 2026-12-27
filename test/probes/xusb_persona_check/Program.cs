@@ -317,6 +317,7 @@ internal static unsafe partial class Program
         Refused("a wireless-adapter copy whose xinput.information is 045E:02EA, the identity its USB device would present", wireless,
                 o => o["xinput"]!["information"]!["pid"] = "0x02EA", "$.xinput.information", "its USB device's identity");
 
+        RawFrames(catalog);
         Authored(catalog);
     }
 

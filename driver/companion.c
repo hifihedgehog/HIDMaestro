@@ -78,7 +78,8 @@ typedef struct _XUSB_ANSWER {
 } XUSB_ANSWER;
 
 /* XINPUT_GAMEPAD as the XUSB state carries it at byte 11: wButtons, the
- * triggers, then the sticks. */
+ * triggers, then the sticks. Extra is the state's last byte, whose bit 0
+ * is Share on a pad that has one (OpenXInput's ExtraSystemButtons). */
 typedef struct _XUSB_PAD {
     USHORT Buttons;
     UCHAR  LeftTrigger;
@@ -87,6 +88,7 @@ typedef struct _XUSB_PAD {
     SHORT  ThumbLY;
     SHORT  ThumbRX;
     SHORT  ThumbRY;
+    USHORT Extra;
 } XUSB_PAD;
 
 typedef struct _COMPANION_CTX {
@@ -1075,6 +1077,7 @@ static VOID DecodeGipToXInput(_In_reads_(14) const UCHAR *d, _Out_ XUSB_PAD *pad
         case 7: buttons |= 0x0004; break; case 8: buttons |= 0x0005; break;
     }
     pad->Buttons = buttons;
+    pad->Extra = (btnHigh & 0x80) ? 0x01 : 0x00;
     pad->LeftTrigger = (UCHAR)((*(const USHORT UNALIGNED *)&d[8] & 0x03FF) * 255 / 1023);
     pad->RightTrigger = (UCHAR)((*(const USHORT UNALIGNED *)&d[10] & 0x03FF) * 255 / 1023);
     pad->ThumbLX = (SHORT)((int)(*(const USHORT UNALIGNED *)&d[0]) - 32768);
@@ -1114,6 +1117,7 @@ static VOID BuildXusbState(_In_ PCOMPANION_CTX ctx, _Out_writes_(29) UCHAR state
     *(SHORT UNALIGNED *)&state[0x11] = ctx->LastPad.ThumbLY;
     *(SHORT UNALIGNED *)&state[0x13] = ctx->LastPad.ThumbRX;
     *(SHORT UNALIGNED *)&state[0x15] = ctx->LastPad.ThumbRY;
+    state[0x1C] = (UCHAR)ctx->LastPad.Extra;
 }
 
 /* The request's handle carries the last report now. Under ReportLock. */
