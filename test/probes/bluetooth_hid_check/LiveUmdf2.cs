@@ -132,41 +132,75 @@ internal static partial class Program
         Check("neither device is in the tree", !DeviceManager.InTree(one) && !DeviceManager.InTree(two), $"{one}: {DeviceManager.InTree(one)}, {two}: {DeviceManager.InTree(two)}");
     }
 
-    /// <summary>Copies of a pad with a descriptor and with a button map of
-    /// their own: the device has them, xinputhid sits on its HID device and
-    /// XInput reads the pad through them, as wired, as every one of these
-    /// pads was through 2.4.3. HID programs are shown xinputhid's own
-    /// report format there.</summary>
+    /// <summary>Copies of a Bluetooth and a wired pad with a descriptor
+    /// xinputhid cannot read: XInput reads every control as from the pad
+    /// itself, whichever way the program gives the D-pad and in raw frames of
+    /// the copy's own format. The Bluetooth copy is as wireless as its
+    /// source. A copy with a button map of its own presents that map: XInput
+    /// reads the pad through it, as wired.</summary>
     static void OwnUmdf2(HMContext ctx)
     {
         Console.WriteLine("\n--- copies with a layout of their own on UMDF2 ---");
-        OneOwn(ctx, "a descriptor of its own", b => b.Descriptor(OwnDescriptor()), HMButton.X, 0x4000);
-        OneOwn(ctx, "A and B swapped in its button map", b => b.ButtonMap(SwappedMap()), HMButton.A, 0x2000);
+        foreach (var id in new[] { "xbox-series-xs-bt", "xbox-series-xs" })
+            OneOwn(ctx, id, $"{id} with a descriptor xinputhid cannot read", b => b.Descriptor(OwnDescriptor()), swapped: false);
+        OneOwn(ctx, "xbox-series-xs-bt", "xbox-series-xs-bt with A and B swapped in its button map", b => b.ButtonMap(SwappedMap()), swapped: true);
     }
 
-    static void OneOwn(HMContext ctx, string what, Func<HMProfileBuilder, HMProfileBuilder> change, HMButton press, ushort want)
+    static void OneOwn(HMContext ctx, string id, string what, Func<HMProfileBuilder, HMProfileBuilder> change, bool swapped)
     {
+        bool wireless = id.EndsWith("-bt", StringComparison.Ordinal) && !swapped;
         uint before = ConnectedSlots();
         string parent = "", child = "";
         try
         {
-            var copy = change(new HMProfileBuilder().FromProfile(ctx.GetProfile("xbox-series-xs-bt")!).Id("bthid-own")).Build();
+            var copy = change(new HMProfileBuilder().FromProfile(ctx.GetProfile(id)!).Id("bthid-own")).Build();
             using var c = ctx.CreateController(copy, null, HMBackend.Umdf2);
             parent = c.InstanceId!;
             bool there = WaitUntil(() => (child = DeviceManager.GetChildIds(parent).FirstOrDefault(d => VhciClient.HasPresentInterface(d, s_xusbInterface) && VhciClient.HasPresentInterface(d, s_hidInterface)) ?? "").Length > 0, 5_000);
-            Check($"{what}: the copy's HID device has the XUSB interface, and its parent carries no xinputhid", there && UsbNodeStamp.XinputhidOn(parent) != true, $"{parent}, {(child.Length == 0 ? "no such HID device" : child)}");
+            Check($"{what}: the copy's HID device has the XUSB interface, and its parent {(wireless ? "carries xinputhid" : "carries no xinputhid")}",
+                  there && UsbNodeStamp.XinputhidOn(parent) == true == wireless, $"{parent}, {(child.Length == 0 ? "no such HID device" : child)}");
             uint slot = Slot(Pads[0], before, quiet: true);
-            var down = new HMGamepadState { Buttons = press };
-            XINPUT_STATE last = default;
-            bool read = slot < 4 && WaitUntil(() => { c.SubmitState(in down); return XInputGetState(slot, out last) == 0 && (last.Gamepad.wButtons & 0xF000) == want; }, 3_000);
-            Check($"{what}: XInput reads {press} as 0x{want:X4} through the copy's layout", read, $"slot {slot}, 0x{last.Gamepad.wButtons:X4}");
-            bool ex = XInputGetCapabilitiesEx(1, slot, 0, out var caps) == 0;
-            Check($"{what}: XInput reads the pad as wired", ex && (caps.Caps.Flags & 0x0002) == 0, ex ? $"flags 0x{caps.Caps.Flags:X4}" : "no extended capabilities");
+            Check($"{what}: the copy takes an XInput slot", slot < 4, $"slots before {Slots(before)}, now {Slots(ConnectedSlots())}");
+            if (slot < 4)
+            {
+                XINPUT_STATE last = default;
+                bool Reads(ushort want, Action submit) =>
+                    WaitUntil(() => { submit(); return XInputGetState(slot, out last) == 0 && last.Gamepad.wButtons == want; }, 3_000);
+                if (swapped)
+                {
+                    var down = new HMGamepadState { Buttons = HMButton.A };
+                    Check($"{what}: XInput reads A as B", Reads(0x2000, () => c.SubmitState(in down)), $"0x{last.Gamepad.wButtons:X4}");
+                }
+                else
+                {
+                    Controls(Pads[0] with { Id = what }, c, slot);
+                    var degrees = new HMGamepadState { HatDegrees = 90 };
+                    var hundredths = new HMGamepadState { HatHundredths = 18000 };
+                    var raw = new HMGamepadState { HatRaw = (ushort)(copy.HatLogicalMin!.Value + 6) };
+                    Check($"{what}: the D-pad right as HatDegrees 90", Reads(0x0008, () => c.SubmitState(in degrees)), $"0x{last.Gamepad.wButtons:X4}");
+                    Check($"{what}: the D-pad down as HatHundredths 18000", Reads(0x0002, () => c.SubmitState(in hundredths)), $"0x{last.Gamepad.wButtons:X4}");
+                    Check($"{what}: the D-pad left as HatRaw {raw.HatRaw}, the seventh direction of the copy's hat", Reads(0x0004, () => c.SubmitState(in raw)), $"0x{last.Gamepad.wButtons:X4}");
+                    byte[] frame = OwnFrame(copy, HMButton.X, HMHat.South);
+                    Check($"{what}: a raw frame of the copy's own format, {frame.Length} bytes, with X and the D-pad down", Reads(0x4002, () => c.SubmitRawReport(frame)),
+                          $"0x{last.Gamepad.wButtons:X4} LT {last.Gamepad.bLeftTrigger} RT {last.Gamepad.bRightTrigger} R {last.Gamepad.sThumbRX},{last.Gamepad.sThumbRY}");
+                    Rumble(Pads[0] with { Id = what }, c, slot);
+                }
+                bool ex = XInputGetCapabilitiesEx(1, slot, 0, out var caps) == 0;
+                Check($"{what}: XInput reads the pad as {(wireless ? "wireless" : "wired")}", ex && (caps.Caps.Flags & 0x0002) != 0 == wireless, ex ? $"flags 0x{caps.Caps.Flags:X4}" : "no extended capabilities");
+            }
         }
         catch (Exception e) { Check($"{what}: the copy is created and read", false, $"{e.GetType().Name}: {e.Message}"); }
         WaitUntil(() => ConnectedSlots() == before, 5_000);
         Check($"{what}: the copy's slot is free after the dispose", ConnectedSlots() == before, $"slots {Slots(ConnectedSlots())}");
-        Gone($"the copy with {what}", parent, child);
+        Gone($"the copy, {what}", parent, child);
+    }
+
+    /// <summary>A raw frame in the format a program reads from the profile:
+    /// its descriptor's input report without the report ID.</summary>
+    static byte[] OwnFrame(HMProfile profile, HMButton buttons, HMHat hat = HMHat.None)
+    {
+        byte[] whole = profile.Inner.GetOrBuildReportBuilder().BuildReport(hatValue: (int)hat, buttonMask: (uint)buttons);
+        return DeviceOrchestrator.DriverInputReport(profile.Inner).Id == 0 ? whole : whole[1..];
     }
 
     static void Reads(Pad pad, HMController c, uint slot, string tag)
@@ -332,23 +366,22 @@ internal static partial class Program
     }
 
     /// <summary>A raw frame built for the form the pad has on this backend
-    /// (<see cref="HMProfile.FormOn"/>) reaches XInput. One of a length only
-    /// the profile's own form has is refused with that form's name.</summary>
+    /// (<see cref="HMProfile.FormOn"/>) reaches XInput, and so does one in
+    /// the profile's own format, which a program that goes by
+    /// <see cref="HMProfile.InputReportSize"/> builds.</summary>
     static void RawFrames(Pad pad, HMController c, uint slot)
     {
         var form = c.Profile.FormOn(c.Backend);
-        var own = DeviceOrchestrator.DriverInputReport(c.Profile.Inner);
         var now = DeviceOrchestrator.DriverInputReport(form.Inner);
         byte[] whole = form.Inner.GetOrBuildReportBuilder().BuildReport(buttonMask: (uint)HMButton.X);
         byte[] frame = now.Id != 0 && whole.Length == now.Length && whole[0] == now.Id ? whole[1..] : whole;
         XINPUT_STATE last = default;
         bool ok = WaitUntil(() => { c.SubmitRawReport(frame); return XInputGetState(slot, out last) == 0 && last.Gamepad.wButtons == 0x4000; }, 3_000);
         Check($"{pad.Id}: a raw frame of the Bluetooth form with X pressed reads X in XInput", ok, $"{frame.Length} bytes, 0x{last.Gamepad.wButtons:X4}");
-        int old = own.Id == 0 ? own.Length : own.Length - 1;
-        Console.WriteLine($"  report lengths: {own.Length} with ID {own.Id} in the profile's own form, {now.Length} with ID {now.Id} in the Bluetooth form");
-        string said = "taken";
-        try { c.SubmitRawReport(new byte[old]); } catch (ArgumentException e) { said = e.Message; }
-        Check($"{pad.Id}: a raw frame of the profile's own length, {old} bytes, is refused with the form to build for", said.Contains("FormOn(HMBackend.Umdf2)", StringComparison.Ordinal), said);
+        byte[] mine = OwnFrame(c.Profile, HMButton.Y, HMHat.East);
+        ok = WaitUntil(() => { c.SubmitRawReport(mine); return XInputGetState(slot, out last) == 0 && last.Gamepad.wButtons == 0x8008; }, 3_000);
+        Check($"{pad.Id}: a raw frame in the profile's own format with Y and the D-pad right pressed reads both in XInput", ok && mine.Length != frame.Length,
+              $"{mine.Length} bytes, 0x{last.Gamepad.wButtons:X4}");
     }
 
     /// <summary>XInput's power-off request, which a program sends a wireless

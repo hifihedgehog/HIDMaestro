@@ -38,8 +38,9 @@
 //                    button held, what XInput and Windows.Gaming.Input
 //                    report it as, the rumble packet, the Share bit, XInput's
 //                    power-off request, what is left after the dispose, and
-//                    a second create, then two pads at once, and a copy with
-//                    a descriptor of its own. Elevated.
+//                    a second create, then two pads at once, and copies of
+//                    a Bluetooth and a wired pad with a descriptor and with a
+//                    button map of their own. Elevated.
 //
 // The parsers: SDL 3.4.18 src/joystick/hidapi/SDL_hidapi_xboxone.c
 // (HIDAPI_DriverXboxOneBluetooth_HandleButtons16 at 1252,
@@ -253,6 +254,7 @@ internal static partial class Program
         }
 
         Copies(ctx);
+        WiredCopies(ctx);
 
         Console.WriteLine("\n=== offline: the load rules ===");
         string dir = Path.Combine(Path.GetTempPath(), $"hm-bthid-{Environment.ProcessId}");
@@ -292,9 +294,11 @@ internal static partial class Program
     }
 
     /// <summary>A copy presents the pad's Bluetooth device on both backends
-    /// until its descriptor or a map is another one than the pad's. Then the
-    /// UMDF2 backend presents the copy's own, as it did through
-    /// 2.4.3.</summary>
+    /// until a map is another one than the pad's, or its descriptor is
+    /// another one xinputhid reads. Then the UMDF2 backend presents the
+    /// copy's own, as it did through 2.4.3. xinputhid misreads any other
+    /// descriptor, so a copy with one stays the pad's Bluetooth device, and
+    /// its descriptor is the format its program fills.</summary>
     static void Copies(HMContext ctx)
     {
         Console.WriteLine("\n=== offline: copies of the Bluetooth pads ===");
@@ -309,19 +313,67 @@ internal static partial class Program
             }
             Presents(Copy("named", b => b.Name("My pad").ManufacturerString("My maker").ProductString("My pad")), own: false, $"{pad.Id}, a copy with another name");
             Presents(Copy("same", b => b.DescriptorHex(source.DescriptorHex!)), own: false, $"{pad.Id}, a copy given the pad's descriptor again");
-            byte[] mine = OwnDescriptor();
-            var other = Copy("descriptor", b => b.Descriptor(mine));
-            Presents(other, own: true, $"{pad.Id}, a copy with a descriptor of its own");
-            Check($"{pad.Id}, a copy with a descriptor of its own: programs read that descriptor on UMDF2", other.FormOn(HMBackend.Umdf2).Inner.GetDescriptorBytes()!.AsSpan().SequenceEqual(mine));
+            Presents(Copy("descriptor", b => b.Descriptor(OwnDescriptor())), own: false, $"{pad.Id}, a copy with a descriptor xinputhid cannot read");
+            var another = ctx.GetProfile(pad.Id == "xbox-series-xs-bt" ? "xbox-one-s" : "xbox-series-xs")!;
+            Presents(Copy("another", b => b.DescriptorHex(another.DescriptorHex!).ButtonMap(another.Inner.ButtonMap)), own: true, $"{pad.Id}, a copy with another pad's descriptor, which xinputhid reads");
             Presents(Copy("buttons", b => b.ButtonMap(SwappedMap())), own: true, $"{pad.Id}, a copy with A and B swapped in its button map");
             Presents(Copy("axes", b => b.AxisMap(new Dictionary<string, string> { ["0x33"] = "rightStickX", ["0x34"] = "rightStickY" })), own: true, $"{pad.Id}, a copy with an axis map of its own");
         }
     }
 
+    /// <summary>What xinputhid sits on in the catalog, and copies of the
+    /// wired pads. xinputhid reads one layout (XinputhidLayout). Every
+    /// catalog pad has it, and a copy whose descriptor has another presents
+    /// the format of the pad it was copied from on UMDF2.</summary>
+    static void WiredCopies(HMContext ctx)
+    {
+        Console.WriteLine("\n=== offline: copies of the wired pads ===");
+        var all = ctx.AllProfiles.Where(p => p.Inner.HasDescriptor && XInputPresentation.Resolve(p.Inner).Xinputhid).ToList();
+        Check("the catalog's twelve pads that reach XInput through xinputhid have the layout it reads, and none is given another",
+              all.Count == 12 && all.All(p => XinputhidLayout.Reads(p.Inner.GetOrBuildReportBuilder()) && !p.Inner.PresentsXinputhidForm),
+              $"{all.Count}: {string.Join(", ", all.Where(p => !XinputhidLayout.Reads(p.Inner.GetOrBuildReportBuilder()) || p.Inner.PresentsXinputhidForm).Select(p => p.Id))}");
+        foreach (var id in Wired)
+        {
+            var source = ctx.GetProfile(id)!;
+            Check($"{id}: presents itself on UMDF2", ReferenceEquals(source.FormOn(HMBackend.Umdf2), source));
+            HMProfile Copy(string what, HMProfile of, Action<HMProfileBuilder> change)
+            {
+                var b = new HMProfileBuilder().FromProfile(of).Id($"{id}-{what}");
+                change(b);
+                return b.Build();
+            }
+            var own = Copy("descriptor", source, b => b.Descriptor(OwnDescriptor()));
+            AsSource(own, $"{id}, a copy with a descriptor xinputhid cannot read");
+            AsSource(Copy("second", own, b => b.Descriptor(OwnDescriptor(hat: 4))), $"{id}, a copy of that copy with another such descriptor");
+            var swapped = Copy("buttons", source, b => b.ButtonMap(SwappedMap()));
+            Check($"{id}, a copy with A and B swapped in its button map: presents its own on UMDF2", ReferenceEquals(swapped.FormOn(HMBackend.Umdf2), swapped));
+
+            void AsSource(HMProfile copy, string what)
+            {
+                var form = copy.FormOn(HMBackend.Umdf2);
+                var plan = PresentationPlan.Of(form.Inner);
+                var asked = PresentationPlan.Of(source.Inner);
+                bool maps = (form.Inner.ButtonMap ?? Array.Empty<int>()).SequenceEqual(source.Inner.ButtonMap ?? Array.Empty<int>());
+                Check($"{what}: the device has the pad's descriptor and button map on UMDF2 and its GIP function on USB/IP",
+                      !ReferenceEquals(form, copy) && string.Equals(form.DescriptorHex, source.DescriptorHex, StringComparison.OrdinalIgnoreCase) && maps
+                      && plan.Path == asked.Path && plan.WgiOnCompanion == asked.WgiOnCompanion && copy.FormOn(HMBackend.Usbip).Inner.ReportsOnGipInterface,
+                      $"{form.DescriptorHex?.Length / 2} bytes, maps equal {maps}, {plan.Path}");
+            }
+        }
+        var made = new HMProfileBuilder().Id("bthid-made").Name("My pad").Vendor("Me").Vid(0x045E).Pid(0x0B12).ProductString("My pad")
+            .Type("gamepad").Connection("usb").DriverMode("xinputhid").Descriptor(OwnDescriptor()).Build();
+        Check("a profile made from nothing with xinputhid and a descriptor it cannot read: the device has Windows' own for an Xbox One pad",
+              string.Equals(made.FormOn(HMBackend.Umdf2).DescriptorHex, XinputhidLayout.Descriptor, StringComparison.OrdinalIgnoreCase)
+              && string.Equals(XinputhidLayout.Descriptor, ctx.GetProfile("xbox-one-s")!.DescriptorHex, StringComparison.OrdinalIgnoreCase),
+              $"{made.FormOn(HMBackend.Umdf2).DescriptorHex?.Length / 2} bytes");
+    }
+
     /// <summary>A program's own gamepad: two sticks, two triggers, a hat and
-    /// ten buttons.</summary>
-    static byte[] OwnDescriptor() => new HidDescriptorBuilder().Gamepad()
-        .AddStick("Left").AddStick("Right").AddTrigger("Left").AddTrigger("Right").AddHat().AddButtons(10).Build();
+    /// ten buttons. Its hat counts from 0, its right stick is Z and Rz and
+    /// its triggers are 8 bits of Rx and Ry, none of which xinputhid
+    /// reads.</summary>
+    static byte[] OwnDescriptor(int hat = 8) => new HidDescriptorBuilder().Gamepad()
+        .AddStick("Left").AddStick("Right").AddTrigger("Left").AddTrigger("Right").AddHat(hat).AddButtons(10).Build();
 
     /// <summary>Twelve buttons in order, the first two swapped.</summary>
     static int[] SwappedMap()

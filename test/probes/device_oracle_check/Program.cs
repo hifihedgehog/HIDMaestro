@@ -71,6 +71,9 @@
 //                         version contract against 9bd6279's Sony table,
 //                         and the contract's cases (FeatureContract.cs).
 //                         Replay runs it too whenever case 5 runs
+//   hat-contract          every profile's frames with the D-pad given in each
+//                         of a state's four ways (HatContract.cs). Replay
+//                         runs it too whenever case 1 runs
 //   host-contract [--golden <dir>] [--native <dir>]
 //                         the UMDF2 driver's half of a device whose protocol
 //                         runs in the SDK, and a v1 program's data path for
@@ -173,6 +176,8 @@ internal static class Program
             }
             return FeatureContract.Run(fcNative, fcGolden) == 0 ? 0 : 1;
         }
+        if (mode == "hat-contract")
+            return args.Length == 1 ? HatContract.Run() : Usage();
         if (mode == "xusb-contract")
             return XusbContract.Run(Path.Combine(AppContext.BaseDirectory, "native"), ProbeDir()) == 0 ? 0 : 1;
         if (mode == "switch-engine")
@@ -404,6 +409,8 @@ internal static class Program
         // state, and --explain's to hold the tree to. A case that stopped
         // short has failed already, and its entries are not held to it.
         var ran = compared;
+        // The four ways a state gives its D-pad, beside case 1.
+        if (mode == "replay" && ran.Contains("case1-submit") && HatContract.Run() != 0) failures++;
         // The driver's answers under the version contract, beside case 5.
         if (mode == "replay" && ran.Contains("case5-driver") && FeatureContract.Run(native, golden) != 0) failures++;
         // The XUSB companion under the version contract, beside case 5's
