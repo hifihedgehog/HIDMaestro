@@ -29,15 +29,17 @@
 // For each: the Dispose removes the parent while the handle is open, a
 // create at the same identity once the holder let go starts its HID child
 // with no problem code, and at the end no devnode and no record of the
-// child is left without its driver. Three Disposes with no holder are timed
-// first. Then a record of a child without its driver, as such a removal left
-// it, made in the registry on the child path of an identity of the run's
-// own: the next create there must start its child on
-// a path of its own (DeviceManager.ChildPrefixFor) and its Dispose must end
-// within a hang bound. Last, dualshock-4-v2 and dualsense at their index's
-// default identity, HM_0000 on the bench machine, whose record a vetoed
-// removal of an older build broke on 2026-10-19. The persona is
-// amazon-luna-usb, a gamepad (Generic Desktop 01:05).
+// child is left without its driver. An Xbox 360 pad goes first with the same
+// two holders: its Dispose closes two software devices, the HID parent and
+// the XUSB companion above it, and both must be gone. Three Disposes with no
+// holder are timed next. Then a record of a child without its driver, as such
+// a removal left it, made in the registry on the child path of an identity of
+// the run's own: the next create there must start its child on a path of its
+// own (DeviceManager.ChildPrefixFor) and its Dispose must end within a hang
+// bound. Last, dualshock-4-v2 and dualsense at their index's default
+// identity, HM_0000 on the bench machine, whose record a vetoed removal of an
+// older build broke on 2026-10-19. The persona is amazon-luna-usb, a gamepad
+// (Generic Desktop 01:05).
 //
 // No check holds a step to how long it takes on a quiet machine. Each wait
 // on Windows or the SDK is a hang detector past their own longest bounds
@@ -56,7 +58,7 @@ using Microsoft.Win32.SafeHandles;
 
 internal static class Veto
 {
-    const string ProfileId = "amazon-luna-usb";
+    const string ProfileId = "amazon-luna-usb", PadId = "xbox-360-wired";
     const uint DN_STARTED = 0x8, DN_HAS_PROBLEM = 0x400;
 
     /// <summary>A hang detector for one Dispose, past the sum of the SDK's
@@ -90,7 +92,8 @@ internal static class Veto
         Console.WriteLine($"  [{(ok ? "PASS" : "FAIL")}] {name}{(detail.Length > 0 ? "  " + detail : "")}");
     }
 
-    public static int Run()
+    /// <param name="padAlone">The Xbox 360 pad's part alone.</param>
+    public static int Run(bool padAlone)
     {
         Console.WriteLine("=== A Dispose while another program keeps the HID child open ===");
         using var ctx = new HMContext();
@@ -106,6 +109,13 @@ internal static class Veto
                 return 0;
             }
         string run = $"pnp-notify-veto-{Environment.ProcessId:x}-{Environment.TickCount64:x}";
+
+        // An Xbox 360 pad is two software devices, its HID parent below its
+        // XUSB companion, and the Dispose closes both.
+        var pad = ctx.GetProfile(PadId) ?? throw new InvalidOperationException($"no {PadId}");
+        Hold(ctx, pad, run + "-pad-still", reads: false, underRoot: false);
+        Hold(ctx, pad, run + "-pad-reads", reads: true, underRoot: false);
+        if (padAlone) return Result();
 
         var times = new List<long>();
         for (int i = 0; i < 3; i++)
@@ -141,7 +151,11 @@ internal static class Veto
         // creates.
         foreach (string id in new[] { "dualshock-4-v2", "dualsense" })
             Starts(ctx, ctx.GetProfile(id) ?? throw new InvalidOperationException($"no {id}"), null, $"{id} at its index's default identity");
+        return Result();
+    }
 
+    static int Result()
+    {
         Console.WriteLine();
         Console.WriteLine($"=== {s_total - s_failures}/{s_total} checks passed ===");
         return s_failures == 0 ? 0 : 1;
@@ -153,7 +167,10 @@ internal static class Veto
         Console.WriteLine($"  -- {kind}, identity {key}");
         var c = ctx.CreateController(profile, key);
         string parent = c.InstanceId!;
-        Check($"the parent is {(underRoot ? "a root device" : "a software device")}", parent.StartsWith(underRoot ? @"ROOT\" : @"SWD\", StringComparison.OrdinalIgnoreCase), parent);
+        string? companion = profile.Id == PadId ? Killed.Above(parent) : null;
+        Check($"the parent is {(underRoot ? "a root device" : companion != null ? "a software device below its XUSB companion" : "a software device")}",
+              parent.StartsWith(underRoot ? @"ROOT\" : @"SWD\", StringComparison.OrdinalIgnoreCase)
+              && companion?.StartsWith(@"SWD\HIDMAESTRO\", StringComparison.OrdinalIgnoreCase) != false, $"{parent}{(companion != null ? " below " + companion : "")}");
         string? child = Children(parent).FirstOrDefault();
         Check("the controller's HID child starts", child != null && WaitStarted(child),
               child == null ? "no child" : $"{child}: {Describe(Status(child))}");
@@ -196,8 +213,9 @@ internal static class Veto
         // child's record, which the record checks below catch. The bound is
         // the hang detector (DisposeHangMs): Windows' own wait for the holder
         // stretches with other work.
-        Check("the Dispose removed the parent while the handle was open, inside the hang detector", !Present(parent) && disposeMs < DisposeHangMs,
-              $"{disposeMs} ms (hang detector {DisposeHangMs} ms), parent {Describe(Status(parent))}, child record {Record(child)}");
+        Check($"the Dispose removed the parent{(companion != null ? " and its companion" : "")} while the handle was open, inside the hang detector",
+              !Present(parent) && (companion == null || !Present(companion)) && disposeMs < DisposeHangMs,
+              $"{disposeMs} ms (hang detector {DisposeHangMs} ms), parent {Describe(Status(parent))}, {(companion != null ? $"companion {Describe(Status(companion))}, " : "")}child record {Record(child)}");
 
         if (!reads && !underRoot)
             Starts(ctx, profile, key, "a create at the same identity while the holder still holds");
@@ -336,7 +354,7 @@ internal static class Veto
 
     /// <summary>A record of a HIDMaestro HID child that is not in the tree
     /// and has no Driver value.</summary>
-    static bool BrokenRecord(string id)
+    internal static bool BrokenRecord(string id)
     {
         if (Present(id)) return false;
         using var k = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\{id}");
@@ -345,7 +363,7 @@ internal static class Veto
         return ours && string.IsNullOrEmpty(k.GetValue("Driver") as string);
     }
 
-    static string Record(string? id)
+    internal static string Record(string? id)
     {
         if (id == null) return "none";
         using var k = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\{id}");
@@ -353,7 +371,7 @@ internal static class Veto
         return $"Driver='{k.GetValue("Driver")}' Service='{k.GetValue("Service")}' ConfigFlags={k.GetValue("ConfigFlags")}";
     }
 
-    static SafeFileHandle? OpenChild(string child)
+    internal static SafeFileHandle? OpenChild(string child)
     {
         var guid = new Guid("4D1E55B2-F16F-11CF-88CB-001111000030");
         var sw = Stopwatch.StartNew();
@@ -379,7 +397,7 @@ internal static class Veto
     /// (WindowsHangMs): a start waits for the driver host, which other work
     /// on the machine slows. Problem 19 (CM_PROB_REGISTRY) ends the wait:
     /// no child starts on a record without its driver.</summary>
-    static bool WaitStarted(string id)
+    internal static bool WaitStarted(string id)
     {
         var sw = Stopwatch.StartNew();
         while (true)
@@ -391,7 +409,7 @@ internal static class Veto
         }
     }
 
-    static List<string> Children(string parent)
+    internal static List<string> Children(string parent)
     {
         var list = new List<string>();
         if (CM_Locate_DevNodeW(out uint p, parent, 0) != 0 || CM_Get_Child(out uint c, p, 0) != 0) return list;

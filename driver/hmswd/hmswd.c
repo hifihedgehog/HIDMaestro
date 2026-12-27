@@ -44,6 +44,15 @@
  *   in the tree, downgrades its lifetime from
  *   ParentPresent to Handle, then SwDeviceClose: which is the only
  *   documented path to tear down SWDeviceLifetimeParentPresent devices.
+ *   When the flags, the description or one of the two ID lists differ from
+ *   the create's, Windows takes the device out and makes it again before it
+ *   hands over the handle: "the device might stop being enumerated and
+ *   immediately re-enumerated to apply the changes" (SwDeviceSetLifetime on
+ *   Learn). Through 2.4.3 every remove did that, and the driver started
+ *   once more before the device went. The caller gives the create's IDs,
+ *   without the ones Windows put behind them, and the flags and the
+ *   description come from the device. A difference in the properties, the
+ *   setup class among them, changes nothing.
  *   pnputil /remove-device /force and DIF_REMOVE both silently no-op on
  *   FAILEDINSTALL-state SWD phantoms, which is why this helper exists.
  *
@@ -522,6 +531,20 @@ static int hold_wait(int argc, wchar_t **argv)
     return 0;
 }
 
+/* The create's flag DriverRequired, read back from a device that has
+ * started: Windows gives a software device made without it the capability
+ * RawDeviceOK. No for a device that has not started. It may have no driver,
+ * which is a reason to remove it, and SwDeviceCreate with the flag would
+ * then wait for one that never comes. */
+static int made_with_driver_required(DEVINST di)
+{
+    ULONG status = 0, problem = 0, caps = 0, size = sizeof(caps);
+    return CM_Get_DevNode_Status(&status, &problem, di, 0) == CR_SUCCESS
+        && (status & DN_STARTED) != 0
+        && CM_Get_DevNode_Registry_PropertyW(di, CM_DRP_CAPABILITIES, NULL, &caps, &size, 0) == CR_SUCCESS
+        && (caps & CM_DEVCAP_RAWDEVICEOK) == 0;
+}
+
 int wmain(int argc, wchar_t **argv)
 {
     if (argc < 2) {
@@ -574,23 +597,34 @@ usage:
     }
 
     /* The parent: the one named for a create, and for a remove the one the
-     * device has. */
+     * device has. A remove takes the description and DriverRequired from the
+     * device too, since the description in its record is the one of the
+     * driver's INF, or a name given to it later. A device made with an empty
+     * description has none. */
     const wchar_t *parent = L"HTREE\\ROOT\\0";
-    wchar_t current[MAX_DEVICE_ID_LEN];
+    wchar_t current[MAX_DEVICE_ID_LEN], given[512];
+    int hasClass = isCreate && argc > 9 && argv[9][0];
+    int driverRequired = isCreate && !hasClass;
     if (isCreate && argc > 8 && argv[8][0]) parent = argv[8];
     if (isRemove) {
         DEVINST di, up;
         swprintf_s(current, MAX_DEVICE_ID_LEN, L"SWD\\%s\\%s", enumerator, suffix);
-        if (CM_Locate_DevNodeW(&di, current, CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS
-            && CM_Get_Parent(&up, di, 0) == CR_SUCCESS
-            && CM_Get_Device_IDW(up, current, MAX_DEVICE_ID_LEN, 0) == CR_SUCCESS)
-            parent = current;
+        if (CM_Locate_DevNodeW(&di, current, CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS) {
+            DEVPROPTYPE type = 0;
+            ULONG size = sizeof(given);
+            CONFIGRET found = CM_Get_DevNode_PropertyW(di, &DEVPKEY_Device_BusReportedDeviceDesc, &type, (PBYTE)given, &size, 0);
+            if (found == CR_SUCCESS && type == DEVPROP_TYPE_STRING) desc = given;
+            else if (found == CR_NO_SUCH_VALUE) desc = L"";
+            driverRequired = made_with_driver_required(di);
+            if (CM_Get_Parent(&up, di, 0) == CR_SUCCESS
+                && CM_Get_Device_IDW(up, current, MAX_DEVICE_ID_LEN, 0) == CR_SUCCESS)
+                parent = current;
+        }
     }
 
     GUID setupClass;
     DEVPROPERTY properties[4] = {0};
     ULONG propertyCount = 0;
-    int hasClass = isCreate && argc > 9 && argv[9][0];
     if (hasClass) {
         if (!parse_guid(argv[9], &setupClass)) {
             fwprintf(stderr, L"ERR BAD_GUID: %s\n", argv[9]);
@@ -630,23 +664,26 @@ usage:
     wchar_t *hw_multi    = make_multi_sz(hw_list,     &hwLen);
     wchar_t *compat_multi = make_multi_sz(compat_list, &compLen);
 
+    /* No compatible IDs and no description are NULL. Windows takes an empty
+     * one for another one each time, also for the one of the create. */
     SW_DEVICE_CREATE_INFO ci = {0};
     ci.cbSize               = sizeof(ci);
     ci.pszInstanceId        = suffix;
     ci.pszzHardwareIds      = hw_multi;
-    ci.pszzCompatibleIds    = compat_multi;
+    ci.pszzCompatibleIds    = compat_list[0] ? compat_multi : NULL;
     ci.pContainerId         = &container;
     // SilentInstall + NoDisplayInUI suppress UAC prompts and Device-Setup
     // balloons. For create we also pass DriverRequired so SwDeviceCreate
-    // blocks until the matching INF is installed and bound. For remove we
+    // blocks until the matching INF is installed and bound. A remove passes
+    // it for a device that has it and has started. For any other we
     // intentionally drop DriverRequired: the device we're reconnecting to
     // may be in CONFIGFLAG_FAILEDINSTALL state (the whole reason we're
     // removing it), and DriverRequired would make SwDeviceCreate block
     // forever waiting for a bind that will never succeed.
     ci.CapabilityFlags      = SWDeviceCapabilitiesSilentInstall
                             | SWDeviceCapabilitiesNoDisplayInUI;
-    if (isCreate && !hasClass) ci.CapabilityFlags |= SWDeviceCapabilitiesDriverRequired;
-    ci.pszDeviceDescription = desc;
+    if (driverRequired) ci.CapabilityFlags |= SWDeviceCapabilitiesDriverRequired;
+    ci.pszDeviceDescription = desc[0] ? desc : NULL;
 
     g_done = CreateEventW(NULL, TRUE, FALSE, NULL);
     HSWDEVICE hDev = NULL;

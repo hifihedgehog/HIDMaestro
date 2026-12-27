@@ -497,7 +497,8 @@ internal static class SwdDeviceFactory
     /// <summary>
     /// Permanently remove a SwDevice via the documented teardown path:
     /// <c>SwDeviceCreate</c> with the original args (reconnects to the
-    /// existing device, returns a fresh handle), then
+    /// existing device, returns a fresh handle. With other args Windows
+    /// makes the device again first, and it starts once more), then
     /// <c>SwDeviceSetLifetime(Handle)</c> + <c>SwDeviceClose</c>. This is
     /// the only way to defeat <c>SwDeviceLifetimeParentPresent</c>'s
     /// auto-resurrect: DIF_REMOVE and pnputil /force both succeed
@@ -508,6 +509,8 @@ internal static class SwdDeviceFactory
     /// DeviceDesc) are reconstructed from the registry hive entry at
     /// <c>HKLM\SYSTEM\CurrentControlSet\Enum\&lt;instanceId&gt;</c>. If
     /// the registry entry is missing, the device is already fully gone.
+    /// hmswd.exe reads the create's flags and description from the device,
+    /// and uses this description for a device that is not there.
     ///
     /// <para>Returns 0 once the device's removal is under way or done, and
     /// otherwise an HRESULT, with the reason in the diagnostic log
@@ -570,8 +573,16 @@ internal static class SwdDeviceFactory
             }
         }
 
-        return RemoveWith(enumerator, suffix, containerId, hwIds, compatIds, description, out cause);
+        return RemoveWith(enumerator, suffix, containerId, hwIds, CreatedCompatibleIds(compatIds), description, out cause);
     }
+
+    /// <summary>The compatible IDs a software device was created with, from
+    /// the list in its record. Windows puts its own behind them, SWD\Generic
+    /// and, for a device made without DriverRequired, SWD\GenericRaw before
+    /// it.</summary>
+    internal static string[] CreatedCompatibleIds(string[] recorded)
+        => Array.FindAll(recorded, id => !id.Equals(@"SWD\Generic", StringComparison.OrdinalIgnoreCase)
+                                         && !id.Equals(@"SWD\GenericRaw", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Run hmswd.exe's remove on the device the arguments name and
     /// read its answer: 0 once the device's removal is under way or done,
