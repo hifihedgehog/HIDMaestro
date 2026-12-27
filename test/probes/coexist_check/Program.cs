@@ -267,6 +267,7 @@ internal static partial class Program
         if (args.Length > 1 && args[0] == "exitcut-child") return ExitCutChild(args[1] == "early");
         if (args.Length > 0 && args[0] == "capture") return Capture(args);
         if (args.Length > 0 && args[0] == "child-paths") return ChildPathRivals();
+        if (args.Length > 0 && args[0] == "lists") return Lists(args[1..]);
 
         Console.WriteLine("=== Programs that embed HIDMaestro, side by side ===");
         string only = args.Length > 0 ? args[0].ToUpperInvariant() : "ABCDEFGHIJKLMNOPQRSTUVWXYZ";

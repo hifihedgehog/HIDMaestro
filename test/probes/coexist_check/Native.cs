@@ -84,7 +84,6 @@ internal static class Native
     static DEVPROPKEY Key(string g, uint pid) => new() { fmtid = new Guid(g), pid = pid };
     static readonly DEVPROPKEY DEVPKEY_Device_InstanceId = Key("78c34fc8-104a-4aca-9ea4-524d52996e57", 256);
     static readonly DEVPROPKEY DEVPKEY_Device_DriverVersion = Key("a8b865dd-2e3d-4094-ad97-e593a70c75d6", 3);
-    static readonly DEVPROPKEY DEVPKEY_Device_Stack = Key("540b947e-8b40-45bc-a8a2-6a0b894cbda2", 14);
 
     internal static IEnumerable<string> InterfaceList(Guid guid, string? deviceId)
     {
@@ -267,21 +266,6 @@ internal static class Native
         var buf = new byte[size];
         if (CM_Get_DevNode_PropertyW(di, ref key, out _, buf, ref size, 0) != 0) return null;
         return System.Text.Encoding.Unicode.GetString(buf).TrimEnd('\0');
-    }
-
-    /// <summary>The driver objects of a present devnode's stack, from the
-    /// top, as Windows names them (\Driver\WUDFRd). Empty when there is
-    /// none.</summary>
-    internal static string[] StackOf(string instanceId)
-    {
-        if (CM_Locate_DevNodeW(out uint di, instanceId, 0) != 0) return Array.Empty<string>();
-        var key = DEVPKEY_Device_Stack;
-        uint size = 0;
-        CM_Get_DevNode_PropertyW(di, ref key, out _, null, ref size, 0);
-        if (size == 0) return Array.Empty<string>();
-        var buf = new byte[size];
-        if (CM_Get_DevNode_PropertyW(di, ref key, out _, buf, ref size, 0) != 0) return Array.Empty<string>();
-        return System.Text.Encoding.Unicode.GetString(buf).Split('\0', StringSplitOptions.RemoveEmptyEntries);
     }
 
     // ── Named pipes ────────────────────────────────────────────────────
