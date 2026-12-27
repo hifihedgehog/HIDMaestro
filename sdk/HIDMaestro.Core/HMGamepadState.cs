@@ -67,9 +67,10 @@ public struct HMGamepadState
     public float? HatDegrees;
 
     /// <summary>Angle in hundredths of a degree, 0..35999. Same effect as
-    /// <see cref="HatDegrees"/> but integer-only: use for vJoy migration paths
-    /// or to keep float off the hot path. Used when <see cref="HatDegrees"/>
-    /// is null; takes priority over <see cref="HatRaw"/> and <see cref="Hat"/>.</summary>
+    /// <see cref="HatDegrees"/>, for a source that counts in hundredths, as
+    /// vJoy's continuous POV does. vJoy's -1 is no direction: leave the field
+    /// null for it. Used when <see cref="HatDegrees"/> is null; takes
+    /// priority over <see cref="HatRaw"/> and <see cref="Hat"/>.</summary>
     public int? HatHundredths;
 
     /// <summary>Raw value written directly into the descriptor's hat field,

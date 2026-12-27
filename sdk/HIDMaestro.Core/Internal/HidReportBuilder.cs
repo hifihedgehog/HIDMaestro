@@ -1310,21 +1310,11 @@ public class HidReportBuilder
             int hatRawWritten;
             if (hatDegrees.HasValue)
             {
-                // Normalize to [0, 360). Snap to nearest descriptor position.
-                // The trailing % range handles the wrap-around case where the
-                // angle rounds up to range (e.g. 350° on an 8-position hat
-                // would otherwise round to idx=8 = LogicalMax+1).
-                double a = ((hatDegrees.Value % 360.0) + 360.0) % 360.0;
-                int idx = (int)Math.Round(a / 360.0 * range) % range;
-                hatRawWritten = HatSwitch.LogicalMin + idx;
+                hatRawWritten = HatSwitch.LogicalMin + NearestPosition(hatDegrees.Value, range);
             }
             else if (hatHundredths.HasValue)
             {
-                // Integer-only path. Truncates rather than rounds (matches
-                // vJoy's wire-format convention).
-                int v = ((hatHundredths.Value % 36000) + 36000) % 36000;
-                int idx = (int)((long)v * range / 36000);
-                hatRawWritten = HatSwitch.LogicalMin + idx;
+                hatRawWritten = HatSwitch.LogicalMin + NearestPosition(hatHundredths.Value / 100.0, range);
             }
             else if (hatRaw.HasValue)
             {
@@ -1540,6 +1530,18 @@ public class HidReportBuilder
         if (axes != null) return axes.TryGetValue(k.Key, out v);
         v = 0f;
         return false;
+    }
+
+    /// <summary>The position of a hat with <paramref name="positions"/>
+    /// positions nearest to an angle in degrees clockwise from north, counted
+    /// from 0. Halfway between two it is the even one, the one
+    /// <see cref="VendorBlobCodec.ResolveDpad"/> takes of eight.</summary>
+    static int NearestPosition(double degrees, int positions)
+    {
+        double a = ((degrees % 360.0) + 360.0) % 360.0;
+        // An angle just below 360 rounds up to the position past the last,
+        // which is the first.
+        return (int)Math.Round(a / 360.0 * positions) % positions;
     }
 
     static void WriteBits(byte[] buffer, int bitOffset, int bitSize, int value)

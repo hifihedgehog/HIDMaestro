@@ -502,7 +502,7 @@
         "backend": {
           "type": ["string", "null"],
           "enum": ["usbip", null],
-          "description": "2.4.4: the backend that presents the block's device. Null for both. 'usbip' for the USB/IP backend alone: the UMDF2 backend then presents the profile's own descriptor and maps, with xinputhid on the HID child, as it did for every profile through 2.4.3, and XInput reads the pad as wired there. HMProfileBuilder.Build sets it on a copy whose descriptor or maps the program replaced."
+          "description": "2.4.4: the backend that presents the block's device. Null for both. 'usbip' for the USB/IP backend alone: the UMDF2 backend then presents the profile's own descriptor and maps, with xinputhid on the HID child, as it did for every profile through 2.4.3, and XInput reads the pad as wired there. HMProfileBuilder.Build sets it on a copy whose report format the program changed, when xinputhid reads the descriptor the copy has then."
         }
       },
       "required": ["descriptor"],
