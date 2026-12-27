@@ -75,7 +75,13 @@ internal static partial class Uninstaller
     internal const string UninstallMutexObject = "Uninstall";
     private const string DeviceOverridesRoot = @"SYSTEM\CurrentControlSet\Control\DeviceOverrides";
     private const string WudfServicesRoot = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF\Services";
-    private const string DriverPackagesRoot = @"SYSTEM\DriverDatabase\DriverPackages";
+    /// <summary>Windows' driver database. Windows 11 build 26200 records a
+    /// package in one of two hives, by its class: hidmaestro.inf (HIDClass)
+    /// in HKLM\SYSTEM, and hidmaestro_xusb.inf (XnaComposite since 2.4.4) in
+    /// HKLM\DRIVERS alone, which it loads while it uses it (measured
+    /// 2026-12-27).</summary>
+    private static readonly string[] DriverPackagesRoots =
+        { @"SYSTEM\DriverDatabase\DriverPackages", @"DRIVERS\DriverDatabase\DriverPackages" };
     private const string ProfileListRoot = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
     private const string PackagesLeftKey = @"SOFTWARE\HIDMaestroPackagesLeft";
 
@@ -265,7 +271,6 @@ internal static partial class Uninstaller
                 deploy.Dispose();
             }
         }
-        DeviceNodeCreator.ForgetDeviceOverrides();
         if (stopped != null) return stopped;
 
         var after = Scan();
@@ -625,14 +630,18 @@ internal static partial class Uninstaller
             list.Add(Would(KindOemOverride, $@"HKLM\{OemNameOverrideStore.PendingRecordPath(vidPid)}"));
     }
 
-    /// <summary>A DeviceOverrides key goes when its name is the root
-    /// hardware ID of a catalog profile, in either form a ROOT parent has
-    /// (<see cref="PresentationPlan"/>: root\VID_xxxx&amp;PID_yyyy, and with
-    /// &amp;IG_00 for an XUSB companion), its one subkey is <c>*</c>, that
-    /// subkey holds only the DWORD <c>Removable</c> = 1 HIDMaestro writes
-    /// (DeviceNodeCreator), and no ROOT device without a HIDMaestro
-    /// hardware ID carries that hardware ID. Other root-enumerated drivers
-    /// use the same form.</summary>
+    /// <summary>The DeviceOverrides keys releases up to 2.4.3 wrote for
+    /// their ROOT parents, a program's own profiles among them. A key goes
+    /// when its name is a ROOT parent's hardware ID
+    /// (<see cref="IsRootParentKey"/>), its one subkey is <c>*</c>, that
+    /// subkey holds only the DWORD <c>Removable</c> = 1, and no ROOT device
+    /// without a HIDMaestro hardware ID carries that hardware ID.
+    ///
+    /// <para>The layout tells it from another program's. Windows reads
+    /// <c>*</c> below a <c>LocationPaths</c> or <c>ChildLocationPaths</c>
+    /// subkey, which every override needs (Learn, HardwareID Registry
+    /// Subkey), and HIDMaestro's keys never had one. A key without <c>*</c>
+    /// at that place is not HIDMaestro's.</para></summary>
     private static void ScanDeviceOverrides(List<UninstallEntry> list)
     {
         foreach (var (name, keep) in DeviceOverrideCandidates())
@@ -645,15 +654,15 @@ internal static partial class Uninstaller
         var result = new List<(string, string?)>();
         using var root = Registry.LocalMachine.OpenSubKey(DeviceOverridesRoot);
         if (root == null) return result;
-        var catalog = CatalogRootHardwareIds();
         HashSet<string>? foreign = null;
         foreach (string name in root.GetSubKeyNames())
         {
-            if (!catalog.Contains(name)) continue;
+            if (!IsRootParentKey(name)) continue;
             using var k = root.OpenSubKey(name);
             if (k == null) continue;
             string[] subs = k.GetSubKeyNames();
-            if (k.ValueCount != 0 || subs.Length != 1 || subs[0] != "*")
+            if (!subs.Contains("*")) continue;
+            if (k.ValueCount != 0 || subs.Length != 1)
             {
                 result.Add((name, "it holds more than the Removable value HIDMaestro writes"));
                 continue;
@@ -678,32 +687,26 @@ internal static partial class Uninstaller
         return result;
     }
 
-    /// <summary>The DeviceOverrides key names of the catalog's ROOT parents:
-    /// root#VID_xxxx&amp;PID_yyyy and root#VID_xxxx&amp;PID_yyyy&amp;IG_00 for
-    /// each profile's product ID and driver product ID. A profile's hidPid
-    /// names no hardware ID: the parent's carries pid or driverPid, and its
-    /// HID child's is built from the parent's. The keys hidPid moves, the
-    /// Game Controllers name and the GameInput table, are the ledger's
-    /// records, which the cleanup reads by name.</summary>
-    private static HashSet<string> CatalogRootHardwareIds()
+    /// <summary>Whether a DeviceOverrides key's name is the hardware ID a
+    /// release up to 2.4.3 gave a ROOT parent, its backslash a number sign:
+    /// root#VID_xxxx&amp;PID_yyyy, with &amp;IG_00 behind it for a pad with an
+    /// XUSB companion.</summary>
+    private static bool IsRootParentKey(string name)
     {
-        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var p in ProfileDatabase.LoadEmbedded().All)
+        const string vid = "root#VID_", pid = "&PID_", companion = "&IG_00";
+        int plain = vid.Length + 4 + pid.Length + 4;
+        return (name.Length == plain
+                || (name.Length == plain + companion.Length && name.EndsWith(companion, StringComparison.OrdinalIgnoreCase)))
+            && name.StartsWith(vid, StringComparison.OrdinalIgnoreCase)
+            && string.Compare(name, vid.Length + 4, pid, 0, pid.Length, StringComparison.OrdinalIgnoreCase) == 0
+            && Hex4(vid.Length) && Hex4(plain - 4);
+
+        bool Hex4(int at)
         {
-            try
-            {
-                var pids = new List<ushort> { p.ProductId };
-                if (p.ResolvedDriverPid is { } driverPid) pids.Add(Convert.ToUInt16(driverPid, 16));
-                foreach (ushort pid in pids)
-                {
-                    string id = $"root#VID_{p.VendorId:X4}&PID_{pid:X4}";
-                    set.Add(id);
-                    set.Add(id + "&IG_00");
-                }
-            }
-            catch { }
+            foreach (char c in name.AsSpan(at, 4))
+                if (!char.IsAsciiHexDigit(c)) return false;
+            return true;
         }
-        return set;
     }
 
     /// <summary>The hardware IDs of every ROOT device record that carries no
@@ -801,35 +804,46 @@ internal static partial class Uninstaller
         public bool WinUsb => InfName.StartsWith("hmwinusb_", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>Every package in the driver database
-    /// (HKLM\SYSTEM\DriverDatabase\DriverPackages) whose provider is
-    /// HIDMaestro, each marked Known when its original INF name is one a
-    /// HIDMaestro release installed. The database holds a package whose
-    /// oemNN.inf file is gone too, which a listing of the INF folder
-    /// misses.</summary>
+    /// <summary>Every published package whose provider is HIDMaestro, each
+    /// marked Known when its original INF name is one a HIDMaestro release
+    /// installed, from two sources. The driver store's folders under
+    /// HIDMaestro's INF names (<see cref="PnputilHelper.StorePackages"/>)
+    /// give each one whichever hive Windows recorded it in. Windows' driver
+    /// database (<see cref="DriverPackagesRoots"/>) also holds a package
+    /// under a name no release used, and one whose folder and oemNN.inf
+    /// file are both gone. The folders are read first, since that read has
+    /// Windows load the second hive.</summary>
     private static List<Package> HidMaestroPackages()
     {
-        var list = new List<Package>();
-        using var root = Registry.LocalMachine.OpenSubKey(DriverPackagesRoot);
-        if (root == null) return list;
-        foreach (string id in root.GetSubKeyNames())
+        var found = new Dictionary<string, Package>(StringComparer.OrdinalIgnoreCase);
+        void Add(string? published, string inf, string id, string? provider)
         {
-            try
-            {
-                using var k = root.OpenSubKey(id);
-                if (k == null) continue;
-                if (!string.Equals(k.GetValue("Provider") as string, "HIDMaestro", StringComparison.OrdinalIgnoreCase)) continue;
-                int dot = id.IndexOf(".inf_", StringComparison.OrdinalIgnoreCase);
-                string inf = k.GetValue("InfName") as string ?? (dot > 0 ? id.Substring(0, dot + 4) : id);
-                string? published = k.GetValue("") as string;
-                if (string.IsNullOrEmpty(published)) continue;
-                bool known = DriverInfNames.Any(n => inf.Equals(n, StringComparison.OrdinalIgnoreCase))
-                             || inf.StartsWith("hmwinusb_", StringComparison.OrdinalIgnoreCase);
-                list.Add(new Package(published, inf, id, known));
-            }
-            catch { }
+            if (string.IsNullOrEmpty(published) || !string.Equals(provider, "HIDMaestro", StringComparison.OrdinalIgnoreCase)) return;
+            bool known = DriverInfNames.Any(n => inf.Equals(n, StringComparison.OrdinalIgnoreCase))
+                         || inf.StartsWith("hmwinusb_", StringComparison.OrdinalIgnoreCase);
+            found.TryAdd(published, new Package(published, inf, id, known));
         }
-        return list;
+
+        foreach (var p in PnputilHelper.StorePackages("hidmaestro*.inf_*", "hmwinusb_*.inf_*"))
+            Add(p.Published, p.Original, p.Folder, p.Provider);
+        foreach (string hive in DriverPackagesRoots)
+        {
+            using var root = Registry.LocalMachine.OpenSubKey(hive);
+            if (root == null) continue;
+            foreach (string id in root.GetSubKeyNames())
+            {
+                try
+                {
+                    using var k = root.OpenSubKey(id);
+                    if (k == null) continue;
+                    int dot = id.IndexOf(".inf_", StringComparison.OrdinalIgnoreCase);
+                    string inf = k.GetValue("InfName") as string ?? (dot > 0 ? id.Substring(0, dot + 4) : id);
+                    Add(k.GetValue("") as string, inf, id, k.GetValue("Provider") as string);
+                }
+                catch { }
+            }
+        }
+        return found.Values.ToList();
     }
 
     private const string UnknownPackageReason =
@@ -968,7 +982,9 @@ internal static partial class Uninstaller
     /// deletes nothing.</summary>
     private static void KeepWhatWinUsbRecordsKeep(List<UninstallEntry> entries)
     {
-        var winUsb = HidMaestroPackages().Where(p => p.Known && p.WinUsb).ToList();
+        List<Package> winUsb;
+        try { winUsb = HidMaestroPackages().Where(p => p.Known && p.WinUsb).ToList(); }
+        catch { return; } // The scan's own entry says why the packages could not be listed.
         if (winUsb.Count == 0) return;
         var on = WinUsbBinding.DevnodesByPackage(
             winUsb.Select(p => new PnputilHelper.DriverRecord(p.Published, p.InfName, "HIDMaestro", "")).ToList());

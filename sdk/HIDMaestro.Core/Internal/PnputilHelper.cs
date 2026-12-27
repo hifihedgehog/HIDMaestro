@@ -210,6 +210,58 @@ internal static partial class PnputilHelper
         catch (InvalidOperationException) { return null; }
     }
 
+    /// <summary>The published packages whose folder in the driver store's
+    /// FileRepository matches one of <paramref name="folderPatterns"/>, such
+    /// as <c>hidmaestro*.inf_*</c>: the folder's name, the published name,
+    /// the original INF name and the provider the INF gives. A folder's name
+    /// is its INF's name, the architecture and a hash. The published name
+    /// comes from SetupGetInfPublishedName, which finds a package whichever
+    /// registry hive Windows recorded it in, and one whose <c>oem*.inf</c>
+    /// file is gone. A folder no published package belongs to is left
+    /// out.</summary>
+    /// <exception cref="InvalidOperationException">The folders could not be
+    /// read, or a package's published name or INF could not. The message
+    /// names the failure.</exception>
+    internal static List<(string Folder, string Published, string Original, string Provider)> StorePackages(params string[] folderPatterns)
+    {
+        string repository = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "DriverStore", "FileRepository");
+        var packages = new List<(string, string, string, string)>();
+        foreach (string pattern in folderPatterns)
+        {
+            string[] folders;
+            try { folders = Directory.GetDirectories(repository, pattern); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                throw new InvalidOperationException($"{repository} could not be read ({e.Message.TrimEnd('.')})", e);
+            }
+            foreach (string folder in folders)
+            {
+                string name = Path.GetFileName(folder);
+                int end = name.LastIndexOf(".inf_", StringComparison.OrdinalIgnoreCase);
+                if (end < 0) continue;
+                string original = name[..(end + 4)];
+                string inf = Path.Combine(folder, original);
+                if (PublishedNameOf(inf) is { } published && VersionSection(inf) is { } version)
+                    packages.Add((name, published, original, version.Provider));
+            }
+        }
+        return packages;
+    }
+
+    /// <summary>The published name (oem<i>N</i>.inf) of the driver store INF
+    /// <paramref name="storeInf"/>, or null when none is published from
+    /// it.</summary>
+    private static string? PublishedNameOf(string storeInf)
+    {
+        var buffer = new char[260];
+        if (SetupGetInfPublishedName(storeInf, buffer, (uint)buffer.Length, out _))
+            return Path.GetFileName(Terminated(buffer));
+        int error = Marshal.GetLastPInvokeError();
+        if (error is ERROR_NOT_FOUND or ERROR_FILE_NOT_FOUND or ERROR_PATH_NOT_FOUND) return null;
+        throw new InvalidOperationException(
+            $"SetupGetInfPublishedName failed on {Path.GetFileName(Path.GetDirectoryName(storeInf))} with error {error}");
+    }
+
     /// <summary>The package INF in the driver store of the published INF
     /// <paramref name="publishedInf"/> (a name such as oem12.inf, or its
     /// path), or null when the driver store holds no package of it for this
@@ -573,6 +625,11 @@ internal static partial class PnputilHelper
     [LibraryImport("setupapi.dll", EntryPoint = "SetupGetInfDriverStoreLocationW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool SetupGetInfDriverStoreLocation(string fileName, IntPtr alternatePlatformInfo, string? localeName,
+        [Out] char[] returnBuffer, uint returnBufferSize, out uint requiredSize);
+
+    [LibraryImport("setupapi.dll", EntryPoint = "SetupGetInfPublishedNameW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SetupGetInfPublishedName(string driverStoreLocation,
         [Out] char[] returnBuffer, uint returnBufferSize, out uint requiredSize);
 
     [LibraryImport("setupapi.dll", EntryPoint = "SetupOpenInfFileW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]

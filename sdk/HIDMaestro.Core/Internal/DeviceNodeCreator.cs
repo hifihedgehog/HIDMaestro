@@ -32,32 +32,21 @@ namespace HIDMaestro.Internal;
 /// <c>{00000000-0000-0000-FFFF-FFFFFFFFFFFF}</c> null-sentinel container
 /// on Win11 26200. Attempts to set a real ContainerID from user mode
 /// (CM API, registry writes to <c>Enum\&lt;instId&gt;\ContainerID</c>, INF
-/// directives) are all refused or silently ignored by PnP. The documented
-/// workaround (DeviceOverrides with Removable=1) also doesn't trigger
-/// container generation for root devices without a location path on this
-/// build. A devnode made here therefore sits in the computer's own
-/// container. One that needs its own is a software device instead, whose
-/// ContainerID SwDeviceCreate takes: every other parent
-/// (<c>DeviceOrchestrator.CreateSoftwareParent</c>), an XUSB companion and
-/// the device above a pad.</para>
+/// directives) are all refused or silently ignored by PnP. A devnode made
+/// here therefore sits in the computer's own container. One that needs its
+/// own is a software device instead, whose ContainerID SwDeviceCreate
+/// takes: every other parent (<c>DeviceOrchestrator.CreateSoftwareParent</c>),
+/// an XUSB companion and the device above a pad.</para>
+///
+/// <para>Up to 2.4.3 every create here also wrote
+/// <c>Control\DeviceOverrides\root#VID_xxxx&amp;PID_yyyy\*</c> with
+/// <c>Removable</c> = 1. Windows reads that value only below a
+/// <c>LocationPaths</c> or <c>ChildLocationPaths</c> subkey (Learn,
+/// HardwareID Registry Subkey), which the key never had, so it changed
+/// nothing. The uninstaller takes the keys away.</para>
 /// </summary>
 internal static partial class DeviceNodeCreator
 {
-    // T34: per-hwId DeviceOverrides write dedup. Same hwId = same override
-    // path, so writing the same Removable=1 value more than once per process
-    // is wasted work. ConcurrentBag-flavored dedup (HashSet behind a lock).
-    private static readonly System.Collections.Generic.HashSet<string> s_deviceOverridesWritten =
-        new(StringComparer.OrdinalIgnoreCase);
-    private static readonly object s_deviceOverridesLock = new();
-
-    /// <summary>Forget which DeviceOverrides keys this process wrote, after
-    /// a full removal of HIDMaestro deleted them, so the next create writes
-    /// its key again.</summary>
-    internal static void ForgetDeviceOverrides()
-    {
-        lock (s_deviceOverridesLock) s_deviceOverridesWritten.Clear();
-    }
-
     /// <summary>HID class GUID: every virtual controller is created in this class.</summary>
     private static readonly Guid HIDClassGuid =
         new Guid("745a17a0-74d3-11d0-b6fe-00a0c90f57da");
@@ -98,7 +87,6 @@ internal static partial class DeviceNodeCreator
         // (PresentationPlan.Of).
         string desc = profile.ProductString;
         string enumerator = plan.Enumerator!;
-        string hwId = plan.HardwareIds[0];
         string hwMulti = string.Join("\0", plan.HardwareIds) + "\0\0";
 
         // Issue #60. The instance id is the identity's, not a number Windows
@@ -227,31 +215,6 @@ internal static partial class DeviceNodeCreator
                         2 /*SPDRP_COMPATIBLEIDS*/, compatBytes, (uint)compatBytes.Length);
                 }
 
-                // DeviceOverrides marks the device as Removable BEFORE registration.
-                // This tells PnP to generate a unique ContainerId per instance instead
-                // of merging all our ROOT devices into one container in Settings.
-                // T34: per-hwId dedup: the override path is keyed only by hwId,
-                // so the same write happens for every controller of the same profile.
-                // Skip after the first per-process per-hwId write.
-                bool needsOverride;
-                lock (s_deviceOverridesLock)
-                    needsOverride = s_deviceOverridesWritten.Add(hwId);
-                if (needsOverride)
-                {
-                    try
-                    {
-                        string overrideHwId = hwId.Replace('\\', '#');
-                        string overridePath = $@"SYSTEM\CurrentControlSet\Control\DeviceOverrides\{overrideHwId}\*";
-                        using var overrideKey = Registry.LocalMachine.CreateSubKey(overridePath);
-                        overrideKey.SetValue("Removable", 1, RegistryValueKind.DWord);
-                    }
-                    catch
-                    {
-                        // Re-allow retry on next call if the write failed.
-                        lock (s_deviceOverridesLock) s_deviceOverridesWritten.Remove(hwId);
-                    }
-                }
-
                 // DIF_REGISTERDEVICE actually creates the PnP node. This is admin-only
                 // (SeLoadDriverPrivilege): failures here mean the consumer process
                 // isn't elevated.
@@ -292,9 +255,7 @@ internal static partial class DeviceNodeCreator
             // enumeration and ignores subsequent registry writes to this
             // path: stable MS behavior across Windows 10/11. The write
             // ran every deploy but never took effect; verified empirically
-            // during issue #8 investigation. The DeviceOverrides write
-            // above is retained because its effect on older Windows
-            // versions has not been verified.)
+            // during issue #8 investigation.)
 
             // A Bluetooth LE device's address and maker, before the start that
             // brings its HID device.

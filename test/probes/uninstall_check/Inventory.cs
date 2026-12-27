@@ -19,7 +19,10 @@ internal sealed class Inventory
     /// each with "present" or "phantom", and every record under Enum\HID
     /// by name.</summary>
     public SortedSet<string> Devnodes { get; } = new(StringComparer.OrdinalIgnoreCase);
-    /// <summary>Driver database packages whose provider is HIDMaestro.</summary>
+    /// <summary>The driver store's packages whose provider is HIDMaestro,
+    /// each "folder|published name": every folder under one of HIDMaestro's
+    /// INF names, with an empty published name when none is published from
+    /// it, and every entry in either hive of the driver database.</summary>
     public SortedSet<string> Packages { get; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>Certificates whose subject names HIDMaestro, by store and
     /// thumbprint.</summary>
@@ -309,21 +312,62 @@ internal sealed class Inventory
 
     // ── Packages and certificates ────────────────────────────────────────
 
+    /// <summary>The two packages an install adds. A snapshot of a machine
+    /// that holds HIDMaestro has to find both: Windows 11 records them in
+    /// two hives, and a list that reads one calls the machine clean with the
+    /// other package left on it.</summary>
+    internal static readonly string[] DriverInfs = { "hidmaestro.inf", "hidmaestro_xusb.inf" };
+
+    /// <summary>Whether the snapshot holds a published package of each INF
+    /// of <see cref="DriverInfs"/>.</summary>
+    internal bool HoldsBothDriverPackages => DriverInfs.All(inf =>
+        Packages.Any(p => p.StartsWith(inf + "_", StringComparison.OrdinalIgnoreCase) && !p.EndsWith('|')));
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool SetupGetInfPublishedNameW(string driverStoreLocation, StringBuilder returnBuffer, int returnBufferSize, out int requiredSize);
+
     private void ReadPackages()
     {
-        using var root = Registry.LocalMachine.OpenSubKey(@"SYSTEM\DriverDatabase\DriverPackages");
-        if (root == null) return;
-        foreach (string id in root.GetSubKeyNames())
-        {
-            try
+        string repository = Path.Combine(Environment.SystemDirectory, @"DriverStore\FileRepository");
+        foreach (string pattern in new[] { "hidmaestro*.inf_*", "hmwinusb_*.inf_*" })
+            foreach (string folder in Directory.EnumerateDirectories(repository, pattern))
             {
-                using var k = root.OpenSubKey(id);
-                if (string.Equals(k?.GetValue("Provider") as string, "HIDMaestro", StringComparison.OrdinalIgnoreCase))
-                    Packages.Add($"{id}|{k!.GetValue("")}");
+                string id = Path.GetFileName(folder);
+                string inf = Path.Combine(folder, id[..(id.LastIndexOf(".inf_", StringComparison.OrdinalIgnoreCase) + 4)]);
+                var name = new StringBuilder(260);
+                Packages.Add($"{id}|{(SetupGetInfPublishedNameW(inf, name, name.Capacity, out _) ? Path.GetFileName(name.ToString()) : "")}");
             }
-            catch { }
+        // Windows loads HKLM\DRIVERS while it uses it, as the reads above
+        // have it do.
+        foreach (string hive in new[] { "SYSTEM", "DRIVERS" })
+        {
+            using var root = Registry.LocalMachine.OpenSubKey($@"{hive}\DriverDatabase\DriverPackages");
+            if (root == null) continue;
+            foreach (string id in root.GetSubKeyNames())
+            {
+                try
+                {
+                    using var k = root.OpenSubKey(id);
+                    if (string.Equals(k?.GetValue("Provider") as string, "HIDMaestro", StringComparison.OrdinalIgnoreCase))
+                        Packages.Add($"{id}|{k!.GetValue("")}");
+                }
+                catch { }
+            }
         }
     }
+
+    // ── DeviceOverrides ──────────────────────────────────────────────────
+
+    internal const string DeviceOverridesKey = @"HKLM\SYSTEM\CurrentControlSet\Control\DeviceOverrides";
+
+    /// <summary>The DeviceOverrides keys in the layout HIDMaestro wrote up to
+    /// 2.4.3: root#VID_..., one subkey *, and in it Removable = 1
+    /// alone.</summary>
+    internal static List<string> HidMaestroOverrides() =>
+        SubKeyNames(DeviceOverridesKey)
+            .Where(n => n.StartsWith("root#VID_", StringComparison.OrdinalIgnoreCase)
+                        && Dump($@"{DeviceOverridesKey}\{n}") == "[]\n[\\*]\nRemovable=DWord:1\n")
+            .ToList();
 
     private void ReadCertificates()
     {

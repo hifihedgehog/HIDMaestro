@@ -146,11 +146,11 @@ internal static partial class Program
                   tool.Entries.All(e => e.Outcome is "WouldRemove" or "Kept"),
                   string.Join("; ", tool.Entries.Where(e => e.Outcome is not ("WouldRemove" or "Kept")).Take(5)));
             // The positive control: each HIDMaestro package the snapshot finds
-            // through the driver database is in the preview.
+            // is in the preview.
             var published = before.Packages.Select(p => p[(p.IndexOf('|') + 1)..]).ToList();
             var listed = published.Where(oem => tool.Entries.Any(e => e.Kind == "driver package"
                 && e.Location.StartsWith(oem + " (", StringComparison.OrdinalIgnoreCase))).ToList();
-            Check("the preview lists every HIDMaestro driver package the driver database holds",
+            Check("the preview lists every HIDMaestro driver package the driver store holds",
                   listed.Count == published.Count, $"{listed.Count} of {published.Count}: {string.Join(", ", published)}");
             Check("the preview lists the probe's control folder in %TEMP% (positive control)",
                   tool.Entries.Any(e => e.Kind == "folder" && e.Outcome == "WouldRemove" && e.Location.Equals(control, StringComparison.OrdinalIgnoreCase)), control);
@@ -232,12 +232,13 @@ internal static partial class Program
             Check("the machine holds HIDMaestro's USB/IP install before the removal (positive control)",
                   Inventory.KeyExists(UsbipInstallRecordKey), UsbipInstallRecordKey);
         else
-            Check("the machine holds HIDMaestro's driver before the removal (positive control)", before.Packages.Count > 0,
-                  $"{before.Packages.Count} package(s)");
+            Check("the machine holds both of HIDMaestro's driver packages before the removal (positive control)", before.HoldsBothDriverPackages,
+                  string.Join(", ", before.Packages));
         Console.WriteLine($"  [NOTE] before the removal, {HubFilterSummary(before)}");
         var hubs = Inventory.RootHubs();
         var (exit, output) = Run(ToolPath, 1_800_000, "--yes", "--json");
         var report = Report.Parse(output);
+        PackagesReported("fixture", before, report, Check);
         RemovalChecks("fixture", exit, report, output, hubs, clean: false, Console.WriteLine, Check);
 
         // Leave the fixture working: the driver installs again and a
@@ -252,10 +253,22 @@ internal static partial class Program
             if (usbipMachine)
                 Check("the USB/IP transport is installed again", ctx.IsDriverInstalled && Inventory.KeyExists(UsbipInstallRecordKey));
             else
-                Check("the driver packages are back", Inventory.Take().Packages.Count > 0);
+                Check("both driver packages are back", Inventory.Take().HoldsBothDriverPackages);
         }
         catch (Exception ex) { Check("after the removal the driver installs again and a controller creates", false, $"{ex.GetType().Name}: {ex.Message}"); }
         return s_failures == 0 ? 0 : 1;
+    }
+
+    /// <summary>The report of a real removal names each driver package the
+    /// snapshot before it found, as removed or as kept with a
+    /// reason.</summary>
+    static void PackagesReported(string p, Inventory before, Report? report, CheckFn check)
+    {
+        var silent = before.Packages.Where(pkg => report?.Entries.Any(e => e.Kind == "driver package"
+            && (e.Outcome == "Removed" || (e.Outcome == "Kept" && !string.IsNullOrEmpty(e.Reason)))
+            && e.Location.StartsWith(pkg[(pkg.IndexOf('|') + 1)..] + " (", StringComparison.OrdinalIgnoreCase)) != true).ToList();
+        check($"{p}: the report names each driver package the machine held", silent.Count == 0,
+              silent.Count == 0 ? $"{before.Packages.Count} package(s)" : $"not named: {string.Join(", ", silent)}");
     }
 
     /// <summary>The checks after a real removal, from the tool's report and
@@ -298,8 +311,8 @@ internal static partial class Program
         }
         if (clean)
         {
-            string overrides = Inventory.Dump(@"HKLM\SYSTEM\CurrentControlSet\Control\DeviceOverrides");
-            check($"{p}: no root#VID_ DeviceOverrides key is left", !overrides.Contains(@"\root#VID_", StringComparison.OrdinalIgnoreCase));
+            var overrides = Inventory.HidMaestroOverrides();
+            check($"{p}: no DeviceOverrides key in HIDMaestro's layout is left", overrides.Count == 0, string.Join(", ", overrides));
         }
         else
         {
@@ -598,6 +611,21 @@ internal static partial class Program
                    $"start type {GameInputStart()}, record {RecordedGameInputStart()?.ToString() ?? "none"}");
         Note(FormattableString.Invariant($"setup took {clock.Elapsed.TotalSeconds:F1} s"));
 
+        // The DeviceOverrides keys releases up to 2.4.3 wrote, one for a
+        // built-in profile and one for a program's own, and three keys that
+        // are another program's to keep: one in the layout Windows reads,
+        // one that holds a value more, and one for a USB device.
+        foreach (var (name, below, more) in OverridesPlanted)
+            using (var k = Registry.LocalMachine.CreateSubKey($@"SYSTEM\CurrentControlSet\Control\DeviceOverrides\{name}\{below}"))
+            {
+                k.SetValue("Removable", 1, RegistryValueKind.DWord);
+                if (more) k.SetValue("Note", "uninstall_check");
+            }
+        var overridesHeld = Inventory.HidMaestroOverrides();
+        Record("two DeviceOverrides keys are there as releases up to 2.4.3 wrote them, beside three of other programs (positive control)",
+               overridesHeld.Count == 2 && OverridesPlanted.All(o => Inventory.KeyExists($@"{Inventory.DeviceOverridesKey}\{o.Name}\{o.Below}")),
+               string.Join(", ", overridesHeld));
+
         // The composite's HID functions arrive after its create returns, so
         // the snapshot waits for Windows to finish installing devices, or the
         // blocked run's comparison would see them arrive. Windows goes on
@@ -625,9 +653,9 @@ internal static partial class Program
         var ledgeredFlags = before.LedgeredUsbFlags.ToList();
         Note(ledgeredFlags.Count == 0 ? "the registry ledger holds no usbflags claim: the setup created no USB/IP controller"
                                       : $"usbflags entries HIDMaestro claimed: {string.Join(", ", ledgeredFlags)}");
-        Record("the machine holds HIDMaestro: devices, packages and the certificate (positive control)",
-               before.HidMaestroDevnodes().Count > 0 && before.Packages.Count > 0 && before.Certificates.Count > 0,
-               $"{before.HidMaestroDevnodes().Count} device record(s), {before.Packages.Count} package(s), {before.Certificates.Count} certificate(s)");
+        Record("the machine holds HIDMaestro: devices, both driver packages and the certificate (positive control)",
+               before.HidMaestroDevnodes().Count > 0 && before.HoldsBothDriverPackages && before.Certificates.Count > 0,
+               $"{before.HidMaestroDevnodes().Count} device record(s), {before.Certificates.Count} certificate(s), {string.Join(", ", before.Packages)}");
         Note(HubFilterSummary(before));
         // The first USB/IP create on a fresh machine finds the host
         // controller's root hub empty, so the filter goes on it then.
@@ -702,7 +730,10 @@ internal static partial class Program
             if (tempMoved) Directory.Move(wdagTemp + ".real", wdagTemp);
         }
         catch (Exception ex) { Note($"the junction could not be taken back: {ex.Message}"); }
+        PackagesReported("removal", before, parsed, (n, ok, d) => Record(n, ok, d));
         RemovalChecks("removal", exit, parsed, output, hubs, clean: true, Note, (n, ok, d) => Record(n, ok, d));
+        var foreignGone = OverridesPlanted.Skip(2).Where(o => !Inventory.KeyExists($@"{Inventory.DeviceOverridesKey}\{o.Name}\{o.Below}")).ToList();
+        Record("removal: the DeviceOverrides keys of other programs stay", foreignGone.Count == 0, string.Join(", ", foreignGone));
         if (key is { } k1) Record("removal: the certificate's private key is gone from the machine key store", !KeyExists(k1), k1.ToString());
         string oemAfter = OemTargets();
         Record("removal: the OEM name targets hold what they held before HIDMaestro", oemAfter == oemBefore,
@@ -728,6 +759,18 @@ internal static partial class Program
             Record("removal: the record of GameInputSvc's start type is gone", !Inventory.KeyExists(@"HKLM\SOFTWARE\HIDMaestroGameInputSvc"));
         }
     }
+
+    /// <summary>The DeviceOverrides keys the sandbox run plants: the first
+    /// two as releases up to 2.4.3 wrote them, the others as another
+    /// program's. <c>More</c> adds a second value.</summary>
+    static readonly (string Name, string Below, bool More)[] OverridesPlanted =
+    {
+        ($"root#VID_{OemVid:X4}&PID_{OemPid:X4}", "*", false),
+        ("root#VID_BEEF&PID_0B01&IG_00", "*", false),
+        ("root#VID_BEEF&PID_0B02", @"LocationPaths\*", false),
+        ("root#VID_BEEF&PID_0B03", "*", true),
+        ("USB#VID_BEEF&PID_0B04", "*", false),
+    };
 
     /// <summary>GameInputSvc's start type as the service control manager
     /// reports it (sc qc), or null when the service is absent.</summary>
@@ -805,16 +848,16 @@ internal static partial class Program
         Record("inproc: the program's controller still disposes", disposeError == null, disposeError?.Message ?? "");
 
         // The same process installs and creates again, which needs the
-        // caches the removal reset: the child temp folder, the signed
-        // package, the DeviceOverrides key.
+        // caches the removal reset: the child temp folder and the signed
+        // package.
         try
         {
             ctx.InstallDriver();
             using (var again = ctx.CreateController(profile, "uninstall-inproc-again"))
             {
-                Record("inproc: the same process installs the driver and creates again", Inventory.Take().HidMaestroDevnodes().Count > 0);
-                Record("inproc: and writes its DeviceOverrides key again",
-                       Inventory.KeyExists($@"HKLM\SYSTEM\CurrentControlSet\Control\DeviceOverrides\root#VID_{OemVid:X4}&PID_{OemPid:X4}"));
+                var second = Inventory.Take();
+                Record("inproc: the same process installs the driver and creates again",
+                       second.HidMaestroDevnodes().Count > 0 && second.HoldsBothDriverPackages, string.Join(", ", second.Packages));
             }
         }
         catch (Exception ex) { Record("inproc: the same process installs the driver and creates again", false, $"{ex.GetType().Name}: {ex.Message}"); }
@@ -1332,7 +1375,7 @@ internal static partial class Program
         Record("late: after the removal they pass the gate, install again and keep their controllers",
                Has(aSaid, GateWaited) && Has(bSaid, GateWaited) && aSaid.Contains("created dualshock-4-v2")
                && bSaid.Contains("created 1") && bSaid.Contains("created 2") && !a.HasExited && !b.HasExited
-               && after.Packages.Count > 0 && after.HidMaestroDevnodes().Count > 0,
+               && after.HoldsBothDriverPackages && after.HidMaestroDevnodes().Count > 0,
                $"{string.Join(" / ", aSaid)} | {string.Join(" / ", bSaid)}; {after.Packages.Count} package(s), {after.HidMaestroDevnodes().Count} device record(s)");
         try { a.Kill(); a.WaitForExit(30_000); } catch { }
         try { b.Kill(); b.WaitForExit(30_000); } catch { }
