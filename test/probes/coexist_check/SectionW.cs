@@ -351,7 +351,7 @@ internal static partial class Program
         string r = p.Send("quitmidcreate pad F20C coexist-w8");
         if (!Ok(r)) { Check("W8: the program exits with a create in flight", false, r); return; }
         Check("W8: the program ends", p.WaitExit(120_000));
-        string inst = $@"ROOT\HIDClass\{PeerProcess.Field(r, "token")}";
+        string inst = $@"SWD\VID_BEEF&PID_F20C\{PeerProcess.Field(r, "token")}";
         Check("W8: the create in flight made its device before the program ended", Native.IsPresent(inst), inst);
         var named = Native.RecordsNaming(PeerProcess.Field(r, "token")!);
         Check("W8: the program's record still names it", named.Count > 0, $"{named.Count} records");
@@ -387,7 +387,7 @@ internal static partial class Program
             Check("W9: and the next sweep removes that record", WaitFor(() => Native.RecordsNaming(PeerProcess.Field(r, "token")!).Count == 0, ScaledMs(120_000)));
             return;
         }
-        string inst = $@"ROOT\HIDClass\{PeerProcess.Field(r, "token")}";
+        string inst = $@"SWD\VID_BEEF&PID_F20E\{PeerProcess.Field(r, "token")}";
         Check("W9: the create in the program's own handler, after the SDK's, made its device", Native.IsPresent(inst), inst);
         var named = Native.RecordsNaming(PeerProcess.Field(r, "token")!);
         Check("W9: the record that names it carries the program's process id", named.Any(n => n.Pid == p.Pid),
