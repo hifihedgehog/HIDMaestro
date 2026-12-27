@@ -76,10 +76,10 @@ internal static class RivalScan
         finally { DeviceManager.RivalSourceHook = null; }
     }
 
-    static (bool Clear, Exception? Error) Gamepad(Tree tree, string enumerator, DeviceIdentity identity)
+    static (bool Clear, Exception? Error) Gamepad(Tree tree, string enumerator, DeviceIdentity identity, string? childPrefix = null)
     {
         DeviceManager.RivalSourceHook = tree;
-        try { return (DeviceOrchestrator.ClearGamepadParentRivals(enumerator, identity, remove: true), null); }
+        try { return (DeviceOrchestrator.ClearGamepadParentRivals(enumerator, identity, remove: true, childPrefix), null); }
         catch (Exception e) { return (false, e); }
         finally { DeviceManager.RivalSourceHook = null; }
     }
@@ -230,6 +230,41 @@ internal static class RivalScan
         kept.WriteFails = true;
         g = Gamepad(kept, Gp, index0);
         check("rival: a retained record it cannot rewrite has its old prefix scanned, and a live parent on it refuses the create",
+              g.Error is HMResourceInUseException, g.Error?.GetType().Name ?? $"clear={g.Clear}");
+
+        // A HID child record without its driver lies on the identity's own
+        // path, so the child takes the next prefix (AlternatePrefixes.cs).
+        // The retained record is rewritten to that one, and the parents
+        // that count are the ones that hold it.
+        const string Plain = "VID_054C&PID_09CC";
+        string own = $@"SWD\{Plain}\{index0.Token}", rival = $@"SWD\{Plain}\{Other}";
+        string next = DeviceIdentity.AlternatePrefix(index0.ParentIdPrefix, 1);
+        Tree Moved(string held, bool owned = true, OwnerCensus.Owner owner = OwnerCensus.Owner.Live) =>
+            new Tree().Add(own, index0.ParentIdPrefix).Add(rival, held, live: true, owned, owner);
+        var moved = new Tree().Add(own, index0.ParentIdPrefix);
+        g = Gamepad(moved, Plain, index0, next);
+        check("rival: when the child takes the next prefix, the retained record is rewritten to that one",
+              g.Clear && g.Error == null && moved.Nodes[own].Prefix == next, $"clear={g.Clear} prefix={moved.Nodes[own].Prefix}");
+        moved = Moved(next);
+        g = Gamepad(moved, Plain, index0, next);
+        check("rival: a running program's parent on that prefix refuses the create",
+              g.Error is HMResourceInUseException && moved.Removed.Count == 0, g.Error?.GetType().Name ?? $"clear={g.Clear}");
+        moved = Moved(next, owned: false);
+        g = Gamepad(moved, Plain, index0, next);
+        check("rival: a foreign parent on that prefix refuses the create untouched",
+              !g.Clear && g.Error == null && moved.Removed.Count == 0, $"clear={g.Clear} removed={moved.Removed.Count}");
+        moved = Moved(next, owner: OwnerCensus.Owner.Dead);
+        g = Gamepad(moved, Plain, index0, next);
+        check("rival: a dead program's parent on that prefix is removed first",
+              g.Clear && moved.Removed.SequenceEqual(new[] { rival }), $"clear={g.Clear} removed=[{string.Join(", ", moved.Removed)}]");
+        moved = Moved(next);
+        g = Gamepad(moved, Plain, index0);
+        check("rival: control: a child on the identity's own prefix meets no rival there",
+              g.Clear && g.Error == null && moved.Nodes[own].Prefix == index0.ParentIdPrefix, g.Error?.GetType().Name ?? $"clear={g.Clear}");
+        moved = Moved(index0.ParentIdPrefix);
+        moved.WriteFails = true;
+        g = Gamepad(moved, Plain, index0, next);
+        check("rival: a retained record it cannot rewrite to that prefix has its own one scanned too",
               g.Error is HMResourceInUseException, g.Error?.GetType().Name ?? $"clear={g.Clear}");
 
         // The enumerators a plan creates ROOT parents under.
