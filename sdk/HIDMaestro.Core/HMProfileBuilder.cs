@@ -213,11 +213,14 @@ public sealed class HMProfileBuilder
     /// drops the same keys.</para>
     /// <para>On the USB/IP backend an Xbox profile presents the pad's own USB
     /// or Bluetooth device, and Windows' driver makes the HID device programs
-    /// read (<see cref="HMProfile.FormOn"/>). The descriptor and the maps of
-    /// a copy are its HID device on the UMDF2 backend. A Bluetooth Xbox pad
-    /// presents its Bluetooth device there too, until a copy has another
-    /// descriptor, button map or axis map than its source: that copy presents
-    /// its own, and XInput reads it as a wired pad.</para>
+    /// read (<see cref="HMProfile.FormOn"/>). On the UMDF2 backend the device
+    /// has the copy's descriptor and maps. Where xinputhid sits on its HID
+    /// device, as on a wired Xbox One or Series pad's, XInput reads the pad
+    /// through them, and HID programs are shown that driver's own report
+    /// format. A Bluetooth Xbox pad presents its Bluetooth device there too,
+    /// until a copy has another descriptor, button map or axis map than its
+    /// source: that copy presents its own the same way, and XInput reads it
+    /// as a wired pad.</para>
     /// </summary>
     public HMProfileBuilder Descriptor(byte[] bytes)
     {
