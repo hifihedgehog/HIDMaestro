@@ -7,7 +7,7 @@
 //
 // Every catalog profile, in the form it presents on each backend, gets the
 // eight directions and rest in each of the four ways, one controller a way.
-// So do copies of the pads xinputhid drives with a descriptor from
+// So do copies of the pads with XInput with a descriptor from
 // HidDescriptorBuilder, whose hat counts from 0 where the device's counts
 // from 1.
 // What a driver reads from the section must be the same in all four, and so
@@ -17,12 +17,17 @@
 // program, or from 0 to 7 when the profile has none, whatever range the
 // form's field has.
 //
+// An angle that is no number, or an infinite one, is rest. A HatRaw past the
+// end of its range is the last direction or rest, as the form reads it, and
+// never one of them in the report and the other in the slice beside it.
+//
 // A comparison of frames that never move shows nothing, so a form that
 // writes a hat field must give nine different frames, and the forms that
 // move at all are counted. A right Joy-Con has the field in its descriptor
 // and no D-pad in the block its reports are built from.
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -42,7 +47,7 @@ internal static class HatContract
     {
         int forms = 0, moving = 0, bad = 0;
         var profiles = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var p in Subjects())
+        foreach (var (p, _) in Subjects())
             foreach (var (backend, form) in FormsOf(p))
             {
                 string name = $"{p.Id} on {backend}";
@@ -65,19 +70,36 @@ internal static class HatContract
                     Console.WriteLine($"  [FAIL] hat-contract: {name}: {(HMHat)at} given as {Ways[way]} is not the frame Hat gives: {Difference(frames[0][at], frames[way][at])}");
                     bad++;
                 }
+                string rest = Frame(p, form, new HMGamepadState()), end = Frame(p, form, new HMGamepadState { HatRaw = (ushort)last });
+                foreach (float angle in new[] { float.NaN, float.PositiveInfinity, float.NegativeInfinity })
+                    if (Frame(p, form, new HMGamepadState { HatDegrees = angle, HatRaw = (ushort)last, Hat = HMHat.South }) is var got && got != rest)
+                    {
+                        Console.WriteLine($"  [FAIL] hat-contract: {name}: HatDegrees {angle.ToString(CultureInfo.InvariantCulture)} is not rest: {Difference(rest, got)}");
+                        bad++;
+                    }
+                foreach (int past in new[] { last + 1, last + 2, 15, 255, 65535 })
+                    if (Frame(p, form, new HMGamepadState { HatRaw = (ushort)past }) is var got && got != rest && got != end)
+                    {
+                        Console.WriteLine($"  [FAIL] hat-contract: {name}: HatRaw {past}, past the range's end {last}, is neither rest nor the last direction: {Difference(end, got)}");
+                        bad++;
+                    }
             }
         bool ok = bad == 0 && moving > 150;
-        Console.WriteLine($"  [{(ok ? "PASS" : "FAIL")}] hat-contract: Hat, HatDegrees, HatHundredths and HatRaw give the same frames for all eight directions and rest, " +
+        Console.WriteLine($"  [{(ok ? "PASS" : "FAIL")}] hat-contract: Hat, HatDegrees, HatHundredths and HatRaw give the same frames for all eight directions and rest, also past their ranges, " +
                           $"{profiles.Count} profiles in {forms} forms, {moving} of them with a D-pad{(bad == 0 ? "" : $", {bad} difference(s)")}");
         return ok ? 0 : 1;
     }
 
-    static IEnumerable<ControllerProfile> Subjects()
+    /// <summary>Every catalog profile with a report, and a copy of each pad
+    /// with XInput on UMDF2 with a descriptor from
+    /// HidDescriptorBuilder.</summary>
+    internal static IEnumerable<(ControllerProfile Profile, bool Copy)> Subjects()
     {
         var all = ProfileDatabase.LoadEmbedded().All.Where(p => p.HasDescriptor || p.ExtendedReport != null).ToList();
         byte[] own = new HidDescriptorBuilder().Gamepad().AddStick("Left").AddStick("Right").AddTrigger("Left").AddTrigger("Right").AddHat(8).AddButtons(10).Build();
-        return all.Concat(all.Where(p => p.HasDescriptor && XInputPresentation.Resolve(p).Xinputhid)
-                             .Select(p => new HMProfileBuilder().FromProfile(new HMProfile(p)).Id(p.Id + "-own-descriptor").Descriptor(own).Build().Inner));
+        foreach (var p in all) yield return (p, false);
+        foreach (var p in all.Where(p => p.HasDescriptor && (XInputPresentation.Resolve(p).Xinputhid || PresentationPlan.Of(p).PacksGip)))
+            yield return (new HMProfileBuilder().FromProfile(new HMProfile(p)).Id(p.Id + "-own-descriptor").Descriptor(own).Build().Inner, true);
     }
 
     /// <summary>What a device of the profile presents on each backend that
@@ -99,7 +121,30 @@ internal static class HatContract
     /// host's request is armed.</summary>
     static List<string> Frames(ControllerProfile p, ControllerProfile form, int way, int first, int last)
     {
-        int index = FirstIndex + way;
+        var states = new List<HMGamepadState>();
+        for (int octant = 0; octant <= 8; octant++)
+        {
+            var s = new HMGamepadState();
+            if (octant > 0)
+                switch (way)
+                {
+                    case 0: s.Hat = (HMHat)octant; break;
+                    case 1: s.HatDegrees = (octant - 1) * 45f; break;
+                    case 2: s.HatHundredths = (octant - 1) * 4500; break;
+                    default: s.HatRaw = (ushort)(first + (octant - 1) * (last - first + 1) / 8); break;
+                }
+            states.Add(s);
+        }
+        return Sent(p, form, FirstIndex + way, states);
+    }
+
+    /// <summary>The section and the state block after one state, the first
+    /// of a new controller.</summary>
+    static string Frame(ControllerProfile p, ControllerProfile form, HMGamepadState state) =>
+        Sent(p, form, FirstIndex + Ways.Length, new[] { state })[0];
+
+    static List<string> Sent(ControllerProfile p, ControllerProfile form, int index, IReadOnlyList<HMGamepadState> states)
+    {
         IntPtr view = Marshal.AllocHGlobal(SharedMemoryIO.SHARED_INPUT_SIZE);
         try
         {
@@ -108,18 +153,11 @@ internal static class HatContract
             if (form.ExtendedReport?.ArmOn is { Count: > 0 }) Case1Submit.Arm(c);
             var section = new byte[SharedMemoryIO.SHARED_INPUT_SIZE];
             var frames = new List<string>();
-            for (int octant = 0; octant <= 8; octant++)
+            for (int i = 0; i < states.Count; i++)
             {
                 // A state with a sensor stamp reads no clock.
-                var s = new HMGamepadState { SensorTimestamp = 12000u * (uint)(octant + 1) };
-                if (octant > 0)
-                    switch (way)
-                    {
-                        case 0: s.Hat = (HMHat)octant; break;
-                        case 1: s.HatDegrees = (octant - 1) * 45f; break;
-                        case 2: s.HatHundredths = (octant - 1) * 4500; break;
-                        default: s.HatRaw = (ushort)(first + (octant - 1) * (last - first + 1) / 8); break;
-                    }
+                var s = states[i];
+                s.SensorTimestamp = 12000u * (uint)(i + 1);
                 c.SubmitState(in s);
                 Marshal.Copy(view, section, 0, section.Length);
                 frames.Add(Convert.ToHexString(section) + Convert.ToHexString((byte[]?)s_block.GetValue(c) ?? Array.Empty<byte>()));
