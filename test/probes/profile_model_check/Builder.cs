@@ -106,7 +106,9 @@ internal static class Builder
                 if (q.ExtendedReport != null) kept.Add("extendedReport");
                 if (q.ExtendedOutputReport != null) kept.Add("extendedOutputReport");
                 if (q.AxisCenters != null) kept.Add("axisCenters");
+                if (q.AxesThatCountDown != null) kept.Add("axesThatCountDown");
                 if (q.InputDefaults != null) kept.Add("inputDefaults");
+                if (q.VendorBytes != null) kept.Add("vendorBytes");
                 if (q.SdlMapping != null) kept.Add("sdlMapping");
                 if (q.CompatModelKey == true) kept.Add("sixaxisCompatible");
                 if (q.NativeDescriptor != null) kept.Add("nativeDescriptor");

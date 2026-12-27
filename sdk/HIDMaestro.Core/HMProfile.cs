@@ -461,9 +461,20 @@ public sealed class HMProfile
     /// flight stick its throttle and its rudder, and a device's further
     /// pedals are in its layout (<see cref="AsPedals"/>). A program writes
     /// each to <see cref="HMGamepadState.Axes"/> at the entry's
-    /// <c>Axis</c>. Each rests at 0, the low end of its axis, and a rudder
-    /// at its center, 0.5.</summary>
+    /// <c>Axis</c>. Each rests at 0, released, and a rudder at its center,
+    /// 0.5.</summary>
     public IReadOnlyList<HMSimpleTrigger> Triggers => GetSimpleTriggers();
+
+    /// <summary>The axes whose value 0 in <see cref="HMGamepadState.Axes"/>
+    /// is the high end of the report's field, because the real device counts
+    /// that way: the pedals of most racing wheels and the throttle of most
+    /// flight sticks. <see cref="HMController.SubmitState"/> turns them, so a
+    /// program writes 0 for a released pedal and 1 for a pressed one on every
+    /// device, and an axis it leaves out rests released. A program that sends
+    /// raw reports turns them itself. Empty for a device whose axes all grow
+    /// with their value.</summary>
+    public IReadOnlyList<HMAxis> AxesThatCountDown => _axesThatCountDown ??= Array.AsReadOnly(Inner.CountDownAxes());
+    private IReadOnlyList<HMAxis>? _axesThatCountDown;
 
     /// <summary>Number of analog 2-axis sticks the profile exposes (alias
     /// for <c>Sticks.Count</c>).</summary>

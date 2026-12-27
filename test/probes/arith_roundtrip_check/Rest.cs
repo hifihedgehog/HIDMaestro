@@ -46,7 +46,10 @@ internal static class Rest
         Expect("dualshock-4-v2", HMAxis.Rx, 0, "an unsigned trigger rests at its minimum");
         Expect("xbox-one-s", HMAxis.X, 32768, "a 0..65535 stick rests at 0.5");
         Expect("sidewinder-force-feedback-2", HMAxis.Rz, 0, "a signed twist rests at its center, as before");
-        Expect("steelseries-srws1", HMAxis.X, 0, "a signed wheel rests at its center, as before");
+        Expect("steelseries-srws1", HMAxis.Steering, 0, "a signed wheel rests at its center, as before");
+        Expect("logitech-g29", HMAxis.Rz, 255, "a brake that counts down rests at its field's high end");
+        Expect("thrustmaster-t150", HMAxis.Slider, 1023, "a 10-bit clutch that counts down rests at its field's high end");
+        Expect("logitech-g-pro-ps", HMAxis.Ry, 0, "a brake that counts up rests at its field's low end");
         // A center the profile cannot have is refused when its report
         // builder is made, which a create does first.
         foreach (var (centers, why) in new (Dictionary<string, int>, string)[]
@@ -66,6 +69,77 @@ internal static class Rest
             if (!ok) fail++;
             Console.WriteLine($"  [{(ok ? "PASS" : "FAIL")}] {why} is refused: {refused ?? "accepted"}");
         }
+        // Each entry of axesThatCountDown and vendorBytes that does not fit
+        // the descriptor is refused the same way, by its place in the list.
+        VendorByteSpec At(int place, int? bits = null, int? value = null, string? axis = null, params int[] values) =>
+            new() { Byte = place, Bits = bits, Value = value, Axis = axis, Values = values.Length == 0 ? null : values.ToList() };
+        foreach (var (down, bytes, where, why) in new (List<string>?, List<VendorByteSpec>?, string, string)[]
+        {
+            (new() { "Z", "Q" }, null, "axesThatCountDown[1]", "a turned axis by a name the SDK does not know"),
+            (new() { "50" }, null, "axesThatCountDown[0]", "a number in place of a turned axis"),
+            (new() { "Z", "z" }, null, "axesThatCountDown[1]", "an axis turned twice"),
+            (new() { "Slider" }, null, "axesThatCountDown[0]", "a turned axis the descriptor lacks"),
+            (null, new() { new() { Value = 1 } }, "vendorBytes[0].byte", "an entry with no byte"),
+            (null, new() { At(12, value: 1) }, "vendorBytes[0].byte 12", "a byte past the report"),
+            (null, new() { At(-1, value: 1) }, "vendorBytes[0].byte -1", "a byte before the report"),
+            (null, new() { At(11, 16, 1) }, "vendorBytes[0].byte 11", "a 16-bit value half past the report"),
+            (null, new() { At(9, 12, 1) }, "vendorBytes[0].bits 12", "a width that is neither 8 nor 16"),
+            (null, new() { At(9) }, "vendorBytes[0].value", "a constant with no value"),
+            (null, new() { At(9, value: 256) }, "vendorBytes[0].value", "a constant that does not fit its byte"),
+            (null, new() { At(9, value: 1), At(9, axis: "Q", values: new[] { 0, 255 }) }, "vendorBytes[1].axis", "an entry that follows an axis by a name the SDK does not know"),
+            (null, new() { At(9, axis: "Slider", values: new[] { 0, 255 }) }, "vendorBytes[0].axis", "an entry that follows an axis the descriptor lacks"),
+            (null, new() { At(9, axis: "Z", values: new[] { 255 }) }, "vendorBytes[0].values", "one value for an axis"),
+            (null, new() { At(9, axis: "Z", values: new[] { 0, 256 }) }, "vendorBytes[0].values", "an axis value that does not fit its byte"),
+            (null, new() { At(9, value: 1, axis: "Z", values: new[] { 0, 255 }) }, "vendorBytes[0].value", "a constant beside an axis"),
+            (null, new() { At(9, values: new[] { 0, 255 }) }, "vendorBytes[0].values", "values with no axis"),
+            (null, new() { At(7, axis: "Z", values: new[] { 0, 255 }) }, "vendorBytes[0].byte 7", "an axis entry on the byte of a declared field"),
+        })
+        {
+            var p = Copy(db["logitech-g29"]);
+            if (down != null) p.AxesThatCountDown = down;
+            if (bytes != null) p.VendorBytes = bytes;
+            string? refused = null;
+            try { p.GetOrBuildReportBuilder(); }
+            catch (InvalidOperationException e) { refused = e.Message; }
+            bool ok = refused != null && refused.Contains("logitech-g29", StringComparison.Ordinal) && refused.Contains(where, StringComparison.Ordinal);
+            if (!ok) fail++;
+            Console.WriteLine($"  [{(ok ? "PASS" : "FAIL")}] {why} is refused at {where}: {refused ?? "accepted"}");
+        }
+        // A constant leaves the bits of a declared field that shares its
+        // byte alone: button 21 of the Driving Force GT in byte 3.
+        {
+            var b = db["logitech-driving-force-gt"].GetOrBuildReportBuilder();
+            var up = b.BuildReport(null);
+            var held = b.BuildReport(null, 0, 1u << 20);
+            bool ok = up[3] == 0x5E && held[3] == 0x5F;
+            if (!ok) fail++;
+            Console.WriteLine($"  [{(ok ? "PASS" : "FAIL")}] logitech-driving-force-gt byte 3 is {up[3]:X2} and {held[3]:X2} with button 21, expected 5E and 5F");
+        }
+        // Every raw value of every turned axis comes back when a program
+        // writes 1 - raw / range, what a program that reads the real device
+        // has for it.
+        int turned = 0, lost = 0;
+        foreach (var p in db.Values.Where(p => p.AxesThatCountDown is { Count: > 0 }))
+        {
+            var b = p.GetOrBuildReportBuilder();
+            var report = new byte[b.InputReportByteSize];
+            foreach (var axis in p.CountDownAxes())
+            {
+                var f = b.AxisFields[axis];
+                int off = f.BitOffset + (b.InputReportId != 0 ? 8 : 0), span = f.LogicalMax - f.LogicalMin;
+                turned++;
+                for (int raw = 0; raw <= span; raw++)
+                {
+                    b.BuildReportInto(report, new Dictionary<HMAxis, float> { [axis] = (float)(1.0 - (double)raw / span) });
+                    long got = 0;
+                    for (int i = 0; i < f.BitSize; i++)
+                        if (((report[(off + i) >> 3] >> ((off + i) & 7)) & 1) != 0) got |= 1L << i;
+                    if (got != raw) lost++;
+                }
+            }
+        }
+        if (lost > 0 || turned == 0) fail++;
+        Console.WriteLine($"  [{(lost == 0 && turned > 0 ? "PASS" : "FAIL")}] every raw value of the {turned} axes that count down comes back, {lost} lost");
         Console.WriteLine(fail == 0 ? "rest: PASS" : $"rest: FAIL, {fail} field(s)");
         return fail;
     }

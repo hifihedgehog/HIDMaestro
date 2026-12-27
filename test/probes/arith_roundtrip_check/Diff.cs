@@ -56,6 +56,10 @@ internal static class Diff
         // under the rows above, as they were before the key, and requires
         // them unchanged at 0.5. The counts are this check's.
         ["hid-descriptor[0..255] centered 127"] = (33422783, 127, 127),
+        // The stick axes three wheels in PlayStation 4 mode do not move.
+        ["hid-descriptor[0..255] centered 128"] = (50200000, 127, 128),
+        // The X52's mini stick.
+        ["hid-descriptor[0..15]"] = (24047340, 7, 8),
         ["hid-descriptor[0..65535] centered 32767"] = (67108287, 32767, 32767),
         ["hid-descriptor[0..768]"] = (47535317, 384, 384),
         ["hid-descriptor[1..255]"] = (41711863, 128, 128),

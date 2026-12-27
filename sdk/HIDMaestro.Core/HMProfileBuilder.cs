@@ -190,8 +190,10 @@ public sealed class HMProfileBuilder
     /// the descriptor declares), <c>buttonMap</c>, <c>triggerButtons</c>,
     /// <c>axisMap</c> and <c>triggerMode</c> (indices, usages and the trigger
     /// encoding of its fields), <c>axisCenters</c> (the wire value of its
-    /// axes at rest), <c>inputDefaults</c> (byte offsets in its input
-    /// report), <c>sdlMapping</c> (SDL's button and axis indices for it),
+    /// axes at rest), <c>axesThatCountDown</c> (the axes whose field runs the
+    /// other way), <c>inputDefaults</c> and <c>vendorBytes</c> (byte offsets
+    /// in its input report), <c>sdlMapping</c> (SDL's button and axis indices
+    /// for it),
     /// <c>extendedReport</c> and <c>extendedOutputReport</c> (its vendor
     /// reports), <c>sixaxisCompatible</c> (the DualShock 3 reports it
     /// carries), <c>featureStubs</c> and <c>valueSources</c> (answers for
@@ -262,7 +264,9 @@ public sealed class HMProfileBuilder
         if (_copy == null) return;
         _copy.Layout = null;
         _copy.AxisCenters = null;
+        _copy.AxesThatCountDown = null;
         _copy.InputDefaults = null;
+        _copy.VendorBytes = null;
         _copy.SdlMapping = null;
         _copy.ExtendedReport = null;
         _copy.ExtendedOutputReport = null;

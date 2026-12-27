@@ -26,10 +26,11 @@ public struct HMGamepadState
     /// the descriptor field's <c>LogicalMin..LogicalMax</c>. A stick, a
     /// steering wheel and a rudder are centered at <c>0.5</c>, and rest
     /// there when the consumer doesn't write them. A trigger, a pedal, a
-    /// throttle and a slider rest at <c>0.0</c>, the low end of their axis.
-    /// Many real wheels, the Logitech G29 among them, report a released
-    /// pedal at the high end, so a program that drives one of those writes
-    /// <c>1.0</c> for a released pedal.
+    /// throttle and a slider are at <c>0.0</c> released or idle, where they
+    /// rest, and at <c>1.0</c> pressed or full. Where the real device counts
+    /// one of them down, as the Logitech G29 does its pedals, the SDK sends
+    /// the high end for <c>0.0</c>
+    /// (<see cref="HMProfile.AxesThatCountDown"/>).
     ///
     /// <para>Discovery: <see cref="HMProfile.Sticks"/> /
     /// <see cref="HMProfile.Triggers"/> list which axes this profile
@@ -45,6 +46,12 @@ public struct HMGamepadState
     /// indices via the profile's <see cref="HMProfile.ButtonMap"/> (Sony
     /// profiles remap so <c>HMButton.A</c> → Cross, etc.).</summary>
     public HMButton Buttons;
+
+    /// <summary>Buttons 33 to 96 of a controller that has more than 32, as
+    /// <see cref="HMProfile.ButtonCount"/> says: bit 0 is button 33, bit 1
+    /// is button 34. The Saitek X52's scroll wheel is its buttons 33 and
+    /// 34. A bit past the last button is ignored.</summary>
+    public ulong HighButtons;
 
     /// <summary>Octant direction (8 cardinal+diagonal positions). Use this
     /// for XInput-style or 8-way gamepad sources. For higher-resolution
@@ -364,7 +371,10 @@ public static class HMGamepadStateHelpers
 ///
 /// <para>Simulation Controls (page 0x02): the analog flight/automotive/
 /// marine/cycling control set. Anything declared as an Input axis can be
-/// driven through <see cref="HMGamepadState.Axes"/>.</para></summary>
+/// driven through <see cref="HMGamepadState.Axes"/>.</para>
+///
+/// <para>Game Controls (page 0x05): the two directions of the mini stick on
+/// the Saitek X52's throttle.</para></summary>
 public enum HMAxis : ushort
 {
     None = 0,
@@ -415,6 +425,10 @@ public enum HMAxis : ushort
     HandleBars       = 0x02CE,
     FrontBrake       = 0x02CF,
     RearBrake        = 0x02D0,
+
+    // Game Controls (page 0x05)
+    MoveRightLeft    = 0x0524,
+    MoveUpDown       = 0x0526,
 }
 
 /// <summary>Standard gamepad button bitmask. Profile-specific renames (Cross/A, Circle/B,

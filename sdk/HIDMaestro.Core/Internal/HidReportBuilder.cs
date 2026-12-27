@@ -14,7 +14,8 @@ public class HidReportBuilder
         int BitOffset, int BitSize,
         int LogicalMin, int LogicalMax,
         bool IsConstant,
-        int ReportCount = 1);
+        int ReportCount = 1,
+        bool IsArray = false);
 
     public byte InputReportId { get; private set; }
 
@@ -57,14 +58,21 @@ public class HidReportBuilder
     // profile centers, the center and the two slopes WireArith.Centered
     // takes. Min and Span are the field's WireArith.Linear terms, so an
     // input already clamped takes WireArith.Unit. IsPlain marks the fields
-    // that take it as it is: one without a center of its own that
-    // SetUpwardAxis does not name.
+    // that take it as it is: one without a center of its own whose value 0
+    // is its low end.
     // Skip marks a field the combined-trigger pass writes after this one,
     // over every bit of it. Keep marks a key a trigger pass reads, which
     // the per-axis pass keeps for it, so that pass looks it up once.
     private readonly record struct AxisWrite(HMAxis Key, InputField Field, double Rest, int Min, double Span,
                                              bool IsPlain, bool IsCentered, int Center, double SlopeLow, double SlopeStep,
                                              bool Skip = false, bool Keep = false);
+
+    // One value of the profile's vendorBytes that follows an axis, in one
+    // byte or in two, low byte first. The axis's value runs from Low over
+    // Span, turned around first when IsDown, or through Center with the two
+    // slopes of a field that has a value of its own at 0.5.
+    private readonly record struct VendorWrite(HMAxis Key, int Byte, bool IsWide, double Rest, int Low, double Span, bool IsDown,
+                                               bool IsCentered, int Center, double SlopeLow, double SlopeStep);
 
     /// <summary>Where a trigger pass reads one key: the per-axis write at
     /// Index, which kept its lookup, or the dictionary when Index is
@@ -74,13 +82,21 @@ public class HidReportBuilder
     /// <summary>The frame's compiled form: the per-axis writes and the
     /// keys the trigger passes read. Immutable, so a frame reads it once
     /// and a builder shared across controllers stays safe. Compiled by
-    /// Parse, SetStickAxes, SetAxisCenters and ApplyLayoutSemantics, and
-    /// dropped by the AxisMap and TriggerButtons setters.</summary>
+    /// Parse, SetStickAxes, SetUpwardAxis, SetAxesThatCountDown,
+    /// SetAxisCenters, SetVendorBytes and ApplyLayoutSemantics, and dropped
+    /// by the AxisMap and TriggerButtons setters.</summary>
     private sealed class FramePlan
     {
         public required AxisWrite[] Writes { get; init; }
         /// <summary>Some write keeps its lookup.</summary>
         public bool Keeps { get; init; }
+        /// <summary>The report before its declared fields are written: its
+        /// ID and the constants of the profile's <c>vendorBytes</c>. Null
+        /// for a profile with none, whose report starts at zero.</summary>
+        public byte[]? Start { get; init; }
+        /// <summary>The values of <c>vendorBytes</c> that follow an
+        /// axis.</summary>
+        public required VendorWrite[] VendorWrites { get; init; }
         /// <summary>The field both triggers move, and each trigger's own
         /// field where the descriptor has one beside it.</summary>
         public InputField? Combined { get; init; }
@@ -100,12 +116,15 @@ public class HidReportBuilder
     private FramePlan? _plan;
     private HashSet<HMAxis>? _stickAxes, _endAxes;
     private HMAxis _upwardAxis;
+    private HashSet<HMAxis>? _downAxes;
     private Dictionary<HMAxis, int>? _axisCenters;
+    private byte[]? _start;
+    private VendorWrite[] _vendorWrites = Array.Empty<VendorWrite>();
 
     /// <summary>The most writes whose lookup a frame keeps: one bit each in
     /// its found mask, and the length of the buffer a controller keeps
     /// them in. AxisFields holds only defined <see cref="HMAxis"/> values
-    /// other than the hat, at most 41 of them.</summary>
+    /// other than the hat, at most 43 of them.</summary>
     internal const int MaxKeptWrites = 64;
 
     /// <summary>Some per-axis write keeps its lookup for a trigger pass,
@@ -137,12 +156,97 @@ public class HidReportBuilder
 
     /// <summary>Names the axis whose value 0, a stick pushed up, is the high
     /// end of its field: a guitar's tilt
-    /// (<see cref="ControllerProfile.TiltAxisOf"/>). Every other field grows
-    /// with its value. None names no axis.</summary>
+    /// (<see cref="ControllerProfile.TiltAxisOf"/>). None names no
+    /// axis.</summary>
     internal void SetUpwardAxis(HMAxis axis)
     {
         _upwardAxis = axis;
         _plan = CompilePlan();
+    }
+
+    /// <summary>The profile's <c>axesThatCountDown</c>: the axes whose value
+    /// 0 is the high end of their field and whose value 1 is the low end, as
+    /// a real wheel's pedal or a real throttle counts. The field carries
+    /// 1 - value. Each must name an analog field of this descriptor. Throws
+    /// <see cref="InvalidOperationException"/> naming the entry
+    /// otherwise.</summary>
+    internal void SetAxesThatCountDown(IReadOnlyList<HMAxis> axes)
+    {
+        for (int i = 0; i < axes.Count; i++)
+            if (!AxisFields.ContainsKey(axes[i]))
+                throw new InvalidOperationException($"axesThatCountDown[{i}]: the descriptor declares no analog field for {axes[i]}.");
+        _downAxes = axes.Count == 0 ? null : new HashSet<HMAxis>(axes);
+        _plan = CompilePlan();
+    }
+
+    /// <summary>The profile's <c>vendorBytes</c>, already read by
+    /// <see cref="ControllerProfile"/>: what the bytes the descriptor leaves
+    /// to the vendor hold. A constant is written before the declared fields,
+    /// so one that shares its byte keeps its own bits. A value that follows
+    /// an axis is written after them and shares no byte with any. Call it
+    /// after the setters that say where the axes rest. Throws
+    /// <see cref="InvalidOperationException"/> naming the entry that does
+    /// not fit the report.</summary>
+    internal void SetVendorBytes(IReadOnlyList<VendorByte> entries)
+    {
+        _start = null;
+        _vendorWrites = Array.Empty<VendorWrite>();
+        if (entries.Count > 0)
+        {
+            int idBits = InputReportId != 0 ? 8 : 0;
+            var start = new byte[InputReportByteSize];
+            start[0] = InputReportId;
+            bool constants = false;
+            var writes = new List<VendorWrite>();
+            for (int i = 0; i < entries.Count; i++)
+            {
+                var e = entries[i];
+                int first = InputReportId != 0 ? 1 : 0;
+                if (e.Byte < first || e.Byte + e.Size > start.Length)
+                    throw new InvalidOperationException(
+                        $"vendorBytes[{i}].byte {e.Byte}: the report's own bytes are {first} to {start.Length - e.Size}{(e.Size == 2 ? " for a 16-bit value" : "")}.");
+                if (e.Axis == HMAxis.None)
+                {
+                    constants = true;
+                    start[e.Byte] = (byte)e.Values[0];
+                    if (e.Size == 2) start[e.Byte + 1] = (byte)(e.Values[0] >> 8);
+                    continue;
+                }
+                if (!AxisFields.TryGetValue(e.Axis, out var field))
+                    throw new InvalidOperationException($"vendorBytes[{i}].axis: the descriptor declares no analog field for {e.Axis}.");
+                int from = e.Byte * 8 - idBits, to = from + e.Size * 8;
+                if (DeclaredFieldIn(from, to) is { } taken)
+                    throw new InvalidOperationException($"vendorBytes[{i}].byte {e.Byte}: the descriptor's {taken} is there.");
+                double rest = RestOf(e.Axis, field);
+                int at0 = e.Values[0], at1 = e.Values[^1];
+                var (low, step) = e.Values.Length == 3 ? WireArith.Slopes(at0, e.Values[1], at1) : default;
+                writes.Add(new VendorWrite(e.Axis, e.Byte, e.Size == 2, rest, Math.Min(at0, at1), Math.Abs(at1 - at0), at1 < at0,
+                                           e.Values.Length == 3, e.Values.Length == 3 ? e.Values[1] : 0, low, step));
+            }
+            if (constants) _start = start;
+            _vendorWrites = writes.ToArray();
+        }
+        _plan = CompilePlan();
+    }
+
+    /// <summary>One entry of a profile's <c>vendorBytes</c>: the values an
+    /// axis gives it at 0 and 1, or at 0, 0.5 and 1, or, where
+    /// <see cref="Axis"/> is None, its one constant. <see cref="Byte"/>
+    /// counts the report ID, and <see cref="Size"/> is 1 or 2
+    /// bytes.</summary>
+    internal readonly record struct VendorByte(int Byte, int Size, HMAxis Axis, int[] Values);
+
+    /// <summary>What the descriptor declares between two bits of the report,
+    /// its ID left out: an axis, the hat or a button. Null where the bits
+    /// are the vendor's.</summary>
+    private string? DeclaredFieldIn(int from, int to)
+    {
+        bool In(InputField f) => f.BitOffset < to && f.BitOffset + f.BitSize > from;
+        foreach (var (key, f) in AxisFields) if (In(f)) return key.ToString();
+        if (HatSwitch is { } hat && In(hat)) return "hat";
+        if (SystemMainMenu is { } menu && In(menu)) return "System Main Menu button";
+        for (int b = 0; b < Buttons.Count; b++) if (In(Buttons[b])) return $"button {b}";
+        return null;
     }
 
     /// <summary>The value an axis takes when a consumer leaves it out: 0.5,
@@ -239,6 +343,8 @@ public class HidReportBuilder
         {
             Writes = writes,
             Keeps = Array.Exists(writes, w => w.Keep),
+            Start = _start,
+            VendorWrites = _vendorWrites,
             Combined = combined, LeftField = combined != null ? LeftTrigger : null, RightField = combined != null ? RightTrigger : null,
             RightMovesUp = rightMovesUp,
             CanonLt = canonLt, CanonRt = canonRt,
@@ -255,15 +361,15 @@ public class HidReportBuilder
             double rest = RestOf(key, field);
             int min = field.LogicalMin;
             double span = (long)field.LogicalMax - min;
-            bool upward = key == _upwardAxis;
+            bool down = key == _upwardAxis || _downAxes?.Contains(key) == true;
             if (_axisCenters != null && _axisCenters.TryGetValue(key, out int c))
             {
-                var (low, step) = upward ? WireArith.Slopes(field.LogicalMax, c, min) : WireArith.Slopes(min, c, field.LogicalMax);
+                var (low, step) = down ? WireArith.Slopes(field.LogicalMax, c, min) : WireArith.Slopes(min, c, field.LogicalMax);
                 writes[i++] = new AxisWrite(key, field, rest, min, span, false, true, c, low, step);
             }
             else
             {
-                writes[i++] = new AxisWrite(key, field, rest, min, span, !upward, false, 0, 0, 0);
+                writes[i++] = new AxisWrite(key, field, rest, min, span, !down, false, 0, 0, 0);
             }
         }
         return writes;
@@ -718,7 +824,7 @@ public class HidReportBuilder
                     }
                     fields.Add(new InputField(page, usage,
                         f.BitOffset + c * f.BitSize, f.BitSize,
-                        f.LogicalMin, f.LogicalMax, f.Constant, f.Count));
+                        f.LogicalMin, f.LogicalMax, f.Constant, f.Count, !f.Variable));
                 }
             }
             inputs.Add((r, fields));
@@ -855,19 +961,30 @@ public class HidReportBuilder
             else if (LeftTrigger == null) LeftTrigger = f;
         }
 
+        // An X or a Y that the next field names again holds still. A pad
+        // whose report is X, X, X, X, Y, as the Sega Mega Drive Mini's is,
+        // moves the last X: SDL_GameControllerDB maps left and right to a3
+        // and up and down to a4 on every such pad.
+        bool HoldsStill(int i) =>
+            InputFields[i] is { UsagePage: 0x01, Usage: 0x30 or 0x31 } f && i + 1 < InputFields.Count
+            && InputFields[i + 1] is { UsagePage: 0x01, IsConstant: false } next && next.Usage == f.Usage;
+
         // Map HID usages to semantic gamepad axes/buttons
         // This works for any standard gamepad descriptor
-        foreach (var f in InputFields)
+        for (int i = 0; i < InputFields.Count; i++)
         {
-            if (f.IsConstant) continue;
+            var f = InputFields[i];
+            if (f.IsConstant || HoldsStill(i)) continue;
 
             // Catalog every recognized ANALOG usage by HMAxis. Skip Hat
             // Switch (0x39): Hat is its own input shape with the
             // descriptor's HatSwitch field handling, not part of the
             // analog-axis encoder pass. HMAxis.Hat exists for layout
             // references (HMHatBinding.Axis) but doesn't get registered
-            // into AxisFields.
-            if ((f.UsagePage == 0x01 || f.UsagePage == 0x02)
+            // into AxisFields. An element of an array field holds the number
+            // of a usage and is no axis: the GameCube adapter declares its
+            // whole report as such an array on page 0x05.
+            if (f.UsagePage is 0x01 or 0x02 or 0x05 && !f.IsArray
                 && !(f.UsagePage == 0x01 && f.Usage == 0x39))
             {
                 var key = (HMAxis)((f.UsagePage << 8) | f.Usage);
@@ -1042,10 +1159,11 @@ public class HidReportBuilder
         uint buttonMask = 0,
         float? hatDegrees = null,
         int? hatHundredths = null,
-        ushort? hatRaw = null)
+        ushort? hatRaw = null,
+        ulong highButtons = 0)
     {
         byte[] report = new byte[InputReportByteSize];
-        BuildReportInto(report, axes, hatValue, buttonMask, hatDegrees, hatHundredths, hatRaw);
+        BuildReportInto(report, axes, hatValue, buttonMask, hatDegrees, hatHundredths, hatRaw, highButtons);
         return report;
     }
 
@@ -1072,17 +1190,18 @@ public class HidReportBuilder
         uint buttonMask = 0,
         float? hatDegrees = null,
         int? hatHundredths = null,
-        ushort? hatRaw = null)
-        => BuildReportInto(report, axes, Span<float>.Empty, hatValue, buttonMask, hatDegrees, hatHundredths, hatRaw);
+        ushort? hatRaw = null,
+        ulong highButtons = 0)
+        => BuildReportInto(report, axes, Span<float>.Empty, hatValue, buttonMask, hatDegrees, hatHundredths, hatRaw, highButtons);
 
-    /// <summary><see cref="BuildReportInto(byte[], IReadOnlyDictionary{HMAxis, float}?, int, uint, float?, int?, ushort?)"/>
+    /// <summary><see cref="BuildReportInto(byte[], IReadOnlyDictionary{HMAxis, float}?, int, uint, float?, int?, ushort?, ulong)"/>
     /// that looks each key up once a frame: a key a trigger pass reads is
     /// kept in <paramref name="kept"/> by the per-axis write that looks it
     /// up, when <paramref name="kept"/> holds its index. The caller owns
     /// the buffer, one per controller, whose frames its submit lock
     /// serializes, so the frame needs no stack buffer.</summary>
     internal void BuildReportInto(byte[] report, IReadOnlyDictionary<HMAxis, float>? axes, Span<float> kept,
-        int hatValue, uint buttonMask, float? hatDegrees, int? hatHundredths, ushort? hatRaw)
+        int hatValue, uint buttonMask, float? hatDegrees, int? hatHundredths, ushort? hatRaw, ulong highButtons = 0)
     {
         if (report == null) throw new ArgumentNullException(nameof(report));
         if (report.Length < InputReportByteSize)
@@ -1090,9 +1209,16 @@ public class HidReportBuilder
                 $"BuildReportInto: caller buffer is {report.Length} bytes, "
               + $"need {InputReportByteSize}.", nameof(report));
 
-        Array.Clear(report, 0, InputReportByteSize);
-        if (InputReportId != 0)
-            report[0] = InputReportId;
+        // A builder made other than by Parse compiles its plan here, once.
+        var plan = _plan ??= CompilePlan();
+        if (plan.Start is { } start)
+            start.CopyTo(report, 0);
+        else
+        {
+            Array.Clear(report, 0, InputReportByteSize);
+            if (InputReportId != 0)
+                report[0] = InputReportId;
+        }
 
         int idOffset = InputReportId != 0 ? 8 : 0; // Bit offset for Report ID byte
 
@@ -1114,9 +1240,7 @@ public class HidReportBuilder
         // write marked Keep keeps its lookup for the trigger passes below,
         // its value in kept and its bit in found, when kept holds its index.
         // kept[i] is read only where found has bit i, set after kept[i] is
-        // written. A builder made other than by Parse compiles its plan
-        // here, once.
-        var plan = _plan ??= CompilePlan();
+        // written.
         ulong found = 0;
         var axisWrites = plan.Writes;
         for (int i = 0; i < axisWrites.Length; i++)
@@ -1140,6 +1264,18 @@ public class HidReportBuilder
                 : w.IsCentered ? WireArith.CenteredUnit(v, w.Center, w.SlopeLow, w.SlopeStep)
                 : unchecked(w.Min + WireArith.Unit(1.0 - v, w.Span));
             WriteBits(report, w.Field.BitOffset + idOffset, w.Field.BitSize, raw);
+        }
+
+        // The vendor's own copies of an axis: a wheel's separate pedal bytes
+        // beside the one axis both share, or its 16-bit values in a report
+        // laid out as a gamepad's.
+        foreach (ref readonly var w in plan.VendorWrites.AsSpan())
+        {
+            double v = axes != null && axes.TryGetValue(w.Key, out var f) ? WireArith.Normalized(f, w.Rest) : w.Rest;
+            int raw = w.IsCentered ? WireArith.CenteredUnit(v, w.Center, w.SlopeLow, w.SlopeStep)
+                : w.Low + WireArith.Unit(w.IsDown ? 1.0 - v : v, w.Span);
+            report[w.Byte] = (byte)raw;
+            if (w.IsWide) report[w.Byte + 1] = (byte)(raw >> 8);
         }
 
         // The field both triggers move (Z on the Xbox 360 profiles), which
@@ -1268,6 +1404,13 @@ public class HidReportBuilder
         {
             int b = System.Numerics.BitOperations.TrailingZeroCount(mask);
             mask &= mask - 1;  // clear lowest set bit
+            Press(b);
+        }
+        for (; highButtons != 0; highButtons &= highButtons - 1)
+            Press(32 + System.Numerics.BitOperations.TrailingZeroCount(highButtons));
+
+        void Press(int b)
+        {
             // A -1 map entry is the explicit "this profile does not carry
             // this button" sentinel (issue #48): it fails both range checks
             // below and the bit is dropped. Sony maps use it for Share and,

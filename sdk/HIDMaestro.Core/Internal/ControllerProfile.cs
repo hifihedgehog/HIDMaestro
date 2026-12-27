@@ -258,6 +258,25 @@ public sealed class ControllerProfile
     [JsonPropertyName("axisCenters")]
     public Dictionary<string, int>? AxisCenters { get; set; }
 
+    /// <summary>v2.4.4: the descriptor-path axes whose value 0 is the high
+    /// end of their field, by axis name, because the real device counts that
+    /// way: a released pedal of most racing wheels and an idle throttle of
+    /// most flight sticks report their field's maximum. The report carries
+    /// 1 - value, and an axis a program leaves out rests at that end. Absent,
+    /// every axis grows with its value.</summary>
+    [JsonPropertyName("axesThatCountDown")]
+    public List<string>? AxesThatCountDown { get; set; }
+
+    /// <summary>v2.4.4: what a descriptor-path report holds in the bytes its
+    /// descriptor leaves to the vendor, where the real device puts more there
+    /// than zeros: a wheel's separate pedal values beside the one axis both
+    /// pedals share, the 16-bit steering and pedals of a wheel that reports
+    /// as a PlayStation 4 controller, a status byte. Each entry is a constant
+    /// or follows one of the axes. A raw report goes out as the program wrote
+    /// it.</summary>
+    [JsonPropertyName("vendorBytes")]
+    public List<VendorByteSpec>? VendorBytes { get; set; }
+
     /// <summary>Optional SDL gamepad mapping body for profiles SDL's own
     /// database does not cover.
     ///
@@ -1502,7 +1521,13 @@ public sealed class ControllerProfile
         var (centered, atEnd) = RestingAxesOf(Layout, b);
         b.SetRestingAxes(centered, atEnd);
         b.SetUpwardAxis(TiltAxisOf(Layout, AxisMap));
-        try { b.SetAxisCenters(ParseAxisCenters()); }
+        try
+        {
+            if (AxesThatCountDown != null) b.SetAxesThatCountDown(CountDownAxes());
+            b.SetAxisCenters(ParseAxisCenters());
+            // Last: an entry takes the value its axis rests at.
+            if (VendorBytes != null) b.SetVendorBytes(ParseVendorBytes());
+        }
         catch (InvalidOperationException e) { throw new InvalidOperationException($"Profile '{Id}': {e.Message}", e); }
         _cachedReportBuilder = b;
         return b;
@@ -1514,15 +1539,85 @@ public sealed class ControllerProfile
         var centers = new Dictionary<HMAxis, int>(AxisCenters.Count);
         foreach (var (name, center) in AxisCenters)
         {
-            // TryParse also reads a number and a comma list, which no axis
-            // name is.
-            if (name.Length == 0 || !char.IsLetter(name[0]) || name.Contains(',')
-                || !Enum.TryParse<HMAxis>(name, ignoreCase: true, out var axis) || axis == HMAxis.None || !Enum.IsDefined(axis))
+            var axis = AxisNamed(name);
+            if (axis == HMAxis.None)
                 throw new InvalidOperationException($"{HMLayoutValidator.Member("axisCenters", name)}: not an axis name such as X, Y, Z or Rz.");
             if (!centers.TryAdd(axis, center))
                 throw new InvalidOperationException($"{HMLayoutValidator.Member("axisCenters", name)}: the axis {axis} is named twice.");
         }
         return centers;
+    }
+
+    /// <summary>The axis a profile names, such as "X" or "Rz" in any case, or
+    /// None for anything else. TryParse also reads a number and a comma list,
+    /// which no axis name is.</summary>
+    private static HMAxis AxisNamed(string? name) =>
+        !string.IsNullOrEmpty(name) && char.IsLetter(name[0]) && !name.Contains(',')
+        && Enum.TryParse<HMAxis>(name, ignoreCase: true, out var axis) && Enum.IsDefined(axis) ? axis : HMAxis.None;
+
+    /// <summary><see cref="AxesThatCountDown"/> as axes, empty for a profile
+    /// with none. Throws <see cref="InvalidOperationException"/> naming the
+    /// entry that is no axis name or repeats one.</summary>
+    internal HMAxis[] CountDownAxes()
+    {
+        if (AxesThatCountDown is not { Count: > 0 } names) return Array.Empty<HMAxis>();
+        var axes = new HMAxis[names.Count];
+        for (int i = 0; i < axes.Length; i++)
+        {
+            axes[i] = AxisNamed(names[i]);
+            if (axes[i] == HMAxis.None)
+                throw new InvalidOperationException($"axesThatCountDown[{i}]: not an axis name such as X, Y, Z or Rz.");
+            if (Array.IndexOf(axes, axes[i]) < i)
+                throw new InvalidOperationException($"axesThatCountDown[{i}]: the axis {axes[i]} is named twice.");
+        }
+        return axes;
+    }
+
+    private HidReportBuilder.VendorByte[] ParseVendorBytes()
+    {
+        var entries = new HidReportBuilder.VendorByte[VendorBytes!.Count];
+        for (int i = 0; i < entries.Length; i++)
+        {
+            var e = VendorBytes[i];
+            string at = $"vendorBytes[{i}]";
+            if (e?.Byte is not int place) throw new InvalidOperationException($"{at}.byte: is required, the byte of the report, its ID counted as byte 0.");
+            int bits = e.Bits ?? 8;
+            if (bits is not (8 or 16)) throw new InvalidOperationException($"{at}.bits {bits}: is 8 or 16.");
+            HMAxis axis = HMAxis.None;
+            int[] values;
+            if (e.Axis == null)
+            {
+                if (e.Values != null) throw new InvalidOperationException($"{at}.values: goes with an axis. A constant is a value.");
+                if (e.Value is not int constant) throw new InvalidOperationException($"{at}.value: is required for an entry that names no axis.");
+                values = new[] { constant };
+            }
+            else
+            {
+                axis = AxisNamed(e.Axis);
+                if (axis == HMAxis.None) throw new InvalidOperationException($"{at}.axis: not an axis name such as X, Y, Z or Rz.");
+                if (e.Value != null) throw new InvalidOperationException($"{at}.value: goes with no axis. An axis has values.");
+                if (e.Values is not { Count: 2 or 3 } wire)
+                    throw new InvalidOperationException($"{at}.values: is the values at 0 and 1, or at 0, 0.5 and 1.");
+                values = wire.ToArray();
+            }
+            foreach (int v in values)
+                if (v < 0 || v >= 1 << bits)
+                    throw new InvalidOperationException($"{at}.{(e.Axis == null ? "value" : "values")}: {v} does not fit {bits} bits.");
+            entries[i] = new HidReportBuilder.VendorByte(place, bits / 8, axis, values);
+        }
+        return entries;
+    }
+
+    /// <summary>The report a program fills, as it stands until a program
+    /// writes one: every axis where it rests, no button, the hat centered,
+    /// and the profile's fixed bytes.</summary>
+    internal byte[] ReportAtRest()
+    {
+        var report = GetOrBuildReportBuilder().BuildReport();
+        if (InputDefaults != null)
+            foreach (var p in InputDefaults)
+                if ((uint)p.Byte < (uint)report.Length) report[p.Byte] = (byte)p.Value;
+        return report;
     }
 
     /// <summary>Where the descriptor's axes rest, for the fields a consumer
@@ -2307,6 +2402,40 @@ public sealed class InputBytePatch
 
     [JsonPropertyName("value")]
     public int Value { get; set; }
+}
+
+/// <summary>One entry of <see cref="ControllerProfile.VendorBytes"/>: a
+/// constant, <see cref="Value"/>, or what an <see cref="Axis"/> gives the
+/// byte, <see cref="Values"/>.</summary>
+public sealed class VendorByteSpec
+{
+    /// <summary>The byte of the report, its ID counted as byte 0 when it has
+    /// one, as <see cref="InputBytePatch.Byte"/> counts. The low byte of a
+    /// 16-bit value.</summary>
+    [JsonPropertyName("byte")]
+    public int? Byte { get; set; }
+
+    /// <summary>8, the default, or 16, the low byte first.</summary>
+    [JsonPropertyName("bits")]
+    public int? Bits { get; set; }
+
+    /// <summary>What a constant holds. The report's declared fields are
+    /// written over it, so one that shares the byte keeps its own
+    /// bits.</summary>
+    [JsonPropertyName("value")]
+    public int? Value { get; set; }
+
+    /// <summary>The axis the entry follows, by name. The descriptor declares
+    /// it, and the entry takes the value a program writes to it, or the one it
+    /// rests at.</summary>
+    [JsonPropertyName("axis")]
+    public string? Axis { get; set; }
+
+    /// <summary>The wire values at the axis's 0 and 1, or at 0, 0.5 and 1,
+    /// with a straight line between two of them: 255 and 0 for a pedal that
+    /// counts down.</summary>
+    [JsonPropertyName("values")]
+    public List<int>? Values { get; set; }
 }
 
 /// <summary>A report ID as profiles write it, "0x31" or "31", hex.</summary>

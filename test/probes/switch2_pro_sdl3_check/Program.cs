@@ -379,13 +379,14 @@ internal static class Program
 
         // Axes. Full deflection on one stick axis at a time; SDL reports
         // -32768..32767, so a full positive deflection reads well above
-        // zero and every other axis stays near center.
+        // zero and every other axis stays near center. The pad's Y grows
+        // upward, so a stick pushed up is its positive end.
         var axisNames = new[] { "leftStickX", "leftStickY", "rightStickX", "rightStickY" };
         var axisKeys = new[] { s2.Sticks[0].XAxis, s2.Sticks[0].YAxis, s2.Sticks[1].XAxis, s2.Sticks[1].YAxis };
         bool axisOk = true;
         for (int i = 0; i < axisKeys.Length; i++)
         {
-            Stage(Axis(axisKeys[i], 1f));
+            Stage(Axis(axisKeys[i], i % 2 == 0 ? 1f : 0f));
             var moved = SettleAxes(joy, nAxes);
             StageNeutral();
             SettleAxesCentered(joy, nAxes);

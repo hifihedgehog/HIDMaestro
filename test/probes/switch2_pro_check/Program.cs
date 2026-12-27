@@ -225,14 +225,17 @@ internal static class Program
         Encode(new HMGamepadState(), lx: 1.0f, ly: 0.0f);
         lxc = buf[6] | ((buf[7] & 0x0F) << 8);
         lyc = (buf[7] >> 4) | (buf[8] << 4);
-        Check("full-scale left stick reads 0x000/0xFFF at the rails",
-              lxc == 0x0FFF && lyc == 0x000, $"x=0x{lxc:X3} y=0x{lyc:X3}");
+        // The pad's Y grows upward: SDL_hidapi_switch2.c turns both sticks'
+        // Y around when it reads them, and SDL_GameControllerDB's mapping
+        // for the plain HID pad has lefty:a1~ and righty:a3~.
+        Check("the left stick full right and up reads 0xFFF/0xFFF",
+              lxc == 0x0FFF && lyc == 0x0FFF, $"x=0x{lxc:X3} y=0x{lyc:X3}");
 
         Encode(new HMGamepadState(), rx: 0.0f, ry: 1.0f);
         int rxc = buf[9] | ((buf[10] & 0x0F) << 8);
         int ryc = (buf[10] >> 4) | (buf[11] << 4);
-        Check("right stick occupies bytes 9..11 independently",
-              rxc == 0x000 && ryc == 0x0FFF, $"x=0x{rxc:X3} y=0x{ryc:X3}");
+        Check("the right stick full left and down reads 0x000/0x000 in bytes 9..11",
+              rxc == 0x000 && ryc == 0x000, $"x=0x{rxc:X3} y=0x{ryc:X3}");
 
         // The shared middle byte is the whole reason this is one field.
         // Setting one axis must not disturb the other.

@@ -151,6 +151,11 @@ internal static partial class Program
         }
 
         if (!args.Contains("teardown")) DeclaredInputReports(ctx, server);
+        if (!args.Contains("teardown"))
+        {
+            RestingInputReport(ctx, server, "logitech-g29", "080000000080FFFFFF808004");
+            RestingInputReport(ctx, server, "thrustmaster-t150", "070080FF03FF03FF03");
+        }
         if (!args.Contains("teardown")) ProtocolInputGetReport(ctx, server);
         if (!args.Contains("teardown")) LongIsoUrbs(ctx, server);
         Teardown(ctx, server);
@@ -1601,6 +1606,36 @@ internal static partial class Program
             var none = cl.ControlIn(0xA1, 0x01, 0x0107, iface, 64);
             Check("GET_REPORT(Input 0x07), which the descriptor does not declare, stalls",
                   none.Status == -32 && none.Data.Length == 0, $"status {none.Status}, {none.Data.Length} bytes");
+        }
+        finally
+        {
+            server.Unregister(device);
+            device.Dispose();
+            SharedMemoryIO.DestroyController(Index);
+        }
+    }
+
+    /// <summary>GET_REPORT(Input) on a derived device before its program
+    /// sends a frame: the device at rest, its wheel centered and its pedals
+    /// released, as the profile's report with nothing written. Zeros are a
+    /// wheel turned hard left with every pedal pressed.</summary>
+    static void RestingInputReport(HMContext ctx, UsbipServer server, string id, string want)
+    {
+        Console.WriteLine($"\n-- GET_REPORT(Input) of {id} before its first frame --");
+        var profile = ctx.GetProfile(id)!.Inner;
+        byte reportId = profile.GetOrBuildReportBuilder().InputReportId;
+        var device = new UsbipEmulatedDevice(profile, Index);
+        server.Register(device);
+        try
+        {
+            using var cl = new Client(server.Port);
+            cl.SendImport(device.BusId);
+            cl.ReadExactly(8);
+            cl.ReadExactly(312);
+            var r = cl.ControlIn(0xA1, 0x01, (ushort)(0x0100 | reportId), device.Descriptors.HidInterfaceNumber, 64);
+            string got = Convert.ToHexString(r.Data);
+            Check("it answers the device at rest", r.Status == 0 && got.StartsWith(want, StringComparison.Ordinal)
+                  && got == Convert.ToHexString(profile.ReportAtRest()), $"status {r.Status}, {got}, and {want}");
         }
         finally
         {

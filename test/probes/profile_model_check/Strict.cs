@@ -683,6 +683,21 @@ internal static class Strict
             o["axisCenters"]!.AsObject()["X.Y"] = 127;
             return o.ToJsonString();
         }, "$.axisCenters['X.Y']");
+        Add("an axesThatCountDown entry the descriptor lacks", "logitech-g29", o =>
+        {
+            o["axesThatCountDown"]!.AsArray().Add("Slider");
+            return o.ToJsonString();
+        }, "$.axesThatCountDown[3]");
+        Add("a vendorBytes entry past the report", "logitech-g29", o =>
+        {
+            o["vendorBytes"]![1]!["byte"] = 40;
+            return o.ToJsonString();
+        }, "$.vendorBytes[1].byte");
+        Add("a vendorBytes entry with a key that is none", "logitech-g29", o =>
+        {
+            o["vendorBytes"]![0]!.AsObject()["mask"] = 3;
+            return o.ToJsonString();
+        }, "$.vendorBytes[0].mask");
         // A profile with no descriptor still has its extended reports
         // checked: HMOutputEncoder encodes its extendedOutputReport. At
         // 17e98e16 the load skipped every device check without a descriptor.

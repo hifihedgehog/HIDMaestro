@@ -233,7 +233,8 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
     private readonly Dictionary<byte, Queue<uint>> _pendingInterruptIn = new();
     // The latest report of each input report the descriptor declares, for
     // GET_REPORT(Input), copied in place: a report never sent reads as its
-    // ID and zeros. _inputSlot maps a report ID to its slot, -1 for one the
+    // ID and zeros, and the one a derived device's program fills as the
+    // device at rest. _inputSlot maps a report ID to its slot, -1 for one the
     // descriptor does not declare. Guarded by _hidLock.
     private readonly byte[][] _inputReports;
     private readonly int[] _inputReportLength;
@@ -534,6 +535,13 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
             _inputReportLength[r] = Math.Clamp(declared[r].ByteSize, 1, _reportCapacity);
             _inputSlot[declared[r].Id] = r;
         }
+        // Until its first frame a derived device is at rest. Zeros would put
+        // its sticks in a corner and press the pedals of a wheel that counts
+        // them down.
+        if (_derived && profile.Protocol == null && _builder.AxisFields.Count > 0
+            && _inputSlot[_builder.InputReportId] is int layoutSlot and >= 0
+            && _inputReportLength[layoutSlot] == _builder.InputReportByteSize)
+            profile.ReportAtRest().CopyTo(_inputReports[layoutSlot], 0);
         if (_pidCandidate != null && PidStateInput.Find(profile.GetOrBuildReportMap()) is { } pidState
             && _inputSlot[pidState.ReportId] is int stateSlot and >= 0)
         {

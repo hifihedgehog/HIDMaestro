@@ -187,7 +187,68 @@
       "additionalProperties": {
         "type": "integer"
       },
-      "description": "The wire value a descriptor-path axis carries at 0.5, by axis name (X, Y, Z, Rz and the other HMAxis names), for a device whose hosts read its sticks at rest somewhere other than the field's midpoint. Each value lies inside its field's logical range. The field runs from its logical minimum at 0 through the center at 0.5 to its logical maximum at 1, each half on its own slope, rounded once as a distance from the center. An axis named here rests at its center when a program leaves it unwritten. The two Luna profiles set it, because SDL reads a Luna stick byte of exactly 0x7F as zero, and so do six Logitech wheels whose accelerator and brake share one axis, which a real wheel holds at 0x7F with both pedals up."
+      "description": "The wire value a descriptor-path axis carries at 0.5, by axis name (X, Y, Z, Rz and the other HMAxis names), for a device whose hosts read its sticks at rest somewhere other than the field's midpoint. Each value lies inside its field's logical range. The field runs from its logical minimum at 0 through the center at 0.5 to its logical maximum at 1, each half on its own slope, rounded once as a distance from the center. An axis named here rests at its center when a program leaves it unwritten. The two Luna profiles set it, because SDL reads a Luna stick byte of exactly 0x7F as zero, and so do seven Logitech wheels whose accelerator and brake share one axis, which a real wheel holds at 0x7F with both pedals up, three wheels in PlayStation 4 mode, whose unused right stick stays at 0x80, and three mini console pads."
+    },
+    "axesThatCountDown": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true,
+      "description": "The descriptor-path axes whose value 0 is the high end of their field, by axis name (X, Y, Z, Rz and the other HMAxis names), because the real device counts that way. The report carries 1 - value, so a program writes 0 for released and 1 for pressed on every device, and an axis it leaves out rests at the high end. The pedals of most racing wheels and the throttle of most flight sticks are in it. Each name is an axis the descriptor declares, named once. A raw report goes out as the program wrote it."
+    },
+    "vendorBytes": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "object",
+        "required": [
+          "byte"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "byte": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The byte of the report, its ID counted as byte 0 when it has one, as inputDefaults counts. The low byte of a 16-bit value."
+          },
+          "bits": {
+            "type": "integer",
+            "enum": [
+              8,
+              16
+            ],
+            "description": "8, the default, or 16, the low byte first."
+          },
+          "value": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535,
+            "description": "A constant, for an entry with no axis. The declared fields are written over it, so one that shares the byte keeps its own bits."
+          },
+          "axis": {
+            "type": "string",
+            "description": "The axis the entry follows, by name. The descriptor declares it."
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 65535
+            },
+            "minItems": 2,
+            "maxItems": 3,
+            "description": "The wire values at the axis's 0 and 1, or at 0, 0.5 and 1, with a straight line between two of them: 255 and 0 for a pedal that counts down."
+          }
+        }
+      },
+      "description": "What a descriptor-path report holds in the bytes its descriptor leaves to the vendor, where the real device puts more there than zeros: { byte, value } for a constant, { byte, axis, values } for a value that follows an axis, with bits 16 for a two-byte one. The seven Logitech wheels whose pedals share one axis send each pedal's own value there too, and the wheels that report as a PlayStation 4 controller their 16-bit steering and pedals. An entry with an axis shares no byte with a declared field. A raw report goes out as the program wrote it."
     },
     "sdlMapping": {
       "type": [

@@ -79,6 +79,9 @@ internal static class Program
     // its report map gained the Edge's fixed bytes 49 to 52 as constants
     // (the USB Sony profiles send that report from the start): with --bytes
     // before and after, each report differs only in byte 49, 0x00 to 0x80.
+    // In v2.4.4 the six Switch 2 Pro input rows were regenerated when both
+    // sticks' Y was turned to grow upward as the pad's does: with --bytes
+    // before and after, each report differs only in the two Y values.
     static readonly string[] Goldens =
     {
         "golden dualsense in 0 728BEC8461DD20621FBC713B28165DAD10DBB0722B6362B707CB35E3DDA1949D",
@@ -167,12 +170,12 @@ internal static class Program
         "golden steam-deck-composite in 0 DD18B466F0CDA79A5653E6F300535227F1CC59AB474ACDFE50502702A9B4FE5A",
         "golden steam-deck-composite in 1 8FD14BB08E57ADEAD765AA2ABC6CE808EEFD05C6764806C549509A433CD2B446",
         "golden steam-deck-composite in 2 A7A493DA9D0FC8EEF3B44C303E40CB911231B38C7BE2FD9127319A08F394584B",
-        "golden switch2-pro-controller in 0 0A5F70A8AB3065F9A3BE2F6AF739BB5E1191210005591FEF7DA3327FE4C919EB",
-        "golden switch2-pro-controller in 1 2E99685BD96B43AE6A312F91DCFDBBDA4AF2FBFAC662F25A15FE7256A415A8C0",
-        "golden switch2-pro-controller in 2 FF6EAF68724CBACD1E31A1AB8A60D7F2120E24F6B122EA9A669322CEFCB3F7D1",
-        "golden switch2-pro-controller-composite in 0 0A5F70A8AB3065F9A3BE2F6AF739BB5E1191210005591FEF7DA3327FE4C919EB",
-        "golden switch2-pro-controller-composite in 1 2E99685BD96B43AE6A312F91DCFDBBDA4AF2FBFAC662F25A15FE7256A415A8C0",
-        "golden switch2-pro-controller-composite in 2 FF6EAF68724CBACD1E31A1AB8A60D7F2120E24F6B122EA9A669322CEFCB3F7D1",
+        "golden switch2-pro-controller in 0 06742DC337AA16D162ED0A1A8CC26E2E548486E8FFB4BCE5CA473434204506C2",
+        "golden switch2-pro-controller in 1 A5F10069CB19C228BC93483BA658AEDF44E387942E36ECB70D21534D5EF17219",
+        "golden switch2-pro-controller in 2 024BBBC6F4B834D9F1DE5EEA901D0881AB7DE26A8AF28CEC6ED9C0958E3284C3",
+        "golden switch2-pro-controller-composite in 0 06742DC337AA16D162ED0A1A8CC26E2E548486E8FFB4BCE5CA473434204506C2",
+        "golden switch2-pro-controller-composite in 1 A5F10069CB19C228BC93483BA658AEDF44E387942E36ECB70D21534D5EF17219",
+        "golden switch2-pro-controller-composite in 2 024BBBC6F4B834D9F1DE5EEA901D0881AB7DE26A8AF28CEC6ED9C0958E3284C3",
         "golden gamecube-adapter in 0 FD49E43C4ED431F875514EF5648BD6E5C18F0915F61E9F681351DFEA603FF707",
         "golden gamecube-adapter in 1 25A0E779F33C7EF1153A29B883FCED2C24940C916937E102225F328ED4089952",
         "golden gamecube-adapter in 2 038951E8CFD66DC74D4EC568AA7451F8E27DF5DD7369AC63BC4817FC6E4CB2CE",

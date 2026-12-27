@@ -71,16 +71,22 @@ internal static class Program
 
         // SideWinder Slider: bit 40 (byte 6 with the RID prefix at byte 0),
         // 7 bits, range [0..127].
-        WireCheck(ctx, "sidewinder-force-feedback-2", HMAxis.Slider, 1.0f,  6, 0x7F);
+        // The throttle counts down, 127 idle and 0 full.
+        WireCheck(ctx, "sidewinder-force-feedback-2", HMAxis.Slider, 1.0f,  6, 0x00);
         // 0.5 x 127 is 63.5, which rounds half to even to 64 (decision (a) of
         // the data-driven design). Truncation wrote 0x3F until v2.0.0.
         WireCheck(ctx, "sidewinder-force-feedback-2", HMAxis.Slider, 0.5f,  6, 0x40);
-        WireCheck(ctx, "sidewinder-force-feedback-2", HMAxis.Slider, 0.0f,  6, 0x00);
+        WireCheck(ctx, "sidewinder-force-feedback-2", HMAxis.Slider, 0.0f,  6, 0x7F);
 
-        // G29 has report ID = 0x00 (no RID prefix). 8-bit pedals at bits 48/56/64.
-        WireCheck(ctx, "logitech-g29", HMAxis.Z,  1.0f, 6, 0xFF);
-        WireCheck(ctx, "logitech-g29", HMAxis.Rz, 1.0f, 7, 0xFF);
-        WireCheck(ctx, "logitech-g29", HMAxis.Y,  1.0f, 8, 0xFF);
+        // G29 has report ID = 0x00 (no RID prefix). 8-bit pedals at bits
+        // 48/56/64, 255 released and 0 pressed.
+        WireCheck(ctx, "logitech-g29", HMAxis.Z,  1.0f, 6, 0x00);
+        WireCheck(ctx, "logitech-g29", HMAxis.Rz, 1.0f, 7, 0x00);
+        WireCheck(ctx, "logitech-g29", HMAxis.Y,  1.0f, 8, 0x00);
+        WireCheck(ctx, "logitech-g29", HMAxis.Z,  0.0f, 6, 0xFF);
+        // The X52's mini stick, two 4-bit Game Controls fields in one byte.
+        WireCheck(ctx, "saitek-x52", HMAxis.MoveRightLeft, 1.0f, 13, 0x8F);
+        WireCheck(ctx, "saitek-x52", HMAxis.MoveUpDown,    1.0f, 13, 0xF8);
 
         // ── Phase 3: Builder round-trip (HOTAS shape via AddAxis) ─────────
         Console.WriteLine("\n-- Builder round-trip --");
@@ -141,7 +147,7 @@ internal static class Program
             Check($"{id} loaded + deployable", false);
             return;
         }
-        var rb = HidReportBuilder.Parse(p.GetDescriptorBytes()!);
+        var rb = p.Inner.GetOrBuildReportBuilder();
         Check($"{id} AvailableAxes count = {expected.Length}",
               p.AvailableAxes.Count == expected.Length,
               $"got [{string.Join(",", p.AvailableAxes)}]");
@@ -158,7 +164,7 @@ internal static class Program
             Check($"{id} {axis}={val:F2}", false, "(profile not deployable)");
             return;
         }
-        var rb = HidReportBuilder.Parse(p.GetDescriptorBytes()!);
+        var rb = p.Inner.GetOrBuildReportBuilder();
         if (!rb.AxisFields.ContainsKey(axis))
         {
             Check($"{id} {axis}={val:F2}", false, "(axis not declared in descriptor)");

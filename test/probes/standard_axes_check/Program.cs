@@ -191,7 +191,50 @@ internal static class Program
             catch (Exception e) { Check($"{id}: ran without throwing", false, e.Message); }
             finally { c?.Dispose(); }
         }
+        WholeReports(ctx, backend);
         try { HMContext.RemoveAllVirtualControllers(preserveInstall: true); } catch { }
+    }
+
+    /// <summary>Controls.OnTheWire, submitted to a device on the backend and
+    /// read back from its HID interface byte for byte.</summary>
+    static void WholeReports(HMContext ctx, HMBackend backend)
+    {
+        foreach (var device in Controls.Lines(Controls.OnTheWire).Select(l => l.Split(' ', 3, StringSplitOptions.RemoveEmptyEntries)).GroupBy(l => l[0]))
+        {
+            var p = ctx.GetProfile(device.Key)!;
+            Console.WriteLine($"\n  {p.Id} on {backend}");
+            var pre = Present(p.VendorId, p.ProductId);
+            HMController? c = null;
+            try
+            {
+                c = ctx.CreateController(p, null, backend);
+                var dev = WaitForNew(p.VendorId, p.ProductId, pre, 15000);
+                Check($"{p.Id}: the HID interface appears", dev != null);
+                if (dev == null) continue;
+                using var rd = new HidReader(dev.DevicePath, Math.Max((int)dev.InputReportByteLength, 64));
+                Check($"{p.Id}: the interface opens for reading", rd.IsOpen, rd.OpenError);
+                if (!rd.IsOpen) continue;
+                foreach (var line in device)
+                {
+                    var st = new HMGamepadState();
+                    foreach (var a in line[1] == "-" ? Array.Empty<string[]>() : line[1].Split(',').Select(a => a.Split('=')).ToArray())
+                        if (a[0] == "high") st.HighButtons = ulong.Parse(a[1]);
+                        else (st.Axes ??= new())[Enum.Parse<HMAxis>(a[0])] = float.Parse(a[1], System.Globalization.CultureInfo.InvariantCulture);
+                    string want = line[2].Trim().Replace(" ", ""), last = "none";
+                    bool seen = false;
+                    var sw = Stopwatch.StartNew();
+                    while (!seen && sw.ElapsedMilliseconds < 4000)
+                    {
+                        c.SubmitState(st);
+                        // A HID read of a device without report IDs puts a 0 first.
+                        if (rd.Read(60) is { } r) seen = (last = Convert.ToHexString(r.AsSpan(1, want.Length / 2))) == want;
+                    }
+                    Check($"{p.Id}: {(line[1] == "-" ? "nothing pressed" : line[1])} reads back as the real one's report", seen, seen ? want : $"{last}, not {want}");
+                }
+            }
+            catch (Exception e) { Check($"{p.Id}: ran without throwing", false, e.Message); }
+            finally { c?.Dispose(); }
+        }
     }
 
     static long ReadBits(byte[] r, int bit, int count)
