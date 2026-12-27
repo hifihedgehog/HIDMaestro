@@ -144,7 +144,7 @@ On USB/IP Windows' own drivers bind the device as they bind the real one, and th
 
 - hidapi names USB as the bus of the 199 USB profiles since 2.4.4. The UMDF2 node is root-enumerated, or for a mouse since 2.4.3 a software device, so the SDK gives it one compatible ID that contains `USB` and that no INF matches. hidapi looks for that text in the parent's compatible IDs (`hid_internal_detect_bus_type`). Through 2.4.3 it named no bus for them. SDL reports those pads as USB with and without it.
 
-- Windows.Gaming.Input shows the profile's product name for 92 profiles. The SDK gives the UMDF2 HID child that name, where a USB device's child keeps Windows' own description.
+- Windows.Gaming.Input shows Windows' own name of the HID device, "HID-compliant game controller" for a game pad, for every profile that sets no `hidDeviceDescription`, as for a USB device. Through 2.4.3 the SDK gave the UMDF2 HID child the profile's product name, and 92 profiles read that.
 
 - The ten Xbox 360 profiles read HID version 0100 and XInput revision 0110. On USB/IP xusb22 makes the HID device, with version 0000, the revision of the pad's own descriptor and xusb22.inf's name.
 
