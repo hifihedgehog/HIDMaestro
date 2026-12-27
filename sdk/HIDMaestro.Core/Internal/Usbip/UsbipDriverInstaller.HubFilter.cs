@@ -54,7 +54,8 @@ internal static partial class UsbipDriverInstaller
 
     /// <summary>The driver object names of the two filters a hub's stack can
     /// show: usbip-win2's own install, and HIDMaestro's.</summary>
-    private const string VendorHubFilterDriver = @"\Driver\usbip2_filter";
+    private const string VendorHubFilterService = "usbip2_filter";
+    private const string VendorHubFilterDriver = @"\Driver\" + VendorHubFilterService;
     private const string OwnHubFilterDriver = @"\Driver\" + HubFilterService;
 
     /// <summary>SHA-256 of the pinned usbip2_filter.sys for this machine's
@@ -454,16 +455,16 @@ internal static partial class UsbipDriverInstaller
         string[] stack = GetStackProperty(hub);
         string[] upper = GetMultiSz(hub, CM_DRP_UPPERFILTERS);
         bool listed = Array.Exists(upper, IsOwnFilter);
-        bool vendorLoaded = Array.Exists(stack, d => d.Equals(VendorHubFilterDriver, StringComparison.OrdinalIgnoreCase));
+        bool vendorLoaded = Array.Exists(stack, IsVendorFilterDriver);
         bool ownLoaded = Array.Exists(stack, IsOwnFilterDriver);
 
-        if (vendorLoaded || HubFilterFailed())
+        if ((vendorLoaded && VendorHubFilterIsPinned()) || HubFilterFailed())
         {
-            // usbip-win2's own install serves this hub, or HIDMaestro's
-            // filter failed on it before. A second filter of the same code
-            // would send each request to the host controller twice, so
-            // HIDMaestro's leaves the list either way, and a hub that runs it
-            // lets it go at its next start.
+            // usbip-win2's own install of this release serves the hub, or
+            // HIDMaestro's filter failed on it before. A second filter of
+            // the same code would send each request to the host controller
+            // twice, so HIDMaestro's leaves the list either way, and a hub
+            // that runs it lets it go at its next start.
             if (listed)
             {
                 string[] rest = Array.FindAll(upper, f => !IsOwnFilter(f));
@@ -474,11 +475,21 @@ internal static partial class UsbipDriverInstaller
             return vendorLoaded ? HubFilterState.Loaded : HubFilterState.Failed;
         }
 
+        // A setup of an earlier usbip-win2 release leaves its filter on every
+        // USB 3 root hub, this one among them, after the host controller has
+        // moved to the pinned release. That filter's bus time counts the
+        // calls for it (query_interface.cpp at 0.9.7.7), and this release's
+        // host controller does not read what it says of the interfaces
+        // Windows selects. HIDMaestro's runs beside it. Windows puts it
+        // underneath, where it answers the bus time first, and the earlier
+        // one takes an answer that succeeds as it is.
+        HubFilterState unserved = vendorLoaded ? HubFilterState.Loaded : HubFilterState.Unavailable;
+
         // The filter goes only over the host controller release it ships
         // with. An older usbip2_ude reads the filter's markers in its own
         // form (docs/INTERNALS.md, Composite Stream State Without
         // SET_INTERFACE), and every installer that puts one there adds
-        // usbip-win2's own filter, which the branch above keeps.
+        // usbip-win2's own filter of that release, which stays alone there.
         if (!IsPinnedPackage(GetStringProperty(controller, DEVPKEY_Device_DriverInfPath) ?? ""))
         {
             if (listed)
@@ -488,11 +499,11 @@ internal static partial class UsbipDriverInstaller
                 int cr = CM_Set_DevNode_Registry_PropertyW(hub, CM_DRP_UPPERFILTERS, rest.Length == 0 ? null : restValue, rest.Length == 0 ? 0u : (uint)restValue.Length, 0);
                 DeviceOrchestrator.LogDiag($"UsbipDriverInstaller: {id}'s host controller runs another usbip-win2 release; HIDMaestro's filter left its UpperFilters (CR {cr}).");
             }
-            return HubFilterState.Unavailable;
+            return unserved;
         }
 
         var service = EnsureHubFilterService();
-        if (service == HubFilterServiceState.Unavailable) return HubFilterState.Unavailable;
+        if (service == HubFilterServiceState.Unavailable) return unserved;
         if (ownLoaded && service == HubFilterServiceState.Current && listed) return HubFilterState.Loaded;
 
         if (!listed)
@@ -550,6 +561,15 @@ internal static partial class UsbipDriverInstaller
     private static bool IsOwnFilter(string service) => service.Equals(HubFilterService, StringComparison.OrdinalIgnoreCase);
 
     private static bool IsOwnFilterDriver(string driver) => driver.Equals(OwnHubFilterDriver, StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsVendorFilterDriver(string driver) => driver.Equals(VendorHubFilterDriver, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>True when usbip-win2's own filter service loads the pinned
+    /// release's file. Its INF leaves the file in the driver store, and the
+    /// service names it there.</summary>
+    private static bool VendorHubFilterIsPinned() =>
+        InstalledImagePath(VendorHubFilterService) is { } image && File.Exists(image)
+        && Sha256Of(image).Equals(PinnedHubFilterHash(), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The problem codes a hub shows when a driver in its stack
     /// failed: its image did not load, was blocked or is unsigned, its

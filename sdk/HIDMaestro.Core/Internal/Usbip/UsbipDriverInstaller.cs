@@ -781,11 +781,17 @@ internal static partial class UsbipDriverInstaller
 
     /// <summary>Full path of the usbip2_ude.sys the service is set to load,
     /// or null when the service does not exist.</summary>
-    internal static string? InstalledUdeImagePath()
+    internal static string? InstalledUdeImagePath() => InstalledImagePath("usbip2_ude");
+
+    /// <summary>Full path of the image the driver service
+    /// <paramref name="service"/> is set to load, or null when the service
+    /// does not exist. An INF that leaves its image in the driver store has
+    /// the service load it from there.</summary>
+    private static string? InstalledImagePath(string service)
     {
         try
         {
-            using var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\usbip2_ude");
+            using var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\{service}");
             if (k?.GetValue("ImagePath") is not string image || image.Length == 0) return null;
             string windir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
             const string sysroot = @"\SystemRoot\";
