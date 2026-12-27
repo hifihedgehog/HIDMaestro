@@ -176,9 +176,11 @@ internal static class XusbAnswers
 
     /// <summary>The revision a pad's capabilities give, the version number
     /// of its USB device: the block's, or the XUSB model's default.</summary>
-    internal static ushort? RevisionOf(XInputSpec? x) =>
-        x?.Capabilities?.Revision is { } own
-            ? XInputPresentation.ParseId(own, "$.xinput.capabilities.revision", "revision") : Model.Revision;
+    internal static ushort? RevisionOf(XInputSpec? x) => OwnRevisionOf(x) ?? Model.Revision;
+
+    /// <summary>The revision the block itself names, or null.</summary>
+    internal static ushort? OwnRevisionOf(XInputSpec? x) =>
+        x?.Capabilities?.Revision is { } own ? XInputPresentation.ParseId(own, "$.xinput.capabilities.revision", "revision") : null;
 
     /// <summary>The blob for <paramref name="profile"/> at transport index
     /// <paramref name="controllerIndex"/>, or null for a profile whose

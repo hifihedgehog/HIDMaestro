@@ -355,7 +355,7 @@
             },
             "revision": {
               "type": "string",
-              "description": "The device revision, hex: a wired pad's bcdDevice, or the revision a wireless pad gives its receiver, as xusb22 reports it. XInputGetCapabilitiesEx returns it, and SDL's XInput driver puts it in the pad's GUID. Default 0x0114, the retail wired pad's."
+              "description": "The device revision, hex: a wired pad's bcdDevice, or the revision a wireless pad gives its receiver, as xusb22 reports it. XInputGetCapabilitiesEx returns it, and SDL's XInput driver puts it in the pad's GUID. On the USB/IP backend Windows takes it from the pad's device descriptor, and only the low byte of a wireless pad's. Default 0x0114, the retail wired pad's."
             }
           },
           "description": "The IDs, flags and revision of the 36-byte GET_CAPABILITIES reply, when they differ from the HID child's, the block's and the wired pad's."

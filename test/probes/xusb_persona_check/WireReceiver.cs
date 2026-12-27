@@ -125,6 +125,39 @@ internal static unsafe partial class Program
             device.Dispose();
             SharedMemoryIO.DestroyController(At);
         }
+        WireRevision(server, WithRevision(p, "0x0012"), At);
+    }
+
+    /// <summary>A wireless pad whose profile names a revision gives it to
+    /// the receiver, whose own version number stays.</summary>
+    static void WireRevision(UsbipServer server, ControllerProfile p, int at)
+    {
+        Console.WriteLine("\n-- a revision a profile names --");
+        using var device = new UsbipEmulatedDevice(p, at);
+        server.Register(device);
+        try
+        {
+            using var cl = new Client(server.Port, at);
+            cl.SendImport(device.BusId);
+            _ = cl.ReadExactly(8);
+            var imported = cl.ReadExactly(312);
+            cl.ControlOut(0x00, 0x09, 1, 0, Array.Empty<byte>());
+            _ = ReadIn(cl, 1);
+            var link = ReadIn(cl, 1);
+            _ = ReadIn(cl, 1);
+            Out(cl, 1, new byte[] { 0x08, 0x00, 0x0F, 0xC0, 0, 0, 0, 0, 0, 0, 0, 0 });
+            _ = ReadIn(cl, 1);
+            var again = ReadIn(cl, 1);
+            Check("0x0012 is byte 15 of the link control packet at the start and on a request, and the receiver stays 0x0100",
+                  link.Length == 29 && link[15] == 0x12 && again.AsSpan().SequenceEqual(link) && BinaryPrimitives.ReadUInt16BigEndian(imported.AsSpan(304)) == 0x0100,
+                  $"{Hex(link)} {Hex(again)} {Hex(imported.AsSpan(300, 6))}");
+        }
+        catch (Exception e) { Check("the revision's wire part ran to its end", false, e.ToString()); }
+        finally
+        {
+            server.Unregister(device);
+            SharedMemoryIO.DestroyController(at);
+        }
     }
 
     /// <summary>One interrupt IN read on endpoint <paramref name="ep"/>,

@@ -503,17 +503,18 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
         {
             string? serial = Descriptors.SerialString;
             byte subType = presentation.SubType;
+            ushort? revision = XusbAnswers.OwnRevisionOf(XInputPresentation.Resolve(profile).Spec);
             bool replies = false;
             _ruleReplies = new byte[function.OutputPackets.Length][][];
             for (int r = 0; r < _ruleReplies.Length; r++)
             {
                 var messages = function.OutputPackets[r].Replies;
                 _ruleReplies[r] = new byte[messages.Length][];
-                for (int m = 0; m < messages.Length; m++) _ruleReplies[r][m] = XusbFunction.Bytes(messages[m], serial, subType);
+                for (int m = 0; m < messages.Length; m++) _ruleReplies[r][m] = XusbFunction.Bytes(messages[m], serial, subType, revision);
                 replies |= messages.Length > 0;
             }
             _startMessages = new byte[function.StartMessages.Length][];
-            for (int m = 0; m < _startMessages.Length; m++) _startMessages[m] = XusbFunction.Bytes(function.StartMessages[m], serial, subType);
+            for (int m = 0; m < _startMessages.Length; m++) _startMessages[m] = XusbFunction.Bytes(function.StartMessages[m], serial, subType, revision);
             if (_startMessages.Length > 0 || replies)
             {
                 _messages = new Queue<byte[]>?[16];

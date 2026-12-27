@@ -87,6 +87,16 @@ internal static unsafe partial class Program
 
     static string Hex(ReadOnlySpan<byte> b) => Convert.ToHexString(b);
 
+    /// <summary>A copy of <paramref name="p"/> whose
+    /// <c>xinput.capabilities.revision</c> is
+    /// <paramref name="revision"/>.</summary>
+    static ControllerProfile WithRevision(ControllerProfile p, string revision)
+    {
+        var own = p.Clone();
+        (own.XInput!.Capabilities ??= new XInputCapabilitiesSpec()).Revision = revision;
+        return own;
+    }
+
     static int Main(string[] args)
     {
         // Before any SDK type loads: the device then logs each control
@@ -199,8 +209,8 @@ internal static unsafe partial class Program
               && m.ConfigurationDescriptor.AsSpan().SequenceEqual(RetailConfiguration), Hex(m.ConfigurationDescriptor));
         Check("the model's strings are the retail pad's: 1 the manufacturer, 2 the product, 4 the security interface's",
               m.Strings.Count == 3 && m.Strings[1] == RetailManufacturer && m.Strings[2] == RetailProduct && m.Strings[4] == RetailSecurity);
-        Check("the model writes the VID and PID at device bytes 8 and 10, the subtype at configuration byte 22",
-              m.Fields.SequenceEqual(new[] { ("device", 8, "vid"), ("device", 10, "pid"), ("configuration", 22, "subType") }));
+        Check("the model writes the VID, the PID and the revision at device bytes 8, 10 and 12, the subtype at configuration byte 22",
+              m.Fields.SequenceEqual(new[] { ("device", 8, "vid"), ("device", 10, "pid"), ("device", 12, "capabilities.revision"), ("configuration", 22, "subType") }));
         Check("configuration byte 22 is byte 4 of the XUSB interface descriptor ([MS-XUSBI] 2.2.4.5)",
               RetailConfiguration[18] == 0x11 && RetailConfiguration[19] == 0x21 && RetailConfiguration[9 + 1] == 0x04 && RetailConfiguration[9 + 6] == 0x5D);
 
@@ -242,6 +252,17 @@ internal static unsafe partial class Program
             }
             catch (Exception e) { why = $"{e.GetType().Name}: {e.Message}"; }
             Check($"{id}: the XUSB function, {(p.Connection == "wireless-adapter" ? "the receiver 045E:0719" : $"{p.VendorId:X4}:{p.ProductId:X4}")}, subtype 0x{subType:X2} as the UMDF2 companion answers", why.Length == 0, why);
+        }
+
+        Console.WriteLine("\n-- a revision a profile names is the pad's on USB/IP too --");
+        {
+            var own = WithRevision(catalog.Single(x => x.Id == ProfileId), "0x0107");
+            var want = (byte[])RetailDevice.Clone();
+            want[12] = 0x07;
+            var set = new UsbDescriptorSet(own);
+            Check("0x0107 on a wired pad: device bytes 12 and 13, and nothing else in its descriptors",
+                  set.DeviceDescriptor.AsSpan().SequenceEqual(want) && set.ConfigurationDescriptor.AsSpan().SequenceEqual(new UsbDescriptorSet(catalog.Single(x => x.Id == ProfileId)).ConfigurationDescriptor)
+                  && XusbAnswers.RevisionOf(own.XInput) == 0x0107, Hex(set.DeviceDescriptor));
         }
 
         Console.WriteLine("\n-- the 20-byte report reads in XInput as the companion's state --");

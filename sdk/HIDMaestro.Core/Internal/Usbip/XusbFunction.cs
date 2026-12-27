@@ -32,15 +32,20 @@ internal static class XusbFunction
         ["subType"] = 1,
         ["information.vid"] = 2,
         ["information.pid"] = 2,
+        ["capabilities.revision"] = 2,
     };
 
     /// <summary>The values a message's <c>fields</c> can name, with their
     /// width. <c>serialHex</c> is the last eight hex digits of the device's
-    /// serial as four bytes in the order they are written.</summary>
+    /// serial as four bytes in the order they are written.
+    /// <c>capabilities.revision</c> is the low byte of the revision the
+    /// profile names, the one byte xusb22 reads from a wireless pad. A
+    /// profile that names none leaves the message's own.</summary>
     internal static readonly IReadOnlyDictionary<string, int> MessageValueWidths = new Dictionary<string, int>(StringComparer.Ordinal)
     {
         ["serialHex"] = 4,
         ["subType"] = 1,
+        ["capabilities.revision"] = 1,
     };
 
     /// <summary>A message the device sends on an IN endpoint: its bytes, and
@@ -383,6 +388,7 @@ internal static class XusbFunction
         "subType" => subType(),
         "information.vid" => spec?.Information?.Vid is { } iv ? XInputPresentation.ParseId(iv, "$.xinput.information.vid") : profile.VendorId,
         "information.pid" => spec?.Information?.Pid is { } ip ? XInputPresentation.ParseId(ip, "$.xinput.information.pid") : profile.ProductId,
+        "capabilities.revision" => XusbAnswers.RevisionOf(spec) ?? throw new InvalidOperationException("The XUSB model gives no default revision."),
         _ => throw new InvalidOperationException($"The XUSB function names the value \"{value}\", which has no source."),
     };
 
@@ -406,12 +412,13 @@ internal static class XusbFunction
 
     /// <summary>The bytes of <paramref name="m"/> for one device: its serial
     /// and the profile's subtype written at the message's fields.</summary>
-    internal static byte[] Bytes(Message m, string? serial, byte subType)
+    internal static byte[] Bytes(Message m, string? serial, byte subType, ushort? revision = null)
     {
         var b = (byte[])m.Template.Clone();
         foreach (var (at, value) in m.Fields)
         {
             if (value == "subType") { b[at] = subType; continue; }
+            if (value == "capabilities.revision") { if (revision is { } own) b[at] = (byte)own; continue; }
             // serialHex: the last eight hex digits of the serial, in the
             // order they are written, as four bytes. A serial with fewer
             // hex digits at its end leaves the template's bytes before them.
