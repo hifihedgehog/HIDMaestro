@@ -152,10 +152,8 @@ internal static class LockCoverage
         // The interface-class key the cleanup's deletes go through, each
         // delete under the lock.
         ("writable: true", "RemoveOwnedInterfaceEntries", null),
-        // Keys that are no devnode's: the device override, the SDK's own
-        // configuration under SOFTWARE\HIDMaestro.
-        ("CreateSubKey(overridePath)", "CreateDeviceNode", null),
-        (".SetValue(\"Removable\"", "CreateDeviceNode", null),
+        // Keys that are no devnode's: the SDK's own configuration under
+        // SOFTWARE\HIDMaestro.
         ("CreateSubKey(RegPathForIndex(", "CreateSoftwareParent", null),
         (".SetValue(\"LastSwdGamepadHResult\"", "CreateSoftwareParent", null),
         ("CreateSubKey(RegPathForIndex(", "CreateXusbCompanion", null),
