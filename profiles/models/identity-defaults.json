@@ -1,5 +1,5 @@
 {
-  "comment": "Identity defaults: what a profile with no keys of its own in a model group, and no deviceModelFrom, takes from its identity. Each entry is written from the gate it replaces in the code of 9bd6279, and its match names no more than that gate tested. The first entry that matches wins. No catalog profile takes a group from here: each carries its own keys, names its model or has nothing in the group, and switch-pro, switch-pro-usb and dualshock-3-full are their own identities' models. A profile made outside the catalog, by HMProfileBuilder, by HMDeviceExtractor or in a user's JSON, keeps through these entries the behavior its identity got from that code.",
+  "comment": "Identity defaults: what a profile with no keys of its own in a model group, and no deviceModelFrom, takes from its identity. Each entry is written from the gate it replaces in the code of 9bd6279, and its match names no more than that gate tested. sony-dualshock-3 and sony-ps-move are the exceptions: that code gave both pads the DualSense's answers, which neither pad gives. The first entry that matches wins. No catalog profile takes a group from here: each carries its own keys, names its model or has nothing in the group, and switch-pro, switch-pro-usb, dualshock-3, dualshock-3-full and ps-move are their own identities' models. A profile made outside the catalog, by HMProfileBuilder, by HMDeviceExtractor or in a user's JSON, keeps through these entries the behavior its identity got from that code.",
   "entries": [
     {
       "name": "nintendo-switch-pro-usb",
@@ -18,6 +18,18 @@
       "comment": "A DualShock 3 in the sixaxis form, gated on the sixaxisCompatible key (the Ds3Sixaxis value the driver read at 9bd6279).",
       "match": { "keys": { "sixaxisCompatible": true } },
       "model": "dualshock-3-full"
+    },
+    {
+      "name": "sony-dualshock-3",
+      "comment": "A DualShock 3 on USB, 054C:0268: the identification and memory pages of a real one, where 9bd6279's code answered report 0x02 with a DualShock 4's calibration.",
+      "match": { "vid": "0x054C", "pid": "0x0268" },
+      "model": "dualshock-3"
+    },
+    {
+      "name": "sony-ps-move",
+      "comment": "A PS Move, 054C:03D5: the Bluetooth addresses and calibration of a real one, where 9bd6279's code answered report 0x05, which a Move takes as a write, with a DualSense's calibration.",
+      "match": { "vid": "0x054C", "pid": "0x03D5" },
+      "model": "ps-move"
     },
     {
       "name": "sony-dualshock4-bt",

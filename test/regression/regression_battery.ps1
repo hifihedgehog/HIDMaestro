@@ -3273,7 +3273,7 @@ function Scenario-Protocol-Engine {
 # stick and the PS Move carry their captured descriptors, equal to the
 # dumps their notes cite, and the Move's input report puts each control
 # where psmoveapi reads a real Move's, its motion on the axes RPCS3 reads
-# and in the units of the calibration its prepared feature answers serve.
+# and in the units of the calibration its feature answers serve.
 # Offline. The INF part and the ControllersInfo dump read the source tree
 # and its reference clones, and print [SKIP] without them.
 function Scenario-Capture-Fidelity {

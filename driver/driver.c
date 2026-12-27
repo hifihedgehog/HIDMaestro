@@ -329,7 +329,7 @@ LoadFeatureAnswers(_In_ PDEVICE_CONTEXT ctx, _In_ HKEY hKey)
             if (e.OnSlot >= onCount || e.ValueLength == 0 || e.ValueLength > HM_FEATURE_MAX_MESSAGE
                 || (ULONG)e.At + e.ValueLength > HM_FEATURE_MAX_DATA)
                 return FALSE;
-        } else if (e.ValueLength != 0 || (e.Flags & HM_FEATURE_FLAG_PARAM) || echo || e.PageCount != 1) {
+        } else if (e.ValueLength != 0 || (e.Flags & HM_FEATURE_FLAG_PARAM) || echo) {
             return FALSE;
         }
         if ((e.Flags & HM_FEATURE_FLAG_PARAM) && e.ParamAt >= HM_FEATURE_MAX_DATA) return FALSE;
@@ -835,8 +835,11 @@ ServeFeature(_In_ PDEVICE_CONTEXT ctx, _In_ UCHAR requestId, _Out_writes_(outSiz
         ULONG page = ctx->FeaturePage[at];
         if (page > (ULONG)e->PageCount - 1) page = (ULONG)e->PageCount - 1;
         RtlCopyMemory(full, sizes + e->SizeCount + page * e->Size, e->Size);
-        if ((e->Flags & HM_FEATURE_FLAG_MESSAGE) && e->PageCount > 1 && ctx->FeaturePage[at] < e->PageCount - 1)
-            ctx->FeaturePage[at]++;
+        /* A message entry stays on its last page until a SET starts its
+         * pages again. No SET belongs to a plain entry, so its first page
+         * follows its last. */
+        if (page + 1 < e->PageCount) ctx->FeaturePage[at] = (UCHAR)(page + 1);
+        else if (!(e->Flags & HM_FEATURE_FLAG_MESSAGE)) ctx->FeaturePage[at] = 0;
     }
     if (e->Flags & HM_FEATURE_FLAG_REPLY_HEAD) full[0] = requestId;
     *notify = (e->Flags & HM_FEATURE_FLAG_NOTIFY) != 0;

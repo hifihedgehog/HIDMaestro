@@ -19,7 +19,9 @@ namespace HIDMaestro.Internal.Usbip;
 /// report whose message and parameter match, then for one whose message
 /// matches and that takes no parameter, then for a plain entry. Nothing
 /// matching stalls, as a real device does for a message it does not
-/// implement.</para>
+/// implement. Successive GETs take an entry's pages in turn: a message
+/// entry stays on its last until a SET on its report, a plain entry goes
+/// on to its first, as a PS Move answers its calibration report.</para>
 ///
 /// <para>The table compiles once per controller: every patch from the
 /// index, the serial and the instance serial and every CRC is written into
@@ -81,8 +83,9 @@ internal sealed class FeatureStubTable
         /// (USB/IP), written into the scratch copy of the page.</summary>
         public AnswerPatchSpec[]? FilePatches;
         public byte[]? CrcSeed;
-        /// <summary>The next page served, set back by a SET on the
-        /// message's report.</summary>
+        /// <summary>The next page served, set back by a SET on a message
+        /// entry's report. A plain entry's first page follows its
+        /// last.</summary>
         public int Page;
 
         public bool IsMessage => (Flags & FlagMessage) != 0;
@@ -344,8 +347,6 @@ internal sealed class FeatureStubTable
                     if (pAt is < 0 or >= MaxData)
                         throw new ProfileDefectException(at + ".param.at", $"{pAt} is not an offset inside a SET's {MaxData} bytes.");
                 }
-                if (pages.Count > 0 && message == null && !legacy)
-                    throw new ProfileDefectException(at + ".pages", "pages follow a SET, so they belong to a message entry.");
                 if (r.Echo && message == null && !legacy)
                     throw new ProfileDefectException(at + ".echo", "an echo answers the SET a message entry follows. Give the entry its message.");
                 if (r.Crc32 != null)
@@ -580,8 +581,13 @@ internal sealed class FeatureStubTable
             }
             else
             {
-                e.Pages[Math.Min(e.Page, e.Pages.Length - 1)].CopyTo(full);
-                if (e.IsMessage && e.Pages.Length > 1 && e.Page < e.Pages.Length - 1) e.Page++;
+                // A message entry stays on its last page until a SET starts
+                // its pages again. No SET belongs to a plain entry, so its
+                // first page follows its last. driver.c's ServeFeature takes
+                // the pages in the same order.
+                e.Pages[e.Page].CopyTo(full);
+                if (e.Page + 1 < e.Pages.Length) e.Page++;
+                else if (!e.IsMessage) e.Page = 0;
                 // Issue #62. A value read from a file follows the file, so
                 // Steam's updater sees a unit that has already taken the
                 // build it offers.

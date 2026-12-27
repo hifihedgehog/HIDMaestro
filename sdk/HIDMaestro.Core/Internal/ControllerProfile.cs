@@ -2266,10 +2266,12 @@ public sealed class FeatureStubReport
     [JsonConverter(typeof(AnswerParamConverter))]
     public AnswerParamSpec? Param { get; set; }
 
-    /// <summary>Answers served in turn by successive GETs after the
-    /// matching SET, hex each, the last one repeating. A SET on the
-    /// message's report starts them again. A message entry only. When
-    /// given, <see cref="Data"/> is left out.</summary>
+    /// <summary>Answers served in turn by successive GETs, hex each. On a
+    /// message entry they follow the matching SET, the last one repeating
+    /// until a SET on the message's report starts them again. On a plain
+    /// entry the first follows the last for as long as the controller
+    /// lives, whichever program reads. When given, <see cref="Data"/> is
+    /// left out.</summary>
     [JsonPropertyName("pages")]
     public List<string>? Pages { get; set; }
 

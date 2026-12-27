@@ -48,6 +48,8 @@
  * Entries, 16 bytes each (HM_FEATURE_ENTRY), then the arena: each entry's
  * message bytes, its sizes largest first, then its pages, Size bytes each.
  * An echo entry has no page and answers with the last SET on its report.
+ * Successive GETs take an entry's pages in turn. A message entry stays on
+ * its last until a SET on its report, a plain entry goes on to its first.
  *
  * The SDK carries the same limits (FeatureStubTable.Max*) and refuses a
  * model past one at load. A blob past one fails the start.

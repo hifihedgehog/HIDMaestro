@@ -1,10 +1,9 @@
-// capture_fidelity_check: the PS Move's motion, its prepared feature
-// answers, and both new descriptors against the dumps they come from.
+// capture_fidelity_check: the PS Move's motion, its feature answers, and
+// both new descriptors against the dumps they come from.
 //
-//   answers    ps-move-feature-answers.json, the table prepared for lane
-//              DD-2's answer tables: 0x10's three pages are the moveonpc
-//              wiki's sample blocks and reassemble to one of its eight
-//              dumps, and 0x04 has the address layout the wiki gives.
+//   answers    ps-move's feature answers: 0x10's three pages are the
+//              moveonpc wiki's sample blocks and reassemble to one of its
+//              eight dumps, and 0x04 has the address layout the wiki gives.
 //   dumps      each descriptor equals the dump its notes cite: the LKML
 //              message's hidraw printout for ps-move, as printed, and
 //              ControllersInfo's .bin for the flight stick, read from the
@@ -63,20 +62,12 @@ d6 91 59 81 e0 01 a1 7f 2c 80 a6 95 89 07 36 0c
 
     static Answers? FeatureAnswers()
     {
-        string? probe = typeof(Program).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
-            .FirstOrDefault(a => a.Key == "ProbeDir")?.Value;
-        string path = Path.Combine(probe ?? AppContext.BaseDirectory, "ps-move-feature-answers.json");
-        if (!File.Exists(path)) path = Path.Combine(AppContext.BaseDirectory, "ps-move-feature-answers.json");
-        if (!File.Exists(path)) return null;
-        using var doc = JsonDocument.Parse(File.ReadAllText(path));
-        var reports = doc.RootElement.GetProperty("featureStubs").GetProperty("reports").EnumerateArray().ToList();
-        var cal = reports.First(r => r.GetProperty("id").GetString() == "0x10");
-        var addr = reports.First(r => r.GetProperty("id").GetString() == "0x04");
-        var patch = addr.GetProperty("patch")[0];
-        return new Answers(
-            cal.GetProperty("pages").EnumerateArray().Select(x => Convert.FromHexString(x.GetString()!)).ToList(),
-            Convert.FromHexString(addr.GetProperty("data").GetString()!), addr.GetProperty("size").GetInt32(),
-            patch.GetProperty("source").GetString(), patch.GetProperty("at").GetInt32());
+        var reports = ProfileDatabase.LoadEmbedded().All.FirstOrDefault(x => x.Id == "ps-move")?.FeatureStubs?.Reports;
+        var cal = reports?.FirstOrDefault(r => r.Id == "0x10");
+        var addr = reports?.FirstOrDefault(r => r.Id == "0x04");
+        if (cal?.Pages == null || addr?.Data == null || addr.Patch is not { Count: 1 } patch) return null;
+        return new Answers(cal.Pages.Select(Convert.FromHexString).ToList(), Convert.FromHexString(addr.Data), addr.Size,
+            patch[0].Source, patch[0].At);
     }
 
     /// <summary>The calibration blob psmoveapi assembles from 0x10's three
@@ -102,9 +93,9 @@ d6 91 59 81 e0 01 a1 7f 2c 80 a6 95 89 07 36 0c
     static void PsMoveAnswers()
     {
         Console.WriteLine();
-        Console.WriteLine("--- answers: ps-move's feature answers, prepared for the answer tables ---");
+        Console.WriteLine("--- answers: ps-move's feature answers ---");
         var a = FeatureAnswers();
-        Check("ps-move-feature-answers.json is beside the probe and reads", a != null);
+        Check("ps-move carries answers for 0x04, its index patched, and 0x10, in pages", a != null);
         if (a == null) return;
         var blocks = WikiCalibrationSample.Split(new[] { "\r\n\r\n", "\n\n" }, StringSplitOptions.RemoveEmptyEntries).Select(Printed).ToList();
         Check("0x10's three pages are the wiki's three sample blocks, 49 bytes each, indices 00, 01, 82",
@@ -225,7 +216,7 @@ d6 91 59 81 e0 01 a1 7f 2c 80 a6 95 89 07 36 0c
     {
         var pages = FeatureAnswers()?.Pages;
         var blob = pages == null ? null : CalibrationBlob(pages);
-        Check("the prepared 0x10 answers assemble to a calibration blob", blob != null);
+        Check("the profile's 0x10 answers assemble to a calibration blob", blob != null);
         if (blob == null) return;
         var cal = new PsMoveCalibration(blob);
         static int Word(byte[] r, int at) => r[at] | r[at + 1] << 8;

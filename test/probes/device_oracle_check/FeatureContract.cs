@@ -39,6 +39,8 @@
 //   - a DualSense-style channel (SET 0x80, then three pages on 0x81) and the
 //     Deck's unnumbered channel as HID class hands it over, with no leading
 //     0, its parameter at the offset the entry names
+//   - ps-move's calibration blocks in turn, the first again after the
+//     third, and dualshock-3's memory page as the last SET selected it
 //   - a GET no entry answers goes on to the PID block
 //   - an extended frame goes out only at its report's declared length
 //   - with a cached-ID list, GET_INPUT_REPORT answers the listed IDs alone
@@ -620,8 +622,11 @@ internal static class FeatureContract
         var kept = PlanValues(keptPlan);
         // A profile whose live feature report answers GET_FEATURE with its
         // state is left out: its answer is the frame the SDK wrote, which
-        // ds3-engine and host-contract compare (DD-5).
-        var sony = catalog.Where(p => p.VendorId == 0x054C && !p.RequiresUsbipBackend && DeviceOrchestrator.LiveFeatureReportValue(p) == null)
+        // ds3-engine and host-contract compare (DD-5). So is one with
+        // answers of its own, dualshock-3 and ps-move: 9bd6279's table gave
+        // them the DualSense's, and Cases asks them for their own.
+        var sony = catalog.Where(p => p.VendorId == 0x054C && !p.RequiresUsbipBackend && DeviceOrchestrator.LiveFeatureReportValue(p) == null
+                                      && p.FeatureStubs == null)
             .OrderBy(p => p.Id, StringComparer.Ordinal).ToList();
         var control = catalog.First(p => p.Id == "heusinkveld-ultimate-pedals");
         var treeConfig = InstanceConfig(sony.Append(control).ToList(), work);
@@ -771,7 +776,9 @@ internal static class FeatureContract
     {
         var ds = catalog.First(p => p.Id == "dualsense-bt");
         var xbox = catalog.First(p => p.Id == "xbox-360-wired");
-        var config = InstanceConfig(new List<ControllerProfile> { ds, xbox }, work);
+        var move = catalog.First(p => p.Id == "ps-move");
+        var ds3 = catalog.First(p => p.Id == "dualshock-3");
+        var config = InstanceConfig(new List<ControllerProfile> { ds, xbox, move, ds3 }, work);
         var dsValues = config[ds.Id];
         byte[] dsBlob = DeviceOrchestrator.FeatureAnswersBlob(ds, 1);
         var vIdx1 = With(With(dsValues, "FeatureAnswers", RegBinary, dsBlob), "FunctionMode", RegDword, BitConverter.GetBytes(1));
@@ -822,6 +829,8 @@ internal static class FeatureContract
             .Append(Block("sony", ds, With(dsValues, "CachedInputReportIds", RegBinary, new byte[] { 0x31 }), "ds-cached31"))
             .Append(Block("sony", channel, chanConfig[channel.Id], "channel"))
             .Append(Block("steam", deckProfile, chanConfig[deckProfile.Id], "deck"))
+            .Append(Block("sony", move, config[move.Id], "move"))
+            .Append(Block("sony", ds3, config[ds3.Id], "ds3"))
             .Append(Block("xusb", xbox, after, "xbox-after-ds"))
             .ToString();
         var s = new StringBuilder();
@@ -840,6 +849,15 @@ internal static class FeatureContract
          .Append("setfeature 800104\n").Append(Asks(0x81)).Append("setfeature 800999\n").Append(Asks(0x81, 0x05)).Append("remove\n");
         s.Append("stream deck\nversion tag-own\ndevice deck 0 driver\n")
          .Append("setfeature 8300\ngetfeature 00 64 00\nsetfeature AE1401\ngetfeature 00 64 00\nsetfeature AE14FF\ngetfeature 00 64 00\nremove\n");
+        // A page selected as a HID host writes it, the ID before the 48 bytes
+        // the console sends (DsHidMini docs/MOTION.md, Page select and read).
+        string Select(byte page) => $"setfeature EF000000000301{page:X2}" + new string('0', 82) + "\n";
+        s.Append("stream move\nversion tag-own\ndevice move 0 driver\n")
+         .Append(string.Concat(Enumerable.Repeat("getfeature 10 49 10\n", 4))).Append("getfeature 04 16 04\nsetfeature 05").Append(new string('0', 44))
+         .Append("\ngetfeature 10 49 10\ngetfeature 05 23 05\nremove\n");
+        s.Append("stream ds3\nversion tag-own\ndevice ds3 0 driver\n")
+         .Append("getfeature 01 49 01\ngetfeature EF 49 EF\n").Append(Select(0xA0)).Append("getfeature EF 49 EF\ngetfeature EF 49 EF\n")
+         .Append(Select(0x90)).Append("getfeature EF 49 EF\ngetfeature 02 49 02\ngetfeature EE 49 EE\nremove\n");
         string Ext(byte id, int len) => string.Concat(Enumerable.Range(0, len).Select(i => i == 0 ? id.ToString("X2") : ((byte)(i * 5)).ToString("X2")));
         s.Append("stream extended\nversion tag-own\ndevice ds0 0 driver\n")
          .Append($"read 78\nframe - {Ext(0x31, 78)}\nread 78\nframe - {Ext(0x31, 77)}\nframe - {Ext(0x32, 78)}\nremove\n");
@@ -1125,6 +1143,25 @@ internal static class FeatureContract
             var shown = g.Select(Show).ToList();
             bool ok = Status(g[0]) == NotSupported && shown[1] == "8101040311" && shown[2] == "8101040322" && shown[3] == "8101040233"
                    && shown[4] == "8101040233" && shown[5] == "8101040311" && Status(g[6]) == NotSupported && Status(g[7]) == 0 && Body(g[7])[0] == 0x05;
+            return (ok, string.Join(" ", shown));
+        });
+        Add("ps-move: four GETs of 0x10 give blocks 00, 01, 82 and 00, a SET of 0x05 leaves the next at 01, 0x04 gives the address, and a GET of 0x05 fails", () =>
+        {
+            var g = Of(r["move"], "getfeature");
+            string Show(byte[] x) => Status(x) == 0 ? $"{Convert.ToHexString(Body(x)[..2])}/{Info(x)}" : Status(x).ToString("X8");
+            var shown = g.Select(Show).ToList();
+            bool ok = shown.Take(4).SequenceEqual(new[] { "1000/49", "1001/49", "1082/49", "1000/49" })
+                      && Status(g[4]) == 0 && Convert.ToHexString(Body(g[4])[..16]) == "040000004D4802082500000000000000"
+                      && shown[5] == "1001/49" && Status(g[6]) == NotSupported;
+            return (ok, string.Join(" ", shown));
+        });
+        Add("dualshock-3: 0x01 identifies the pad, 0xEF gives the page the last SET selected each time it is asked, and 0x02 and 0xEE fail", () =>
+        {
+            var g = Of(r["ds3"], "getfeature");
+            string Show(byte[] x) => Status(x) == 0 ? $"{Convert.ToHexString(Body(x)[..8])}/{Info(x)}" : Status(x).ToString("X8");
+            var shown = g.Select(Show).ToList();
+            bool ok = shown.Take(5).SequenceEqual(new[] { "00010400080C0102/49", "00EF040008030010/49", "00EF0400080301A0/49", "00EF0400080301A0/49", "00EF040008030190/49" })
+                      && Status(g[5]) == NotSupported && Status(g[6]) == NotSupported;
             return (ok, string.Join(" ", shown));
         });
         // HID class hands a minidriver an unnumbered report without the

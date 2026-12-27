@@ -5,8 +5,8 @@
 // own report, pages served in turn, an exact parameter before none, sizes,
 // a minimum length, an echo, the request's report ID in byte 0, a CRC and a
 // feature-read notification. The Sony answers live in six named models the
-// catalog's Sony profiles name, and the Valve composites carry their own
-// entries. Here: matching on a profile that carries Sony report-ID answers
+// catalog's Sony profiles name, and the Valve composites, the DualShock 3
+// and the PS Move carry their own entries. Here: matching on a profile that carries Sony report-ID answers
 // and a DualSense-style test channel together, a parameter at an offset of
 // its own, the Sony models, each refusal at load with its JSON path, the
 // blob the UMDF2 driver reads, the identity defaults for a profile outside
@@ -32,6 +32,8 @@ internal static class Answers
         var c = new Checks("answers");
         Section(c, "matching", Matching);
         Section(c, "a parameter at its own offset", ParamOffset);
+        Section(c, "pages on a plain entry", PlainPages);
+        Section(c, "the DualShock 3 and the PS Move", OwnAnswers);
         Section(c, "the Sony models", SonyModels);
         Section(c, "refusals", Refusals);
         Section(c, "the blob", Blob);
@@ -214,10 +216,151 @@ internal static class Answers
         });
     }
 
+    // ── Pages on a plain entry ───────────────────────────────────────────
+
+    /// <summary>A plain entry's pages go round with the GETs, and no SET
+    /// changes the next one. A message entry's stay on the last, which
+    /// Matching checks.</summary>
+    static void PlainPages(Checks c)
+    {
+        var o = TestChannelProfile();
+        o["id"] = "user-plain-pages";
+        Reports(o)[1]!.AsObject().Remove("data");
+        Reports(o)[1]!["pages"] = new JsonArray("05A1", "05A2", "05A3");
+        var (p, issue) = Load(o);
+        c.Check("a profile with three pages on a plain entry loads", p != null, issue?.ToString() ?? "");
+        if (p == null) return;
+        c.Run("seven GETs serve pages 1 2 3 1 2 3 1", () =>
+        {
+            var t = FeatureStubTable.From(p.Inner, 0, null, _ => null)!;
+            string got = string.Join(" ", Enumerable.Range(0, 7).Select(_ => Get(t, 0x05, 64, out bool _)![1].ToString("X2")));
+            return (got == "A1 A2 A3 A1 A2 A3 A1", got);
+        });
+        c.Run("a refused short GET, another report's GET and a SET leave the next page", () =>
+        {
+            var t = FeatureStubTable.From(p.Inner, 0, null, _ => null)!;
+            Get(t, 0x05, 64, out _);
+            int refused = t.Lookup(0x05, 40, out _);
+            Get(t, 0x09, 64, out _);
+            t.OnSetFeature(0x05, new byte[] { 0x05, 0x01 });
+            t.OnSetFeature(0x80, new byte[] { 0x80, 0x01, 0x04 });
+            var a = Get(t, 0x05, 64, out _);
+            return (refused == -2 && a?[1] == 0xA2, $"{refused} {Hex(a?[..2])}");
+        });
+        c.Run("the blob the UMDF2 driver reads holds the three pages in one plain entry", () =>
+        {
+            var blob = FeatureStubTable.From(p.Inner, 0, null, _ => null)!.ToBlob();
+            var e = blob.AsSpan(FeatureStubTable.BlobHeader + FeatureStubTable.BlobEntry, FeatureStubTable.BlobEntry);
+            int arena = FeatureStubTable.BlobHeader + 4 * FeatureStubTable.BlobEntry + BinaryPrimitives.ReadUInt16LittleEndian(e[12..]);
+            bool ok = e[0] == 0x05 && (e[1] & FeatureStubTable.FlagMessage) == 0 && e[7] == 3 && e[8] == 41
+                      && blob[arena + 1] == 0xA1 && blob[arena + 41 + 1] == 0xA2 && blob[arena + 82 + 1] == 0xA3;
+            return (ok, Convert.ToHexString(e));
+        });
+    }
+
+    // ── The DualShock 3 and the PS Move ──────────────────────────────────
+
+    /// <summary>The two Sony pads that speak none of the DualSense's
+    /// reports, read as the programs that read a real one do: psmoveapi
+    /// (psmove.c:935-1022 at 97d97e9) and RPCS3 (ps_move_handler.cpp:292-345
+    /// at 9508444) for the Move, DsHidMini's probe and docs/MOTION.md
+    /// (b9f9dcb) for the DualShock 3. Each report the descriptor declares
+    /// and no source answers must fail.</summary>
+    static void OwnAnswers(Checks c)
+    {
+        using var ctx = new HMContext();
+        ctx.LoadDefaultProfiles();
+        static string Answered(FeatureStubTable t, HMProfile p) => string.Join(" ", p.Inner.GetOrBuildReportMap().Reports
+            .Where(r => r.Kind == HidReportKind.Feature).Select(r => r.ReportId).Distinct().OrderBy(x => x)
+            .Where(id => Get(t, id, 64, out _) != null).Select(id => $"0x{id:X2}"));
+
+        var move = ctx.GetProfile("ps-move")!;
+        c.Run("ps-move answers 0x04 and 0x10 of its eight feature reports, and 0x05 no longer", () =>
+        {
+            var t = FeatureStubTable.From(move.Inner, 0, null, _ => null)!;
+            string got = Answered(t, move);
+            return (got == "0x04 0x10", got);
+        });
+        c.Run("ps-move 0x04: 16 bytes, the index at byte 1, 08 25 00 at 7, on indices 0, 1 and 15", () =>
+        {
+            foreach (int index in new[] { 0, 1, 15 })
+            {
+                var a = Get(FeatureStubTable.From(move.Inner, index, null, _ => null)!, 0x04, 16, out bool n);
+                if (Hex(a) != $"04{index:X2}00004D4802082500000000000000" || !n) return (false, $"index {index}: {Hex(a)}");
+            }
+            return (true, "");
+        });
+        c.Run("ps-move 0x10: from any block a program starts at, three reads give blocks 00, 01 and 82", () =>
+        {
+            for (int start = 0; start < 3; start++)
+            {
+                var t = FeatureStubTable.From(move.Inner, 0, null, _ => null)!;
+                for (int k = 0; k < start; k++) Get(t, 0x10, 49, out _);
+                var read = Enumerable.Range(0, 3).Select(_ => Get(t, 0x10, 49, out bool _)!).ToList();
+                if (read.Any(a => a.Length != 49 || a[0] != 0x10)
+                    || !read.Select(a => a[1]).OrderBy(x => x).SequenceEqual(new byte[] { 0x00, 0x01, 0x82 }))
+                    return (false, $"from {start}: {string.Join(" ", read.Select(a => Hex(a[..2])))}");
+            }
+            return (true, "");
+        });
+
+        var ds3 = ctx.GetProfile("dualshock-3")!;
+        c.Run("dualshock-3 answers 0x01 and 0xEF of its four feature reports, and 0x02 no longer", () =>
+        {
+            var t = FeatureStubTable.From(ds3.Inner, 0, null, _ => null)!;
+            string got = Answered(t, ds3);
+            return (got == "0x01 0xEF", got);
+        });
+        c.Run("dualshock-3 0x01: 49 bytes from 00 01, type 18 at 8 to 11, calibration fields 00 01 02", () =>
+        {
+            var a = Get(FeatureStubTable.From(ds3.Inner, 0, null, _ => null)!, 0x01, 49, out bool n);
+            return (a is { Length: 49 } && n && Hex(a[..5]) == "0001040008" && Hex(a[8..12]) == "18181818" && Hex(a[0x25..0x29]) == "03000102", Hex(a));
+        });
+        c.Run("dualshock-3 0xEF: the plain answer first, then each of the sixteen pages a SET selects, held until the next", () =>
+        {
+            var t = FeatureStubTable.From(ds3.Inner, 0, null, _ => null)!;
+            var plain = Get(t, 0xEF, 49, out _);
+            if (plain is not { Length: 49 } || Hex(plain[..8]) != "00EF040008030010") return (false, Hex(plain));
+            for (int page = 0; page < 0x100; page += 0x10)
+            {
+                var set = new byte[49];
+                set[0] = 0xEF; set[5] = 0x03; set[6] = 0x01; set[7] = (byte)page;
+                t.OnSetFeature(0xEF, set);
+                for (int k = 0; k < 2; k++)
+                    if (Get(t, 0xEF, 49, out _) is not { Length: 49 } a || Hex(a[..8]) != $"00EF0400080301{page:X2}" || a[0x30] != 0x05)
+                        return (false, $"page {page:X2}");
+            }
+            return (true, "");
+        });
+        c.Run("dualshock-3 page A0 holds the zero and the 1 g step of the profile's own motion words, and the gyro's zero with no trim", () =>
+        {
+            var t = FeatureStubTable.From(ds3.Inner, 0, null, _ => null)!;
+            var set = new byte[49];
+            set[0] = 0xEF; set[5] = 0x03; set[6] = 0x01; set[7] = 0xA0;
+            t.OnSetFeature(0xEF, set);
+            var a = Get(t, 0xEF, 49, out _)!;
+            int U(int at) => a[at] << 8 | a[at + 1];
+            // The accelerometer words of the profile's report 0x01: 0 g is
+            // the field's center, and -1 g its resolution below that.
+            var fields = ds3.Inner.ExtendedReport!.Fields.Where(f => f.Semantic is "accelX" or "accelY" or "accelZ").ToList();
+            bool accel = fields.Count == 3 && fields.All(f => f.Center == U(0x11) && f.Center - f.Resolution == U(0x13))
+                         && U(0x15) == U(0x11) && U(0x19) == U(0x11) && U(0x17) == U(0x13) && U(0x1B) == U(0x13);
+            var gyro = ds3.Inner.ExtendedReport!.Fields.Single(f => f.Semantic == "gyroYaw");
+            return (accel && gyro.Center == U(0x1D) && U(0x1F) == 0, Hex(a[0x11..0x21]));
+        });
+        c.Run("dualshock-3 page F0 carries no pad's serial", () =>
+        {
+            var t = FeatureStubTable.From(ds3.Inner, 0, null, _ => null)!;
+            t.OnSetFeature(0xEF, new byte[] { 0xEF, 0, 0, 0, 0, 0x03, 0x01, 0xF0 });
+            var a = Get(t, 0xEF, 49, out _)!;
+            return (a[8..0x30].All(b => b == 0), Hex(a));
+        });
+    }
+
     // ── The Sony models ──────────────────────────────────────────────────
 
-    /// <summary>Each Sony pad in the catalog names its model and answers the
-    /// seven Sony report IDs: the index at byte 6 of 0x09 and 0x12, and on
+    /// <summary>Each Sony pad in the catalog but the DualShock 3 and the PS
+    /// Move names its model and answers the seven Sony report IDs: the index at byte 6 of 0x09 and 0x12, and on
     /// Bluetooth a CRC-32 over A3 and the answer in the last four bytes of
     /// 0x05, 0x09 and 0x20. Byte for byte against 9bd6279's tables is the
     /// oracle's (case 4 on USB/IP, case 5 on UMDF2).</summary>
@@ -227,7 +370,13 @@ internal static class Answers
         ctx.LoadDefaultProfiles();
         var sony = ctx.AllProfiles.Where(p => p.VendorId == 0x054C && p.Inner.Resolved.Model.FeatureStubs != null).ToList();
         c.Check("fifteen Sony catalog profiles carry answers", sony.Count == 15, string.Join(", ", sony.Select(p => p.Id)));
-        foreach (var p in sony)
+        // The two whose real pad speaks none of the DualSense's reports.
+        var own = sony.Where(p => p.Inner.FeatureStubs != null).ToList();
+        c.Check("dualshock-3 and ps-move carry their own, and each is its identity's model", own.Select(p => p.Id).OrderBy(x => x, StringComparer.Ordinal)
+                .SequenceEqual(new[] { "dualshock-3", "ps-move" }) && own.All(p => p.Inner.DeviceModelFrom == null && p.Inner.Resolved.IdentityModel == p.Id
+                && ((IReadOnlyDictionary<string, string>)Api.Prop(p, "DeviceModelSource")!)["answers"] == "own"),
+                string.Join(", ", own.Select(p => $"{p.Id} {p.Inner.Resolved.IdentityModel ?? "none"}")));
+        foreach (var p in sony.Except(own))
         {
             c.Run($"{p.Id}: takes its answers from the model it names", () =>
             {
@@ -285,7 +434,8 @@ internal static class Answers
             ("a message past a SET's 64 bytes", o => Reports(o)[2]!["message"]!["at"] = 63, "$.featureStubs.reports[2].message.at", "outside a SET's 64 bytes"),
             ("a message past its report's size", o => { Reports(o)[2]!["message"]!["onReport"] = "0x05"; Reports(o)[2]!["message"]!["at"] = 40; },
              "$.featureStubs.reports[2].message.at", "are not inside report 0x05's 41 bytes"),
-            ("pages on a plain entry", o => { Reports(o)[1]!.AsObject().Remove("data"); Reports(o)[1]!["pages"] = new JsonArray("05"); }, "$.featureStubs.reports[1].pages", "message entry"),
+            ("pages beside data on a plain entry", o => Reports(o)[1]!["pages"] = new JsonArray("05"), "$.featureStubs.reports[1].pages", "one of the three"),
+            ("a patch on a plain entry's pages", o => { Reports(o)[0]!.AsObject().Remove("data"); Reports(o)[0]!["pages"] = new JsonArray("09", "09"); }, "$.featureStubs.reports[0].patch", "takes no pages"),
             ("a CRC on four bytes", o => { Reports(o)[1]!["size"] = 4; Reports(o)[1]!["minLength"] = 4; Reports(o)[1]!["data"] = "05"; Reports(o)[1]!["crc32"] = new JsonObject { ["seed"] = "A3" }; }, "$.featureStubs.reports[1].crc32", "five bytes"),
             ("a CRC with sizes", o => { Reports(o)[0]!.AsObject().Remove("minLength"); Reports(o)[0]!["sizes"] = new JsonArray(20, 16); Reports(o)[0]!["crc32"] = new JsonObject { ["seed"] = "A3" }; }, "$.featureStubs.reports[0].crc32", "sizes"),
             ("a minLength past the size", o => Reports(o)[1]!["minLength"] = 42, "$.featureStubs.reports[1].minLength", "not 0 to"),
@@ -367,7 +517,8 @@ internal static class Answers
                      (0x054C, 0x0CE6, "usb", "sony-dualsense"), (0x054C, 0x0CE6, "bluetooth", "sony-dualsense-bt"),
                      (0x054C, 0x09CC, "usb", "sony-dualshock4"), (0x054C, 0x05C4, "bluetooth", "sony-dualshock4-bt"),
                      (0x054C, 0x0BA0, "usb", "sony-dualshock4"), (0x054C, 0x0DF2, "usb", "sony-dualsense-edge"),
-                     (0x054C, 0x0DF2, "bluetooth", "sony-dualsense-edge-bt"), (0x054C, 0x0268, "usb", "sony-dualsense"),
+                     (0x054C, 0x0DF2, "bluetooth", "sony-dualsense-edge-bt"), (0x054C, 0x0268, "usb", "sony-dualshock-3"),
+                     (0x054C, 0x03D5, "usb", "sony-ps-move"),
                  })
         {
             c.Run($"a profile built in code as {vid:X4}:{pid:X4} over {conn} takes {model} by identity", () =>
