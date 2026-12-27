@@ -3042,13 +3042,18 @@ function Scenario-Device-Shortcut {
 # compares every stream with its golden file. A difference passes only when
 # changes.txt beside the probe lists it with the lane that made it and the
 # reason, and a listed change that does not happen fails.
+# Every profile, in the form it has on each backend, also gets its D-pad in
+# the four ways a state can give it (Hat, HatDegrees, HatHundredths and
+# HatRaw), and the four must give the same reports (hat-contract). Each of
+# its sticks and triggers moved alone must leave the others at rest
+# (slot-contract).
 # Offline. Exit 2 when the golden files are not beside the probe, as on a
 # staged machine. With the golden files present, a machine without the
 # reference clones case 9 reads fails the scenario (exit 1), so the battery
 # never passes with case 9 unreplayed.
 function Scenario-Device-Oracle {
     Invoke-Probe -Dir 'device_oracle_check' -Exe 'DeviceOracleCheck.exe' -Arguments 'replay' `
-                 -Message 'a device code path no longer gives the bytes its golden file records (see probe stdout for the stream and output)' -SkipCodes 2
+                 -Message 'a device code path no longer gives the bytes its golden file records, a way to give the D-pad gives another report than Hat does, or a stick or trigger moves another one (see probe stdout)' -SkipCodes 2
 }
 
 function Scenario-Vendor-Blob-Golden {
