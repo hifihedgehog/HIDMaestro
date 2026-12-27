@@ -1002,14 +1002,13 @@ function Wait-NoForeignHM {
     Write-Host ('  it exited after {0:N0} s' -f $sw.Elapsed.TotalSeconds) -ForegroundColor Yellow
 }
 
-# Run a scenario function and capture PASS/FAIL with leftover diagnosis.
 # ── The screen guard ──
 #
 # A controller a scenario makes is a device of the whole machine. From
 # session 0, where a battery started over SSH runs, its input still goes to
-# the window in front at the console, and the taskbar, Start, Quick Settings
-# and the notification center take a controller as navigation: the stick and
-# the D-pad move the focus and A presses what has it. So while the battery
+# the window in front at the console, and Start, Search, Quick Settings and
+# the notification center take a controller as navigation: the stick and the
+# D-pad move the focus and A presses what has it. So while the battery
 # runs in session 0 beside an unlocked desktop, screen_guard covers that
 # desktop and holds the front, from before the first scenario to the end of
 # this process, whichever way it ends. A task of the signed-in user starts
@@ -1128,13 +1127,21 @@ function Stop-ScreenGuard {
     }
 }
 
-# Each radio and its state, "WiFi On, Bluetooth On", read before the first
-# scenario and after the last. Nothing the battery does may turn one off.
-function Read-Radios {
-    try { return (@(Invoke-GuardTool 'radios') -join ', ') }
-    catch { return ('not read: ' + $_.Exception.Message) }
+# What a press in Quick Settings turns on and off, read before the first
+# scenario and after the last: each radio, and the accessibility settings of
+# the user at the console. The battery may change none of it.
+function Read-Switches {
+    $all = [ordered]@{}
+    try {
+        foreach ($line in (Invoke-GuardTool 'switches')) {
+            $pair = $line -split ': ', 2
+            $all[$pair[0]] = $pair[1]
+        }
+    } catch { $all['switches'] = 'not read, ' + $_.Exception.Message }
+    return $all
 }
 
+# Run a scenario function and capture PASS/FAIL with leftover diagnosis.
 function Test-Scenario {
     param(
         [string]$Name,
@@ -4052,8 +4059,8 @@ if ($s101 -and -not $script:S73Run) {
     $script:S101Run = Start-BackgroundProbe -Dir 'uninstall_check' -Exe 'UninstallCheck.exe' -Arguments 'sandbox' -Tag 'sandbox'
 }
 
-$radiosBefore = Read-Radios
-Write-Host ('Radios: ' + $radiosBefore)
+$switchesBefore = Read-Switches
+Write-Host ('Switches: ' + (@($switchesBefore.Keys | ForEach-Object { $_ + ' ' + $switchesBefore[$_] }) -join ', '))
 
 $results = @()
 $stoppedAt = $null
@@ -4081,7 +4088,7 @@ foreach ($s in $scenarios) {
 }
 } finally { Stop-ScreenGuard }
 $totalSw.Stop()
-$radiosAfter = Read-Radios
+$switchesAfter = Read-Switches
 if ($stoppedAt) {
     # S73's and S101's sandboxes run beside the scenarios. A stop ends them
     # with the rest.
@@ -4117,8 +4124,13 @@ foreach ($r in $results) {
 Write-Host ''
 Write-Host ('  {0}/{1} PASSED, {2} FAILED, {3:N1}s total' -f $passed.Count, $results.Count, $failed.Count, ($totalSw.Elapsed.TotalSeconds))
 Write-Host ''
-if ($radiosAfter -ne $radiosBefore) {
-    Write-Host ('  The radios changed during the battery: ' + $radiosBefore + ' before, ' + $radiosAfter + ' after') -ForegroundColor Red
+$changed = @(foreach ($name in @(@($switchesBefore.Keys) + @($switchesAfter.Keys) | Select-Object -Unique)) {
+    $was = if ($switchesBefore.Contains($name)) { $switchesBefore[$name] } else { 'not there' }
+    $is = if ($switchesAfter.Contains($name)) { $switchesAfter[$name] } else { 'not there' }
+    if ($was -ne $is) { $name + ' ' + $was + ' before and ' + $is + ' after' }
+})
+if ($changed.Count -gt 0) {
+    Write-Host ('  Changed on this machine during the battery: ' + ($changed -join ', ')) -ForegroundColor Red
     Write-Host ''
 }
 if ($script:ByDesignTaken.Count -gt 0) {

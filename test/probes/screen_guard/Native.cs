@@ -13,8 +13,12 @@ internal sealed unsafe partial class GuardWindow
     [StructLayout(LayoutKind.Sequential)] struct PROPERTYKEY { public Guid fmtid; public uint pid; }
     [StructLayout(LayoutKind.Sequential)] struct KBDLLHOOKSTRUCT { public uint vkCode, scanCode, flags, time; public nuint dwExtraInfo; }
     [StructLayout(LayoutKind.Sequential)] struct MSLLHOOKSTRUCT { public POINT pt; public uint mouseData, flags, time; public nuint dwExtraInfo; }
-    // INPUT with its MOUSEINPUT: type 0 is a mouse input.
-    [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public int dx, dy; public uint mouseData, dwFlags, time; public nuint dwExtraInfo; public ulong rest; }
+    // INPUT on a 64-bit Windows: type 0 with an empty MOUSEINPUT, or type 1
+    // with a KEYBDINPUT.
+    [StructLayout(LayoutKind.Explicit, Size = 40)]
+    struct INPUT { [FieldOffset(0)] public uint type; [FieldOffset(8)] public ushort wVk; [FieldOffset(12)] public uint dwFlags; [FieldOffset(24)] public nuint dwExtraInfo; }
+    // What marks the guard's own keys for its own hook: "HMSG".
+    const uint Own = 0x47534D48;
     [StructLayout(LayoutKind.Sequential)] struct PAINTSTRUCT { public IntPtr hdc; public int fErase; public RECT rcPaint; public int fRestore, fIncUpdate; public fixed byte rgbReserved[32]; }
     [StructLayout(LayoutKind.Sequential)]
     struct WNDCLASSEXW

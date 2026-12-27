@@ -28,7 +28,7 @@ internal sealed unsafe partial class GuardWindow
     volatile bool _ready, _locked;
     volatile int _exit = -1;
     // The window that took the front, while it has it.
-    IntPtr _other; long _lostAt;
+    IntPtr _other; long _lostAt, _escSent;
     long _escSince, _pressSince; uint _pressId;
     int _keys, _clicks, _touches;
 
@@ -113,6 +113,7 @@ internal sealed unsafe partial class GuardWindow
         }
         TakeFront();
         if (Ours(GetForegroundWindow())) Back();
+        else CloseFlyout();
     }
 
     void Back()
@@ -139,19 +140,45 @@ internal sealed unsafe partial class GuardWindow
         finally { AttachThreadInput(mine, theirs, false); }
     }
 
+    // Start, Search, Quick Settings, the notification center and Task View.
+    // Windows refuses the front to every program while Start or Search is
+    // open. Esc closes each of them and presses nothing in it.
+    static readonly string[] s_flyouts = { "StartMenuExperienceHost", "SearchHost", "SearchApp", "ShellExperienceHost", "ShellHost" };
+
+    void CloseFlyout()
+    {
+        IntPtr h = GetForegroundWindow();
+        long now = Environment.TickCount64;
+        if (h == IntPtr.Zero || Ours(h) || now - _escSent < 300) return;
+        var (program, c) = Owner(h);
+        if (!s_flyouts.Contains(program, StringComparer.OrdinalIgnoreCase) && !(program == "explorer" && c == "XamlExplorerHostIslandWindow")) return;
+        _escSent = now;
+        INPUT* esc = stackalloc INPUT[2];
+        esc[0] = new INPUT { type = 1, wVk = 0x1B, dwExtraInfo = Own };
+        esc[1] = new INPUT { type = 1, wVk = 0x1B, dwFlags = 2, dwExtraInfo = Own };
+        SendInput(2, esc, sizeof(INPUT));
+        Write($"sent Esc to close {program}");
+    }
+
     // The program, the window's class, and the title of a window of Windows'
     // own shell. The title of another program's window can hold what the
     // user is reading, so it stays out.
     static readonly string[] s_shell = { "explorer", "ShellExperienceHost", "ShellHost", "StartMenuExperienceHost", "SearchHost", "SearchApp", "TextInputHost", "LockApp", "GameBar" };
 
-    static string Describe(IntPtr h)
+    static (string Program, string Class) Owner(IntPtr h)
     {
-        if (h == IntPtr.Zero) return "no window";
         GetWindowThreadProcessId(h, out uint pid);
         string program;
         try { using var p = Process.GetProcessById((int)pid); program = p.ProcessName; } catch { program = $"process {pid}"; }
         char* text = stackalloc char[128];
-        string c = new(text, 0, GetClassNameW(h, text, 128));
+        return (program, new(text, 0, GetClassNameW(h, text, 128)));
+    }
+
+    static string Describe(IntPtr h)
+    {
+        if (h == IntPtr.Zero) return "no window";
+        var (program, c) = Owner(h);
+        char* text = stackalloc char[128];
         string title = s_shell.Contains(program, StringComparer.OrdinalIgnoreCase) ? new(text, 0, InternalGetWindowText(h, text, 128)) : "";
         return $"{program} ({c}{(title == "" ? "" : $", \"{title}\"")})";
     }
@@ -335,7 +362,7 @@ internal sealed unsafe partial class GuardWindow
     [UnmanagedCallersOnly]
     static nint OnKey(int code, nuint wParam, KBDLLHOOKSTRUCT* k)
     {
-        if (code != 0) return CallNextHookEx(IntPtr.Zero, code, wParam, (nint)k);
+        if (code != 0 || (k->dwExtraInfo == Own && (k->flags & 0x10) != 0)) return CallNextHookEx(IntPtr.Zero, code, wParam, (nint)k);
         var g = s_guard;
         bool down = (k->flags & 0x80) == 0;
         if (down) Interlocked.Increment(ref g._keys);

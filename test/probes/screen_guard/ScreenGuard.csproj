@@ -1,8 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- screen_guard: a window over the desktop of the signed-in user while
        the regression battery runs in session 0 beside it, and the readers
-       of the console session and the radios. Program.cs says why. A
-       program without a console, so nothing shows before its window. -->
+       of the console session and of what Quick Settings turns on and off.
+       Program.cs says why. A program without a console, so nothing shows
+       before its window. -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>

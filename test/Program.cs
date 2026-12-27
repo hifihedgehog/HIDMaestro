@@ -1066,8 +1066,8 @@ partial class Program
 
     /// <summary>The standing pattern of --no-navigation: the frames keep
     /// changing, and no window acts on any of them. Windows takes a
-    /// controller as navigation wherever the taskbar, Start, Quick Settings
-    /// or a store app has the focus: the left stick and the D-pad move it, A
+    /// controller as navigation wherever Start, Search, Quick Settings or a
+    /// store app has the focus: the left stick and the D-pad move it, A
     /// presses, B goes back, View and Menu open menus, the right stick
     /// scrolls and the triggers turn pages. So no button is pressed, the
     /// left stick and the D-pad rest, and the right stick and the triggers
