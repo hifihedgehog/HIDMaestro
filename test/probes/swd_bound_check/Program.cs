@@ -31,7 +31,8 @@
 //      case, counts as done once the close's bound has passed, and says so.
 //   C. hmswd.exe's exit codes as hmswd.c defines them, for a create (0 with
 //      the instance id, also on the reuse fast path, 1, 2, 3, 4, 5 and a
-//      crash) and a remove (0, 3, 5).
+//      crash) and a remove (0, 3, 5). And the compatible IDs a remove reads
+//      from a device's record, the create's alone.
 //   D. The deploy's pnputil adds (DriverBuilder): each gets as long as
 //      Windows gives a device installation task, 240 s unless the policy
 //      sets more. A tool still running at its bound is stopped and the run
@@ -318,6 +319,18 @@ internal static class Program
             Check($"C: remove, {c.Name} -> 0x{c.Hr:X8}{(c.Cause.Length > 0 ? " and its cause" : "")}",
                   hr == c.Hr && cause == c.Cause && runs.Count == 1,
                   $"0x{hr:X8}, {runs.Count} helper run(s), cause \"{cause}\"");
+        }
+
+        var records = new (string Name, string[] Record, string[] Created)[]
+        {
+            ("a device with IDs of ours", new[] { @"USB\MS_COMP_XUSB10", @"USB\Class_FF", @"SWD\Generic" }, new[] { @"USB\MS_COMP_XUSB10", @"USB\Class_FF" }),
+            ("a device with none", new[] { @"SWD\GenericRaw", @"SWD\Generic" }, Array.Empty<string>()),
+        };
+        foreach (var (name, record, created) in records)
+        {
+            string[] given = SwdDeviceFactory.CreatedCompatibleIds(record);
+            Check($"C: remove, the compatible IDs of {name} -> the create's, without the ones Windows put behind them",
+                  given.AsSpan().SequenceEqual(created), $"{string.Join(" | ", record)} -> {(given.Length == 0 ? "none" : string.Join(" | ", given))}");
         }
     }
 
