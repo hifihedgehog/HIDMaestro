@@ -174,6 +174,12 @@ internal static class XusbAnswers
         return new CompiledModel(id, compiled, subType, flags, batteryType.Value, batteryLevel.Value, revision);
     }
 
+    /// <summary>The revision a pad's capabilities give, the version number
+    /// of its USB device: the block's, or the XUSB model's default.</summary>
+    internal static ushort? RevisionOf(XInputSpec? x) =>
+        x?.Capabilities?.Revision is { } own
+            ? XInputPresentation.ParseId(own, "$.xinput.capabilities.revision", "revision") : Model.Revision;
+
     /// <summary>The blob for <paramref name="profile"/> at transport index
     /// <paramref name="controllerIndex"/>, or null for a profile whose
     /// presentation makes no companion.</summary>
@@ -196,8 +202,7 @@ internal static class XusbAnswers
         ushort capVid = profile.VendorId, capPid = profile.ProductId;
         if (x.Capabilities?.Vid is { } cv) capVid = XInputPresentation.ParseId(cv, "$.xinput.capabilities.vid");
         if (x.Capabilities?.Pid is { } cp) capPid = XInputPresentation.ParseId(cp, "$.xinput.capabilities.pid");
-        ushort? revision = x.Capabilities?.Revision is { } cr
-            ? XInputPresentation.ParseId(cr, "$.xinput.capabilities.revision", "revision") : m.Revision;
+        ushort? revision = RevisionOf(x);
 
         uint ValueOf(string name) => name switch
         {

@@ -12,19 +12,10 @@ namespace HIDMaestro.Internal;
 /// driver against it, and waits for the HID class to layer on top before
 /// returning.
 ///
-/// <para>Three enumerator paths exist, picked from the profile:</para>
-/// <list type="bullet">
-/// <item><b>xinputhid path</b> (Xbox Series controllers): hardware ID has
-/// <c>&amp;IG_00</c> + <c>DriverPid</c> override that matches xinputhid's INF.
-/// xinputhid auto-binds and presents the device as XInput.</item>
-/// <item><b>Xbox legacy path</b> (Xbox 360 wired etc): hardware ID has
-/// <c>&amp;IG_00</c> for HIDAPI/SDL3 filtering plus <c>USB\MS_COMP_XUSB10</c>
-/// compatible IDs so WGI recognizes it as a gamepad. The XUSB companion
-/// is created separately.</item>
-/// <item><b>Plain HID path</b> (digitizers, and up to 2.4.3 every plain
-/// device but a mouse): standard HIDClass enumerator. No upper filters, no
-/// IG_, just our HID minidriver.</item>
-/// </list>
+/// <para>Since 2.4.4 it makes the digitizers' parents alone, under the
+/// standard HIDClass enumerator: no upper filters, no IG_, just our HID
+/// minidriver. Up to 2.4.3 it made an Xbox 360 pad's parent too, and every
+/// plain device's but a mouse's.</para>
 ///
 /// <para>Critical race fixes baked in:</para>
 /// <list type="bullet">
@@ -46,9 +37,9 @@ namespace HIDMaestro.Internal;
 /// container generation for root devices without a location path on this
 /// build. A devnode made here therefore sits in the computer's own
 /// container. One that needs its own is a software device instead, whose
-/// ContainerID SwDeviceCreate takes: an xinputhid pad's parent, an XUSB
-/// companion, and a plain device's parent
-/// (<c>DeviceOrchestrator.CreateSoftwareParent</c>).</para>
+/// ContainerID SwDeviceCreate takes: every other parent
+/// (<c>DeviceOrchestrator.CreateSoftwareParent</c>), an XUSB companion and
+/// the device above a pad.</para>
 /// </summary>
 internal static partial class DeviceNodeCreator
 {
@@ -104,8 +95,7 @@ internal static partial class DeviceNodeCreator
         identity ??= DeviceIdentity.ForIndex(controllerIndex);
 
         // The plan names the enumerator and the hardware and compatible IDs
-        // (PresentationPlan.Of). An &IG_00 enumerator is what makes HIDAPI
-        // and SDL3 skip the device and read it through XInput instead.
+        // (PresentationPlan.Of).
         string desc = profile.ProductString;
         string enumerator = plan.Enumerator!;
         string hwId = plan.HardwareIds[0];
@@ -226,33 +216,7 @@ internal static partial class DeviceNodeCreator
                 // counted 0, 1, 2.
                 DeviceIdentity.ApplyParentIdPrefix(instId, childPrefix, createKey: true);
 
-                // Issue #59. XUSB-companion profiles carry the xinputhid
-                // tripwire on this HID parent so WGI's OnPnpDeviceAdded
-                // routes the HID child away from HidClient::CreateProvider,
-                // leaving the companion's XUSB Gamepad as the only WGI
-                // entity. WHERE this is written decides whether it works:
-                // the value must be part of the device's property state
-                // when the devnode is REGISTERED. A plain registry write
-                // to Enum\<id>\UpperFilters after DIF_REGISTERDEVICE is
-                // invisible to the check at the HID child's first arrival
-                // and only honored on a later re-arrival - measured both
-                // ways on 26200: post-registration write doubled WGI in
-                // 3 of 3 fresh creates, while a disable/enable of the HID
-                // child (a re-arrival) was gated correctly every time. So
-                // it goes through SetupDi on the devinfo element, exactly
-                // like the hardware id above, before registration exists.
-                if (plan.UpperFilterTripwire)
-                {
-                    byte[] ufBytes = Encoding.Unicode.GetBytes("xinputhid\0\0");
-                    if (!SetupDiSetDeviceRegistryPropertyW(dis, devInfoHandle.AddrOfPinnedObject(),
-                            17 /*SPDRP_UPPERFILTERS*/, ufBytes, (uint)ufBytes.Length))
-                        DeviceOrchestrator.LogDiag(
-                            "      SPDRP_UPPERFILTERS pre-registration write failed; " +
-                            "WGI may double this controller (issue #59)");
-                }
-
-                // The compatible IDs the plan gives (PresentationPlan.Of): the
-                // XUSB ones WGI and GameInputSvc read, or the Bluetooth ones
+                // The compatible IDs the plan gives (PresentationPlan.Of), which
                 // SDL3 and hidapi read from the parent for the bus type.
                 string? compatMulti = plan.CompatibleIds.Count > 0
                     ? string.Join("\0", plan.CompatibleIds) + "\0\0" : null;
