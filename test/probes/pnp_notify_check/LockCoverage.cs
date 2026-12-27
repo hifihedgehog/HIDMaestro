@@ -13,9 +13,9 @@
 // are held to the same rule. A call of
 // RestartDevice, which disables and enables a devnode and takes no lock
 // itself, must sit inside a hold: a `using var` take whose block is open, or
-// a `using (...)` take whose statement it is. Its calls on a controller's own
-// devnodes are listed exclusions. No call of it names its devnode by a
-// literal: a restart is of a devnode the caller made.
+// a `using (...)` take whose statement it is, or be a listed exclusion. No
+// call of it names its devnode by a literal: a restart is of a devnode the
+// caller made.
 //
 // Direct registry writes to devnode keys are watched too: in a method that
 // names an Enum or DeviceClasses key, every write (a key created or opened
@@ -81,13 +81,11 @@ internal static class LockCoverage
         ("CM_Set_DevNode_PropertyW(", "ApplyFriendlyNameForController", "naming writes"),
         // A Bluetooth LE device's address and maker, on its own node.
         ("CM_Set_DevNode_PropertyW(", "SetString", "naming writes"),
-        // RestartDevice's disable and enable.
+        // RestartDevice's disable and enable. The one restart a create makes,
+        // of an XUSB companion whose interface has not come, goes through
+        // DeviceOrchestrator.CompanionRestart, a field that names no call.
         ("CM_Disable_DevNode(", "RestartDevice", "RestartDevice's CM_Disable_DevNode and CM_Enable_DevNode"),
         ("CM_Enable_DevNode(", "RestartDevice", "RestartDevice's CM_Disable_DevNode and CM_Enable_DevNode"),
-        // RestartDevice on a new controller's own ROOT parent. The XUSB
-        // companion's restart goes through DeviceOrchestrator.CompanionRestart,
-        // a field that names no call.
-        ("RestartDevice(", "SetupControllerCore", "RestartDevice's CM_Disable_DevNode and CM_Enable_DevNode"),
         // The driver package removal.
         ("/uninstall /force", "DeletePackage", "/uninstall /force"),
         // A retry's removal query, under its group's claims.
@@ -141,13 +139,10 @@ internal static class LockCoverage
         (".SetValue(\"ControllerIndex\"", "CreateXusbCompanion", "ControllerIndex"),
         ("CreateSubKey(dpPath)", "SetupControllerCore", "ControllerIndex"),
         (".SetValue(\"ControllerIndex\"", "SetupControllerCore", "ControllerIndex"),
-        // The HID parent's UpperFilters, on the controller's own devnode.
-        ("writable: true", "SetHidParentUpperFilterXinputhid", "UpperFilters"),
-        (".SetValue(\"UpperFilters\"", "SetHidParentUpperFilterXinputhid", "UpperFilters"),
-        // The filter an older program wrote on a plain device's record, taken
-        // off inside the registration's hold.
-        ("writable: true", "CreateSoftwareParent", "UpperFilters"),
-        ("DeleteValue(\"UpperFilters\"", "CreateSoftwareParent", "UpperFilters"),
+        // The filter an older program wrote on the record of a HID parent or
+        // of a companion, taken off inside the registration's hold.
+        ("writable: true", "TakeXinputhidOffRecord", "UpperFilters"),
+        ("DeleteValue(\"UpperFilters\"", "TakeXinputhidOffRecord", "UpperFilters"),
         // The reinstall flag on a software device's kept record, inside the
         // registration's hold too.
         ("writable: true", "RefreshRecord", "CONFIGFLAG_REINSTALL"),

@@ -132,35 +132,41 @@ internal static partial class Program
         Check("neither device is in the tree", !DeviceManager.InTree(one) && !DeviceManager.InTree(two), $"{one}: {DeviceManager.InTree(one)}, {two}: {DeviceManager.InTree(two)}");
     }
 
-    /// <summary>A copy of a pad with a descriptor of its own: programs read
-    /// that descriptor, on a HID device with xinputhid on itself and the
-    /// XUSB interface, as every one of these pads was through
-    /// 2.4.3.</summary>
+    /// <summary>Copies of a pad with a descriptor and with a button map of
+    /// their own: the device has them, xinputhid sits on its HID device and
+    /// XInput reads the pad through them, as wired, as every one of these
+    /// pads was through 2.4.3. HID programs are shown xinputhid's own
+    /// report format there.</summary>
     static void OwnUmdf2(HMContext ctx)
     {
-        Console.WriteLine("\n--- a copy with a descriptor of its own on UMDF2 ---");
+        Console.WriteLine("\n--- copies with a layout of their own on UMDF2 ---");
+        OneOwn(ctx, "a descriptor of its own", b => b.Descriptor(OwnDescriptor()), HMButton.X, 0x4000);
+        OneOwn(ctx, "A and B swapped in its button map", b => b.ButtonMap(SwappedMap()), HMButton.A, 0x2000);
+    }
+
+    static void OneOwn(HMContext ctx, string what, Func<HMProfileBuilder, HMProfileBuilder> change, HMButton press, ushort want)
+    {
         uint before = ConnectedSlots();
         string parent = "", child = "";
         try
         {
-            var copy = new HMProfileBuilder().FromProfile(ctx.GetProfile("xbox-series-xs-bt")!).Id("bthid-own").Descriptor(OwnDescriptor()).Build();
+            var copy = change(new HMProfileBuilder().FromProfile(ctx.GetProfile("xbox-series-xs-bt")!).Id("bthid-own")).Build();
             using var c = ctx.CreateController(copy, null, HMBackend.Umdf2);
             parent = c.InstanceId!;
             bool there = WaitUntil(() => (child = DeviceManager.GetChildIds(parent).FirstOrDefault(d => VhciClient.HasPresentInterface(d, s_xusbInterface) && VhciClient.HasPresentInterface(d, s_hidInterface)) ?? "").Length > 0, 5_000);
-            Check("the copy's HID device has the XUSB interface, and its parent carries no xinputhid", there && UsbNodeStamp.XinputhidOn(parent) != true, $"{parent}, {(child.Length == 0 ? "no such HID device" : child)}");
-            using var handle = CreateFileW(@"\\?\" + child.Replace('\\', '#') + "#{" + s_hidInterface + "}", 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
-            var caps = new ushort[32];
-            bool read = !handle.IsInvalid && HidD_GetPreparsedData(handle, out var data) && HidP_GetCaps(data, caps) >= 0 && HidD_FreePreparsedData(data);
-            int bytes = copy.Inner.GetOrBuildReportBuilder().InputReportByteSize + 1;
-            Check($"programs read the copy's descriptor there, {bytes} bytes a report with its ID", read && caps[1] == 0x01 && caps[0] == 0x05 && caps[2] == bytes,
-                  read ? $"usage {caps[1]:X2}/{caps[0]:X2}, {caps[2]} bytes" : $"open or read failed, error {Marshal.GetLastWin32Error()}");
+            Check($"{what}: the copy's HID device has the XUSB interface, and its parent carries no xinputhid", there && UsbNodeStamp.XinputhidOn(parent) != true, $"{parent}, {(child.Length == 0 ? "no such HID device" : child)}");
             uint slot = Slot(Pads[0], before, quiet: true);
-            Check("the copy has an XInput slot", slot < 4, $"slots {Slots(ConnectedSlots())}");
+            var down = new HMGamepadState { Buttons = press };
+            XINPUT_STATE last = default;
+            bool read = slot < 4 && WaitUntil(() => { c.SubmitState(in down); return XInputGetState(slot, out last) == 0 && (last.Gamepad.wButtons & 0xF000) == want; }, 3_000);
+            Check($"{what}: XInput reads {press} as 0x{want:X4} through the copy's layout", read, $"slot {slot}, 0x{last.Gamepad.wButtons:X4}");
+            bool ex = XInputGetCapabilitiesEx(1, slot, 0, out var caps) == 0;
+            Check($"{what}: XInput reads the pad as wired", ex && (caps.Caps.Flags & 0x0002) == 0, ex ? $"flags 0x{caps.Caps.Flags:X4}" : "no extended capabilities");
         }
-        catch (Exception e) { Check("the copy is created and read", false, $"{e.GetType().Name}: {e.Message}"); }
+        catch (Exception e) { Check($"{what}: the copy is created and read", false, $"{e.GetType().Name}: {e.Message}"); }
         WaitUntil(() => ConnectedSlots() == before, 5_000);
-        Check("the copy's slot is free after the dispose", ConnectedSlots() == before, $"slots {Slots(ConnectedSlots())}");
-        Gone("the copy", parent, child);
+        Check($"{what}: the copy's slot is free after the dispose", ConnectedSlots() == before, $"slots {Slots(ConnectedSlots())}");
+        Gone($"the copy with {what}", parent, child);
     }
 
     static void Reads(Pad pad, HMController c, uint slot, string tag)
@@ -372,11 +378,6 @@ internal static partial class Program
 
     // Ordinal 103.
     [DllImport("xinput1_4.dll", EntryPoint = "#103")] static extern uint XInputPowerOffController(uint index);
-    [DllImport("hid.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.U1)]
-    static extern bool HidD_GetPreparsedData(Microsoft.Win32.SafeHandles.SafeFileHandle handle, out IntPtr data);
-    [DllImport("hid.dll")] [return: MarshalAs(UnmanagedType.U1)] static extern bool HidD_FreePreparsedData(IntPtr data);
-    // HIDP_CAPS: usage, usage page, the input report's bytes.
-    [DllImport("hid.dll")] static extern int HidP_GetCaps(IntPtr data, ushort[] caps);
     [DllImport("hid.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.U1)]
     static extern bool HidD_GetInputReport(Microsoft.Win32.SafeHandles.SafeFileHandle handle, byte[] report, int length);
 }

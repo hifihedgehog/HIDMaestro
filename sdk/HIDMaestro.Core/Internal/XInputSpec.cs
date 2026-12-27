@@ -166,7 +166,8 @@ public sealed class XInputCapabilitiesSpec
     /// xusb22 puts there, the <c>bcdDevice</c> of a wired pad's device
     /// descriptor, or byte 15 of a wireless pad's link control packet.
     /// XInputGetCapabilitiesEx returns it, and SDL's XInput driver puts it
-    /// in the pad's GUID.
+    /// in the pad's GUID. The USB/IP backend writes it into the device
+    /// descriptor and its low byte into that packet.
     /// Default 0x0114, the retail wired pad's
     /// (<c>profiles/models/xusb-companion.json</c>).</summary>
     [JsonPropertyName("revision")]

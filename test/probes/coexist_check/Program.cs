@@ -81,10 +81,13 @@
 //      one program that has already cleaned up: the old devices go before
 //      the new ones are made. A wireless Xbox 360 pad made over a wired one
 //      reads as wireless in XInput, though both companions have one device
-//      ID. Last, a killed program's Xbox Bluetooth pad that another program
+//      ID. A create of an Xbox 360 pad leaves the filter xinputhid on no
+//      record. Last, a killed program's Xbox Bluetooth pad that another program
 //      has open: a create of the same pad under its key makes the pad again,
 //      and the new one answers HID calls and XInput. "heldpad" runs that part
-//      alone.
+//      alone. "--no-mice" after the section letters leaves out the pairs with
+//      a mouse, for a run on a machine somebody works on. The battery passes
+//      neither.
 //   N. A running program's controller whose devices are not present yet
 //      holds an older driver: InstallDriver adds its own beside it and
 //      removes nothing, and once that program is gone finds it current.
@@ -192,6 +195,9 @@ internal static partial class Program
 {
     static int s_total, s_failures;
 
+    // Whether section M leaves out its pairs with a mouse.
+    static bool s_noMice;
+
     static void Check(string name, bool ok, string detail = "")
     {
         s_total++;
@@ -271,6 +277,7 @@ internal static partial class Program
 
         Console.WriteLine("=== Programs that embed HIDMaestro, side by side ===");
         string only = args.Length > 0 ? args[0].ToUpperInvariant() : "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        s_noMice = args.Contains("--no-mice");
         // X8 churns devices with v1.12.0 code and runs only inside lane T's
         // sandbox. Named anywhere else, the whole run stops here, before
         // any cleanup, deploy or section touches the machine.
@@ -1375,11 +1382,14 @@ internal static partial class Program
     /// to a running program", and a DualShock 4 over an Xbox Series pad came
     /// up beside it (2026-12-24).
     ///
-    /// <para>In the Xbox 360 pad's case an Xbox 360 pad of another key is
-    /// then created. Its create gives xinputhid's filter to the parents of
-    /// the indices that have a companion record, and the killed pad's
-    /// companion left one on the mouse's index. The mouse's parent takes no
-    /// filter.</para>
+    /// <para>Beside the mouse and the DualShock 4 made over an Xbox 360 pad
+    /// an Xbox 360 pad of another key is then created. Through 2.4.3 that
+    /// create wrote the filter xinputhid on the parents of the indices that
+    /// have a companion record, and the killed pad's companion left one on
+    /// this index. Since 2.4.4 a create writes it nowhere: with it on the
+    /// pad's own records GameInput takes the pad for an Xbox One pad. The
+    /// Bluetooth pad's parent has the filter from the driver's INF, which
+    /// shows that the probe reads it where it is.</para>
     ///
     /// <para>The last pair is two Xbox 360 pads, a wireless one over a wired
     /// one. Their XUSB companions have the same device ID, and XInput names a
@@ -1395,21 +1405,22 @@ internal static partial class Program
         if (!Ok(first)) { Check("M3: the program's first create, whose cleanup runs once", false, first); return; }
         nu.Send("dispose");
         int n = 0;
-        foreach (var (old, kind) in new[]
+        foreach (var (old, kind, mouse) in new[]
         {
-            ("logitech-g502-hero", "razer-basilisk-v2"),
-            ("logitech-g502-hero", "dualshock-4-v2"),
-            ("dualshock-4-v2", "logitech-g502-hero"),
-            ("microsoft-sculpt-touch-mouse", "logitech-g502-hero"),
-            ("xbox-360-wired", "logitech-g502-hero"),
-            ("xbox-360-wired", "dualshock-4-v2"),
-            ("xbox-series-xs-bt", "dualshock-4-v2"),
-            ("logitech-g502-hero", "xbox-360-wired"),
-            ("dualshock-4-v2", "dualsense-composite"),
-            ("xbox-360-wired", "xbox-360-wireless"),
+            ("logitech-g502-hero", "razer-basilisk-v2", true),
+            ("logitech-g502-hero", "dualshock-4-v2", true),
+            ("dualshock-4-v2", "logitech-g502-hero", true),
+            ("microsoft-sculpt-touch-mouse", "logitech-g502-hero", true),
+            ("xbox-360-wired", "logitech-g502-hero", true),
+            ("xbox-360-wired", "dualshock-4-v2", false),
+            ("xbox-series-xs-bt", "dualshock-4-v2", false),
+            ("logitech-g502-hero", "xbox-360-wired", true),
+            ("dualshock-4-v2", "dualsense-composite", false),
+            ("xbox-360-wired", "xbox-360-wireless", false),
         })
         {
             string key = $"coexist-m3-{++n}", token = IdentityToken(key);
+            if (mouse && s_noMice) { Console.WriteLine($"  [SKIP] M3: {kind} under the key of a killed program's {old}: --no-mice"); continue; }
             bool twoXusbPads = kind == "xbox-360-wireless";
             string? index;
             using (var dead = PeerProcess.Start($"M3-{n}-killed"))
@@ -1417,6 +1428,12 @@ internal static partial class Program
                 string r = dead.Send($"create profile {old} {key}");
                 index = PeerProcess.Field(r, "transport");
                 if (!Ok(r)) { Check($"M3: {old} in the program to be killed", false, r); continue; }
+                if (old == "xbox-series-xs-bt")
+                {
+                    string btParent = PeerProcess.Field(r, "instance") ?? "none";
+                    Check("M3: control: the Bluetooth pad's parent has xinputhid's filter", Filters(btParent)?.Contains("xinputhid", StringComparer.OrdinalIgnoreCase) == true,
+                          $"{btParent}: {(Filters(btParent) is { } f ? $"[{string.Join(", ", f)}]" : "no record")}");
+                }
                 if (twoXusbPads)
                 {
                     string before = XInputReads(dead, "wired 045E:028E");
@@ -1435,13 +1452,14 @@ internal static partial class Program
             Check($"M3: {kind} under the key of a killed program's {old}: the old devices are gone, and the new controller has its index",
                   Ok(cn) && left.Count > 0 && want.SetEquals(now) && PeerProcess.Field(cn, "transport") == index,
                   $"left by the kill {string.Join(" + ", left)} on index {index}, then {(now.Count == 0 ? "none" : string.Join(" + ", now))}; {cn}");
-            if (old == "xbox-360-wired" && kind == "logitech-g502-hero" && Ok(cn))
+            if (old == "xbox-360-wired" && !twoXusbPads && Ok(cn))
             {
                 string pad = nu.Send("create xbox - coexist-m3-pad");
                 string padParent = PeerProcess.Field(pad, "instance") ?? "none";
-                Check("M3: an Xbox 360 pad created beside the mouse has xinputhid's filter on its own parent and puts none on the mouse's",
-                      Ok(pad) && Filters(padParent).Contains("xinputhid", StringComparer.OrdinalIgnoreCase) && Filters(instance).Length == 0,
-                      $"{padParent}: [{string.Join(", ", Filters(padParent))}], {instance}: [{string.Join(", ", Filters(instance))}]");
+                string[] records = { instance, padParent, $@"SWD\HIDMAESTRO\{IdentityToken("coexist-m3-pad")}" };
+                Check($"M3: an Xbox 360 pad created beside the {kind} puts xinputhid's filter on no record, the {kind}'s or its own two",
+                      Ok(pad) && records.All(r => Filters(r) is { Length: 0 }),
+                      string.Join(", ", records.Select(r => $"{r}: {(Filters(r) is { } f ? $"[{string.Join(", ", f)}]" : "no record")}")));
             }
             if (twoXusbPads && Ok(cn))
             {
@@ -1469,10 +1487,11 @@ internal static partial class Program
             return last;
         }
 
-        static string[] Filters(string instanceId)
+        // The upper filters on a device's record, null when it has no record.
+        static string[]? Filters(string instanceId)
         {
             using var k = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\{instanceId}");
-            return k?.GetValue("UpperFilters") as string[] ?? Array.Empty<string>();
+            return k == null ? null : k.GetValue("UpperFilters") as string[] ?? Array.Empty<string>();
         }
     }
 

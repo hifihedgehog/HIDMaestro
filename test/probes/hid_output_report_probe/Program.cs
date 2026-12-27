@@ -101,8 +101,10 @@ internal static class P
 
                 string path = detail.DevicePath;
                 Console.WriteLine($"  iface[{i-1}]: {path}");
-                // Filter for our virtual's HID child (VID 045E PID 028E IG_00)
-                if (!path.Contains("vid_045e&pid_028e&ig_00", StringComparison.OrdinalIgnoreCase)) continue;
+                // The HID child of a virtual xbox-360-wired, whose path has
+                // the revision between the IDs and IG_00 since 2.4.4.
+                if (!path.Contains("vid_045e&pid_028e&", StringComparison.OrdinalIgnoreCase)
+                    || !path.Contains("&ig_00#", StringComparison.OrdinalIgnoreCase)) continue;
 
                 Console.WriteLine($"Opening: {path}");
                 var handle = CreateFile(path, 0x40000000 /* GENERIC_WRITE */, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);

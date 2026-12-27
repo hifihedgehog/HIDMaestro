@@ -8,9 +8,10 @@
   is a HIDMaestro controller's when it carries one of the SDK's four
   controller hardware IDs, under whatever enumerator it sits: a pad's, a
   wheel's and a mouse's SWD\VID_xxxx&PID_yyyy parent, a Bluetooth pad's
-  under its segment, a digitizer's ROOT\HIDClass parent and an IG_00
-  parent other than 045E:028E must be reported with their HID children,
-  and a foreign ROOT\HIDClass device (vJoy's shape), another program's
+  under its segment, an Xbox 360 pad's below its XUSB companion, a
+  digitizer's ROOT\HIDClass parent and an older release's IG_00 parent
+  under ROOT must be reported with their HID children, each once, and a
+  foreign ROOT\HIDClass device (vJoy's shape), another program's
   software device under the SWD\VID_xxxx&PID_yyyy name a pad of ours has,
   a real mouse of a virtual one's VID and PID and the record Windows keeps
   of a closed device must not. A USB/IP controller is a device
@@ -52,9 +53,12 @@ $nodes = @(
     (Node 'ROOT\HIDCLASS\HM_0010' @('root\VID_056A&PID_0374', 'root\HIDMaestro') $false),
     # Another program's software device under the name the pad above has.
     (Node 'SWD\VID_046D&PID_C21D\OTHERPROGRAM' @('root\VID_046D&PID_C21D') $true @('HID\VID_046D&PID_C21D\1&7C8D9EAF&0&0000')),
+    # An Xbox 360 pad's XUSB companion and the pad's parent below it.
+    (Node 'SWD\HIDMAESTRO\HM_0003' @('root\VID_045E&PID_028E&REV_0114&XI_00', 'root\HIDMaestroXusbPad', 'root\VID_045E&PID_028E&XI_00', 'root\HIDMaestroXUSB') $true @('SWD\VID_045E&PID_028E&REV_0114&IG_00\HM_0003')),
+    (Node 'SWD\VID_045E&PID_028E&REV_0114&IG_00\HM_0003' @('root\VID_045E&PID_028E&REV_0114&IG_00', 'root\VID_045E&PID_028E&IG_00', 'root\HIDMaestro') $true @('HID\VID_045E&PID_028E&REV_0114&IG_00\1&3E4F5061&0&0000')),
+    # A parent under ROOT with IG_00 in its name, as older releases made
+    # them.
     (Node 'ROOT\VID_045E&PID_001B&IG_00\HM_0002' @('root\VID_045E&PID_001B&IG_00', 'root\HIDMaestro') $true @('HID\VID_045E&PID_001B&IG_00\1&1A2B3C4D&0&0000')),
-    (Node 'ROOT\VID_045E&PID_028E&IG_00\HM_0003' @('root\VID_045E&PID_028E&IG_00', 'root\HIDMaestro') $true @('HID\VID_045E&PID_028E&IG_00\1&3E4F5061&0&0000')),
-    (Node 'SWD\HIDMAESTRO\HM_0003' @('root\VID_045E&PID_028E&XI_00', 'root\HIDMaestroXUSB') $true),
     (Node 'SWD\HIDMAESTRO_VID_045E_PID_02FF&IG_00\HM_0004' @('root\VID_045E&PID_02FF&IG_00', 'root\HIDMaestroGamepad', 'root\HIDMaestro') $true @('HID\HIDMAESTRO_VID_045E_PID_02FF&IG_00\1&72839405&0&0000')),
     # An Xbox pad on a cable, below the device of its own that carries no
     # driver, and that device alone, left behind.
@@ -127,9 +131,9 @@ $expected = @(
     'SWD\VID_046D&PID_C21D\HM_0001', 'HID\VID_046D&PID_C21D\1&2D595CA7&0&0000',
     'SWD\{00001124-0000-1000-8000-00805f9b34fb}_VID&0002054c_PID&09cc\HM_0008', 'HID\{00001124-0000-1000-8000-00805f9b34fb}_VID&0002054c_PID&09cc\1&5A6B7C8D&0&0000',
     'ROOT\HIDCLASS\HM_0009', 'HID\HIDCLASS\1&6B7C8D9E&0&0000',
-    'ROOT\VID_045E&PID_001B&IG_00\HM_0002', 'HID\VID_045E&PID_001B&IG_00\1&1A2B3C4D&0&0000',
-    'ROOT\VID_045E&PID_028E&IG_00\HM_0003', 'HID\VID_045E&PID_028E&IG_00\1&3E4F5061&0&0000',
     'SWD\HIDMAESTRO\HM_0003',
+    'SWD\VID_045E&PID_028E&REV_0114&IG_00\HM_0003', 'HID\VID_045E&PID_028E&REV_0114&IG_00\1&3E4F5061&0&0000',
+    'ROOT\VID_045E&PID_001B&IG_00\HM_0002', 'HID\VID_045E&PID_001B&IG_00\1&1A2B3C4D&0&0000',
     'SWD\HIDMAESTRO_VID_045E_PID_02FF&IG_00\HM_0004', 'HID\HIDMAESTRO_VID_045E_PID_02FF&IG_00\1&72839405&0&0000',
     'SWD\HIDMAESTRO_GIP\HM_0011',
     'SWD\HIDMAESTRO_VID&045E_PID&0B12_VID_045E_PID_02FF&IG_00\HM_0011', 'HID\HIDMAESTRO_VID&045E_PID&0B12_VID_045E_PID_02FF&IG_00\1&8D9EAFB0&0&0000',
@@ -183,16 +187,17 @@ $unstamped = @($nodes | ForEach-Object {
 $noStamp = Select-HMOwnedDevnodes $unstamped $owned
 Check 'nothing below a host controller without ROOT\HIDMAESTRO_UDE is counted' (-not ($noStamp -contains 'USB\VID_054C&PID_0CE6\HM0001'))
 
-# A scenario that starts with nothing and leaves a pad's software device, a
-# digitizer's root device, an IG_00 parent and the device above an Xbox pad
-# behind.
-$after = Select-HMOwnedDevnodes @($nodes | Where-Object { $_.Id -in 'SWD\VID_046D&PID_C21D\HM_0001', 'ROOT\HIDCLASS\HM_0009', 'ROOT\VID_045E&PID_001B&IG_00\HM_0002', 'SWD\HIDMAESTRO_GIP\HM_0012', 'ROOT\HIDCLASS\0000', 'SWD\VID_046D&PID_C21D\OTHERPROGRAM' }) $owned
+# A scenario that starts with nothing and leaves a pad's software device, an
+# Xbox 360 pad's parent whose companion went, a digitizer's root device, an
+# older release's IG_00 parent and the device above an Xbox pad behind.
+$after = Select-HMOwnedDevnodes @($nodes | Where-Object { $_.Id -in 'SWD\VID_046D&PID_C21D\HM_0001', 'SWD\VID_045E&PID_028E&REV_0114&IG_00\HM_0003', 'ROOT\HIDCLASS\HM_0009', 'ROOT\VID_045E&PID_001B&IG_00\HM_0002', 'SWD\HIDMAESTRO_GIP\HM_0012', 'ROOT\HIDCLASS\0000', 'SWD\VID_046D&PID_C21D\OTHERPROGRAM' }) $owned
 $left = Get-HMLeftovers -Baseline @() -After $after
 Check 'the leftover check reports a pad''s SWD\VID_xxxx&PID_yyyy parent' ($left -contains 'SWD\VID_046D&PID_C21D\HM_0001')
 Check 'the leftover check reports its HID child' ($left -contains 'HID\VID_046D&PID_C21D\1&2D595CA7&0&0000')
 Check 'the leftover check reports a digitizer''s ROOT\HIDClass parent' ($left -contains 'ROOT\HIDCLASS\HM_0009')
 Check 'the leftover check reports the digitizer''s HID child' ($left -contains 'HID\HIDCLASS\1&6B7C8D9E&0&0000')
-Check 'the leftover check reports an IG_00 parent other than 045E:028E' ($left -contains 'ROOT\VID_045E&PID_001B&IG_00\HM_0002')
+Check 'the leftover check reports an Xbox 360 pad''s parent' ($left -contains 'SWD\VID_045E&PID_028E&REV_0114&IG_00\HM_0003')
+Check 'the leftover check reports an older release''s IG_00 parent under ROOT' ($left -contains 'ROOT\VID_045E&PID_001B&IG_00\HM_0002')
 Check 'the leftover check reports the device above an Xbox pad' ($left -contains 'SWD\HIDMAESTRO_GIP\HM_0012')
 Check 'the leftover check does not report a foreign root device' (-not ($left -contains 'ROOT\HIDCLASS\0000'))
 Check 'the leftover check does not report a foreign software device' (-not ($left -contains 'SWD\VID_046D&PID_C21D\OTHERPROGRAM'))

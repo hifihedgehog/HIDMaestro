@@ -1,3 +1,9 @@
+# Sends one output report to a HID device through HidD_SetOutputReport.
+# HidOutProbe.exe prints the paths of the HID devices, a virtual
+# xbox-360-wired's among them:
+#   \\?\HID#VID_045E&PID_028E&REV_0114&IG_00#...#{4d1e55b2-...}
+param([Parameter(Mandatory)][string]$Path)
+
 $code = @'
 using System;
 using System.Runtime.InteropServices;
@@ -12,10 +18,8 @@ public static class H {
 }
 '@
 Add-Type -TypeDefinition $code
-# Known path pattern
-$path = '\\?\HID#VID_045E&PID_028E&IG_00#1&8326b1a&24e&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}'
-Write-Output "Opening: $path"
-$h = [H]::CreateFileW($path, 0x40000000, 3, [IntPtr]::Zero, 3, 0, [IntPtr]::Zero)
+Write-Output "Opening: $Path"
+$h = [H]::CreateFileW($Path, 0x40000000, 3, [IntPtr]::Zero, 3, 0, [IntPtr]::Zero)
 if ($h.IsInvalid) {
     Write-Output "CreateFile failed: $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
     exit 1
