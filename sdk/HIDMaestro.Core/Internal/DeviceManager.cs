@@ -3614,7 +3614,7 @@ public static partial class DeviceManager
         return new string(buffer, 0, (int)idLen);
     }
 
-    /// <summary>The ParentIdPrefix a ROOT parent under
+    /// <summary>The ParentIdPrefix a ROOT or SWD parent under
     /// <paramref name="enumerator"/> gives its HID child: the identity's
     /// own, <paramref name="basePrefix"/>, unless a record of a child on
     /// that path is out of the tree with no Driver value and names
