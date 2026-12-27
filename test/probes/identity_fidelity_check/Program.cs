@@ -61,6 +61,17 @@
 //                                 with its pins. On umdf2 then the names
 //                                 of one HID device: Windows' own, and an
 //                                 older release's taken away. Elevated.
+//   gameinput <backend> [under-root]
+//                                 the live run's GameInput part alone
+//                                 (GameInputIds.cs). under-root makes the
+//                                 plain devices of umdf2 where 2.4.3 had
+//                                 them. A program that listens then hears of
+//                                 none, and a new one reads 0000:0000 for
+//                                 those on a cable, so the run has to fail.
+//                                 Elevated.
+//   gameinput-list                what GameInput lists in a program that
+//                                 starts now. The two above start it. No
+//                                 device.
 //   record <backend> <SDL3 dir> <out file> [ids]
 //                                 the same creates, written as a pins file.
 //                                 Elevated.
@@ -108,6 +119,18 @@ internal static class Program
                     Live(lb, args[2], args.Skip(3).ToArray(), record: null);
                     break;
                 }
+                case "gameinput" when args.Length >= 2 && ParseBackend(args[1]) is { } gb && (args.Length == 2 || args.Length == 3 && args[2] == "under-root"):
+                {
+                    if (!Elevated()) { Console.WriteLine("  refused: gameinput needs elevation"); return 3; }
+                    if (SdkConsumers.Find() is { } other) { Console.WriteLine($"  SKIP: {other} holds HIDMaestro state on this machine."); return 2; }
+                    using var ctx = new HMContext(gb);
+                    ctx.LoadDefaultProfiles();
+                    ctx.InstallDriver();
+                    GameInputIds.Run(ctx, gb, Deployable(ctx, gb), Scale, (name, ok, detail) => Check(name, ok, detail), underRoot: args.Length == 3);
+                    break;
+                }
+                case GameInputIds.ListArgument:
+                    return GameInputIds.List(Scale);
                 case "record" when args.Length >= 4 && ParseBackend(args[1]) is { } rb:
                 {
                     if (!Elevated()) { Console.WriteLine("  refused: record needs elevation"); return 3; }
@@ -116,7 +139,7 @@ internal static class Program
                     break;
                 }
                 default:
-                    Console.WriteLine("usage: IdentityFidelityCheck offline | live <umdf2|usbip|auto> <SDL3 dir> [profile ids] | record <umdf2|usbip|auto> <SDL3 dir> <out file> [profile ids]");
+                    Console.WriteLine("usage: IdentityFidelityCheck offline | live <umdf2|usbip|auto> <SDL3 dir> [profile ids] | gameinput <umdf2|usbip|auto> [under-root] | record <umdf2|usbip|auto> <SDL3 dir> <out file> [profile ids]");
                     return 2;
             }
         }
@@ -137,6 +160,11 @@ internal static class Program
         "auto" => HMContext.MachineBackend,
         _ => null,
     };
+
+    /// <summary>Every profile a create on the backend can present, by
+    /// id.</summary>
+    static List<HMProfile> Deployable(HMContext ctx, HMBackend backend) =>
+        ctx.AllProfiles.Where(p => p.IsDeployable && p.SupportsBackend(backend)).OrderBy(p => p.Id, StringComparer.Ordinal).ToList();
 
     static bool Elevated()
     {
@@ -624,10 +652,9 @@ internal static class Program
         ctx.LoadDefaultProfiles();
         ctx.InstallDriver();
         Console.WriteLine($"  backend {backend}, machine backend {HMContext.MachineBackend}, session {Process.GetCurrentProcess().SessionId}, {Environment.OSVersion.Version}, SDL {Sdl.Version}");
-        var profiles = (ids.Length > 0
-                ? ids.Select(i => ctx.GetProfile(i) ?? throw new ArgumentException($"no profile {i}"))
-                : ctx.AllProfiles.Where(p => p.IsDeployable && p.SupportsBackend(backend)))
-            .OrderBy(p => p.Id, StringComparer.Ordinal).ToList();
+        var profiles = ids.Length > 0
+            ? ids.Select(i => ctx.GetProfile(i) ?? throw new ArgumentException($"no profile {i}")).OrderBy(p => p.Id, StringComparer.Ordinal).ToList()
+            : Deployable(ctx, backend);
         Console.WriteLine($"  {profiles.Count} profiles");
 
         using var output = record != null ? new StreamWriter(record, append: false, new UTF8Encoding(false)) { NewLine = "\n" } : null;

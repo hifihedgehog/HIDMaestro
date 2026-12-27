@@ -18,7 +18,7 @@
 //      the new state.
 //   G. A consumer usage arrives as a generic HID report.
 //   H. Every keyboard and mouse in the catalog starts, appears to Raw Input
-//      as its kind, and acknowledges delivery.
+//      as its kind, acknowledges delivery, and is in a container of its own.
 //   I. An output or feature report written through HidD_SetFeature,
 //      HidD_SetOutputReport or WriteFile reaches OutputReceived split at
 //      its first byte, with Report ID 5 and with no report IDs.
@@ -30,10 +30,10 @@
 //      consumer, sends them, and then the devices leave Raw Input. A child
 //      process of this probe is the consumer. The cleanup that follows
 //      removes all three of its devices, the keyboard included, which
-//      Windows will not disable. Then a consumer exits with F24 held and
-//      disposes nothing, while a second thread of it goes on submitting the
-//      key: F24 goes up before the SDK's exit handler removes the keyboard,
-//      and stays up.
+//      Windows does not let a program disable. Then a consumer exits with
+//      F24 held and disposes nothing, while a second thread of it goes on
+//      submitting the key: F24 goes up before the SDK's exit handler
+//      removes the keyboard, and stays up.
 //   K. A left click right after a typed key arrives (issue #81,
 //      TypingGuard.cs): the mouse is in a container of its own. A mouse in
 //      the computer's own container is the control. It runs before J,
@@ -90,8 +90,10 @@ internal static class Program
     static extern uint CM_Locate_DevNodeW(out uint devInst, string deviceId, uint flags);
 
     /// <summary>The UMDF2 driver's devices whose hardware IDs carry this
-    /// VID and PID, live or phantom: a keyboard's under ROOT\HIDCLASS, and a
-    /// mouse's software device under SWD\VID_v&amp;PID_p (issue #81).</summary>
+    /// VID and PID, live or phantom: software devices under
+    /// SWD\VID_v&amp;PID_p, and the control mouse of section K, which is
+    /// under ROOT\HIDCLASS as every keyboard and mouse of an older release
+    /// was.</summary>
     static List<string> DriverDevices(string tag)
     {
         var ids = new List<string>();
@@ -128,19 +130,20 @@ internal static class Program
         return ids;
     }
 
-    /// <summary>The device is gone as its backend removes it: a UMDF2 root
-    /// device neither live nor phantom, a mouse's software device and a
-    /// USB/IP persona's USB device no longer present. Windows keeps the
-    /// record of a software device its program closed, and of a USB device
-    /// once unplugged, as a real one's.</summary>
+    /// <summary>The device is gone as its backend removes it: a root device
+    /// neither live nor phantom, a software device and a USB/IP persona's
+    /// USB device no longer present. Windows keeps the record of a software
+    /// device its program closed, and of a USB device once unplugged, as a
+    /// real one's.</summary>
     static bool Removed(string instanceId) =>
         instanceId.StartsWith(@"USB\", StringComparison.OrdinalIgnoreCase)
         || instanceId.StartsWith(@"SWD\", StringComparison.OrdinalIgnoreCase)
             ? CM_Locate_DevNodeW(out _, instanceId, 0) != 0
             : DeviceGone(instanceId);
 
-    /// <summary>A Raw Input device of this VID and PID. A keyboard sits
-    /// under the HIDClass enumerator, so its path does not carry them.</summary>
+    /// <summary>A Raw Input device of this VID and PID. The path of a
+    /// Bluetooth one carries them in another form, and the control mouse's
+    /// under HIDCLASS not at all.</summary>
     static bool Is(string path, string tag)
     {
         if (path.Contains(tag, StringComparison.OrdinalIgnoreCase)) return true;
@@ -1551,9 +1554,9 @@ internal static class Program
               moves.All(x => Math.Abs(x.X - 32768) < 64 && Math.Abs(x.Y - 32768) < 64),
               moves.Count == 0 ? "no report" : string.Join(", ", moves.Select(x => $"{x.X},{x.Y}")));
 
-        // The cleanup removes every device the dead consumer left. Windows
-        // will not disable a keyboard, so the keyboard's root refuses the
-        // plain disable and has to go the way Dispose removes it.
+        // The cleanup removes every device the dead consumer left, the
+        // keyboard included, which Windows does not let a program disable:
+        // it has to go the way Dispose removes it.
         var cleanup = Stopwatch.StartNew();
         HMContext.RemoveAllVirtualControllers();
         long cleanupMs = cleanup.ElapsedMilliseconds;
@@ -1718,8 +1721,7 @@ internal static class Program
                 var aw = Stopwatch.StartNew();
                 while (!pad.DeliversEveryReport && aw.ElapsedMilliseconds < HangMs) Thread.Sleep(20);
                 if (!pad.DeliversEveryReport) failures.Add($"{p.Id}: no delivery acknowledgement");
-                // Issue #81: a keyboard with a mouse collection counts too.
-                if (p.Inner.GetOrBuildKeyboardMousePacker().HasMouse && TypingGuard.InComputerContainer(pad) is string where)
+                if (TypingGuard.InComputerContainer(pad) is string where)
                     failures.Add($"{p.Id}: {where} is in the computer's own container");
             }
             catch (Exception ex) { failures.Add($"{p.Id}: {ex.GetType().Name}: {ex.Message}"); }
@@ -1730,7 +1732,7 @@ internal static class Program
             }
         }
         foreach (var f in failures) Console.WriteLine($"    {f}");
-        Check($"every one starts, reaches Raw Input as its kind and acknowledges delivery, each mouse in a container of its own ({sw.Elapsed.TotalSeconds:F0} s)",
+        Check($"every one starts, reaches Raw Input as its kind and acknowledges delivery, each in a container of its own ({sw.Elapsed.TotalSeconds:F0} s)",
               failures.Count == 0, $"{failures.Count} failed");
     }
 }

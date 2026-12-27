@@ -21,8 +21,9 @@
 // The SDK's removal test takes a child as removed on its parent's
 // notification and does not watch its own, so S77 fails when that own
 // notification comes after RemoveDevice let the PnP lock go, or not at
-// all. A DualShock 4 and an Xbox 360 wired are timed, each in a window of
-// its own.
+// all. A DualShock 4, whose parent is a software device, the same pad under
+// ROOT, where a digitizer's parent is, and an Xbox 360 wired are timed,
+// each in a window of its own.
 //
 // A controller on the USB/IP backend leaves by plug-out: its Dispose
 // unplugs the device from the host controller, and Windows removes the USB
@@ -523,22 +524,26 @@ internal static class Program
         // The removal test waits for DEVICEINSTANCEREMOVED for every devnode
         // in the tree when its removal starts, a child removed while its
         // parent is in the tree on the parent's. Each kind of removal the SDK
-        // makes must end its test on it: a ROOT HID device and its child
-        // (SetupDiRemoveDevice), an Xbox 360's ROOT device and its software
-        // XUSB companion (SwDeviceClose through hmswd.exe), and an xinputhid
-        // software device with its HID children.
+        // makes must end its test on it: a plain device's software device
+        // with its HID child (SwDeviceClose through hmswd.exe), the
+        // DualShock 4 above, a ROOT HID device with its child
+        // (SetupDiRemoveDevice), a digitizer's kind, made here by the
+        // library's test switch, an Xbox 360's ROOT device and its software
+        // XUSB companion, and an xinputhid software device with its HID
+        // children.
         //
-        // An Xbox 360's ROOT parent defers its child as a DualShock 4's does,
-        // so its child is timed too, in a window of its own. An xinputhid
-        // device's children are removed after its software close: one still
-        // in the tree at its call counts gone without a notification, or not
-        // gone, and CheckRemovals fails on either.
+        // An Xbox 360's ROOT parent defers its child as the root HID device
+        // does, so its child is timed too, in a window of its own. An
+        // xinputhid device's children are removed after its software close:
+        // one still in the tree at its call counts gone without a
+        // notification, or not gone, and CheckRemovals fails on either.
         //
         // On USB/IP each is timed in a window of its own, as the DualShock 4
         // is there.
-        foreach (string id in new[] { "xbox-360-wired", "xbox-series-xs-bt" })
+        foreach (var (profileId, underRoot) in new[] { ("dualshock-4-v2", true), ("xbox-360-wired", false), ("xbox-series-xs-bt", false) })
         {
-            var p = ctx.GetProfile(id)!;
+            var p = ctx.GetProfile(profileId)!;
+            string id = profileId + (underRoot ? " under ROOT" : "");
             HMBackend backend;
             try { backend = ctx.ResolveBackend(p); }
             catch (HMBackendNotSupportedException e)
@@ -547,12 +552,17 @@ internal static class Program
                 continue;
             }
             bool onUsbip = backend == HMBackend.Usbip;
+            if (onUsbip && underRoot) continue;
             var r0 = Removals();
-            var timedHere = id == "xbox-360-wired" || onUsbip ? new ChildTiming() : null;
+            var timedHere = profileId != "xbox-series-xs-bt" || onUsbip ? new ChildTiming() : null;
             var held = timedHere?.Hold();
             if (held != null) timedHere!.WaitRegistered(held);
             timedHere?.CreateStarting();
-            var more = ctx.CreateController(p, "pnp-notify-check-" + id);
+            HMController more;
+            PresentationPlan.MiceUnderRootForTest = underRoot;
+            try { more = ctx.CreateController(p, "pnp-notify-check-" + profileId + (underRoot ? "-root" : "")); }
+            finally { PresentationPlan.MiceUnderRootForTest = false; }
+            if (underRoot) Check($"{id}: its parent is a root device", more.InstanceId?.StartsWith(@"ROOT\", StringComparison.OrdinalIgnoreCase) == true, more.InstanceId ?? "none");
             var tree = onUsbip ? UsbTreeOf(more) : Array.Empty<string>();
             timedHere?.DisposeStarting(more.InstanceId, ChildrenOf(more.InstanceId));
             more.Dispose();

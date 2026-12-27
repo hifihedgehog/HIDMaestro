@@ -4,7 +4,8 @@
 // stick for about 0.7 s after a typed letter or Space, and for as long as a
 // letter is held. It takes a mouse in the computer's own container for a
 // built-in one, so a virtual mouse made there loses clicks while the user
-// types. HIDMaestro makes a mouse in a container of its own.
+// types. HIDMaestro makes a mouse in a container of its own, as it does
+// every device but a digitizer and an Xbox 360 pad.
 //
 //   - The parent and the HID child of a mouse are in a container that is not
 //     the computer's (DEVPKEY_Device_InLocalMachineContainer), on UMDF2 the
@@ -98,8 +99,8 @@ internal static class TypingGuard
 
     /// <summary>The parents of one identity as a mouse, a game controller, a
     /// Bluetooth mouse, an XInput controller and the first mouse again. They
-    /// share a token and a ParentIdPrefix, some under ROOT and some under
-    /// SWD.</summary>
+    /// share a token and a ParentIdPrefix, the XInput controller's under
+    /// ROOT and the others under SWD.</summary>
     static void OneSlot(HMContext ctx, Action<string, bool, string> check)
     {
         var problems = new List<string>();
@@ -110,7 +111,7 @@ internal static class TypingGuard
         foreach (var (id, under) in new[]
         {
             ("logitech-g502-hero", @"SWD\VID_046D&PID_C08B\"),
-            ("dualshock-4-v2", @"ROOT\HIDClass\"),
+            ("dualshock-4-v2", @"SWD\VID_054C&PID_09CC\"),
             ("microsoft-sculpt-touch-mouse", @"SWD\{00001124-0000-1000-8000-00805f9b34fb}_VID&0002045e_PID&077c\"),
             ("xbox-360-wired", @"ROOT\VID_045E&PID_028E&IG_00\"),
             ("logitech-g502-hero", @"SWD\VID_046D&PID_C08B\"),
