@@ -104,25 +104,30 @@ public sealed partial class HMController : IDisposable
     /// <summary>The raw-frame lengths <paramref name="own"/>'s form takes
     /// and <paramref name="presented"/>'s does not: the data-lane report
     /// with and without its ID, the extended report with and without its
-    /// ID, and the state block.</summary>
+    /// ID, and the state block. A data-lane frame carries no ID, so the
+    /// presented form counts without it: a Series pad's report over
+    /// Bluetooth has 17 bytes with its ID, and the profile's own report has
+    /// 17 and no ID.</summary>
     private static bool[]? OtherFormRawLengths(ControllerProfile own, ControllerProfile presented)
     {
-        static HashSet<int> Lengths(ControllerProfile p)
+        static HashSet<int> Lengths(ControllerProfile p, bool asSubmitted)
         {
             var set = new HashSet<int>();
             if (p.HasDescriptor)
             {
-                int n = DeviceOrchestrator.DriverInputReport(p).Length;
-                set.Add(n);
-                set.Add(n - 1);
+                var (id, n, _) = DeviceOrchestrator.DriverInputReport(p);
+                if (id == 0 || !asSubmitted) set.Add(n);
+                if (id != 0 || !asSubmitted) set.Add(n - 1);
             }
             if (p.ExtendedReport is { Size: > 0 } ext) { set.Add(ext.Size); set.Add(ext.Size - 1); }
             if (p.StateBlock is { Size: > 0 } block) set.Add(block.Size);
             set.Remove(0);
             return set;
         }
-        var only = Lengths(own);
-        only.ExceptWith(Lengths(presented));
+        var taken = Lengths(presented, asSubmitted: true);
+        if (taken.SetEquals(Lengths(own, asSubmitted: true))) return null;
+        var only = Lengths(own, asSubmitted: false);
+        only.ExceptWith(taken);
         only.RemoveWhere(n => n <= 0);
         if (only.Count == 0) return null;
         int max = 0;

@@ -297,9 +297,8 @@ internal static partial class Program
         XINPUT_STATE last = default;
         bool ok = WaitUntil(() => { c.SubmitRawReport(frame); return XInputGetState(slot, out last) == 0 && last.Gamepad.wButtons == 0x4000; }, 3_000);
         Check($"{pad.Id}: a raw frame of the Bluetooth form with X pressed reads X in XInput", ok, $"{frame.Length} bytes, 0x{last.Gamepad.wButtons:X4}");
-        int old = new[] { own.Length, own.Length - 1 }.FirstOrDefault(n => n > 0 && n != now.Length && n != now.Length - 1);
+        int old = own.Id == 0 ? own.Length : own.Length - 1;
         Console.WriteLine($"  report lengths: {own.Length} with ID {own.Id} in the profile's own form, {now.Length} with ID {now.Id} in the Bluetooth form");
-        if (old == 0) return;
         string said = "taken";
         try { c.SubmitRawReport(new byte[old]); } catch (ArgumentException e) { said = e.Message; }
         Check($"{pad.Id}: a raw frame of the profile's own length, {old} bytes, is refused with the form to build for", said.Contains("FormOn(HMBackend.Umdf2)", StringComparison.Ordinal), said);
