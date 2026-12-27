@@ -273,14 +273,15 @@ internal static class RivalScan
             ("HIDClass", true), ("HIDCLASS", true), ("VID_045E&PID_028E&IG_00", true), ("vid_0e6f&pid_0213&ig_00", true),
             ("VID_045E&PID_028E&XI_00", false), ("VID_045E&PID_028E&IG_01", false), ("VID_045E&PID_28E&IG_00", false),
             ("VID_045G&PID_028E&IG_00", false), ("HID_IG_00", false), ("HIDMAESTRO", false), ("USB", false), ("SYSTEM", false),
-            ("VID_046D&PID_C08B", false),
+            ("VID_046D&PID_C08B", false), ("VID_045E&PID_028E&REV_0114&IG_00", false),
             ("{00001124-0000-1000-8000-00805f9b34fb}_VID&0002054c_PID&0ce6", true),
             ("{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&02045e_PID&0b13_REV&0523_000000000000", false),
         })
             check($"rival: IsRootParentEnumerator({e}) is {want}", PresentationPlan.IsRootParentEnumerator(e) == want, "");
 
-        // And SWD parents: an xinputhid pad's, and a plain device's,
-        // VID_vvvv&PID_pppp or its Bluetooth segment.
+        // And SWD parents: an xinputhid pad's, a plain device's,
+        // VID_vvvv&PID_pppp or its Bluetooth segment, and the one of a pad
+        // with an XUSB companion above it, with its revision and &IG_00.
         foreach (var (e, want) in new[]
         {
             ("HIDMAESTRO_VID_045E_PID_0B13&IG_00", true),
@@ -288,6 +289,9 @@ internal static class RivalScan
             ("HIDMAESTRO_VID&045E_PID&0B12&IG_00", false), ("HIDMAESTRO_VID&045E_PID&0B1_VID_045E_PID_02FF&IG_000", false),
             ("HIDMAESTRO_VID&045E_PID&0B12_VID&045E_PID&02FF&IG_00", false), ("HIDMAESTRO_VID_045E_PID_0B12_VID_045E_PID_02FF&IG_00", false),
             ("VID_046D&PID_C08B", true), ("vid_046d&pid_c08b", true),
+            ("VID_045E&PID_028E&REV_0114&IG_00", true), ("vid_045e&pid_028e&rev_0114&ig_00", true),
+            ("VID_045E&PID_028E&IG_00", false), ("VID_045E&PID_028E&REV_0114", false), ("VID_045E&PID_028E&REV_0114&IG_01", false),
+            ("VID_045E&PID_028E&REV_011G&IG_00", false), ("VID_045E&PID_028E&REV_114&IG_00", false), ("VID_045E&PID_028E&RIV_0114&IG_00", false),
             ("{00001124-0000-1000-8000-00805f9b34fb}_VID&0002045e_PID&077c", true),
             ("{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&02045e_PID&0b13_REV&0523_000000000000", true),
             ("{00001812-0000-1000-8000-00805F9B34FB}_DEV_VID&02045E_PID&0B13_REV&0523_000000000000", true),

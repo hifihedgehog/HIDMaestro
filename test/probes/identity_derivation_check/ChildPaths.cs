@@ -4,7 +4,9 @@
 // parent's enumerator, the second field of its device ID: ROOT\HIDClass\HM_0000
 // has the child HID\HIDCLASS\1&hash&0&0000, SWD\VID_054C&PID_09CC\HM_0000 has
 // HID\VID_054C&PID_09CC\1&hash&0&0000, ROOT\VID_045E&PID_028E&IG_00\...
-// has HID\VID_045E&PID_028E&IG_00\..., and
+// has HID\VID_045E&PID_028E&IG_00\...,
+// SWD\VID_045E&PID_028E&REV_0114&IG_00\... has
+// HID\VID_045E&PID_028E&REV_0114&IG_00\..., and
 // SWD\HIDMAESTRO_VID_045E_PID_0B00&IG_00\... has
 // HID\HIDMAESTRO_VID_045E_PID_0B00&IG_00\... (the design note, mechanism 6,
 // has the sources). Two children share a path only when their parents
@@ -18,8 +20,11 @@
 // are PresentationPlan.Of. A plain device's parent was under ROOT, a
 // mouse's up to v2.4.2 and any other's up to v2.4.3, and is under SWD now.
 // A USB one was ROOT\HIDClass there, whose child path no parent of now
-// shares. A Bluetooth one has had one segment in both since v2.4.2, so the
-// parents of v2.4.2 and v2.4.3 under ROOT are parents here too. The key
+// shares. A Bluetooth one has had one segment in both since v2.4.2. The
+// parent of a pad with an XUSB companion above it was
+// ROOT\VID_vvvv&PID_pppp&IG_00 up to v2.4.3, and its name under SWD holds
+// the revision, so no child path of the two is the same. The parents of
+// v2.4.2 and v2.4.3 under ROOT are parents here too. The key
 // forms are the default identity of an
 // index, the canonical "index:N" key, which v1.8.0 and v1.8.1 also named
 // HM_<hash> with the same prefix, and consumer keys. v1 derives the same
@@ -115,7 +120,7 @@ internal static class ChildPaths
         using var ctx = new HMContext();
         ctx.LoadDefaultProfiles();
         var slots = new HashSet<(string Version, string Root, string Enumerator)>();
-        int profiles = 0, v1Missing = 0, plain = 0;
+        int profiles = 0, v1Missing = 0, plain = 0, belowCompanion = 0;
         // The segments a Bluetooth device kept when its parent moved from
         // ROOT to SWD.
         var moved = new HashSet<string>(StringComparer.Ordinal);
@@ -125,7 +130,12 @@ internal static class ChildPaths
             profiles++;
             var plan = PresentationPlan.Of(p.Inner);
             if (Slot(plan.Path.ToString(), plan.Enumerator) is { } v2) slots.Add(("v2", v2.Root, v2.Enumerator));
-            if (plan.Path == PresentationPlan.CreatePath.OwnContainer)
+            if (plan.CompanionAbove)
+            {
+                belowCompanion++;
+                slots.Add(("v2", "ROOT", WithoutRevision(plan.Enumerator!)));
+            }
+            else if (plan.Path == PresentationPlan.CreatePath.OwnContainer)
             {
                 // The parent v2.4.2 made for the same device, and v2.4.3 for
                 // every one but a mouse. Both releases run the same scan at
@@ -152,6 +162,11 @@ internal static class ChildPaths
 
         check($"paths: v2.4.2 made the parent of each of the {plain} plain devices, now in a container of its own, under ROOT",
               plain > 0 && notUnderRoot.Count == 0, string.Join(", ", notUnderRoot));
+
+        check($"paths: the parent of each of the {belowCompanion} pads with an XUSB companion above it has the name v2.4.3 gave it under ROOT, and its revision",
+              belowCompanion > 0 && ctx.AllProfiles.Select(p => PresentationPlan.Of(p.Inner)).Where(plan => plan.CompanionAbove)
+                  .All(plan => WithoutRevision(plan.Enumerator!) == $"{plan.HardwareIds[^2][5..]}" && PresentationPlan.IsRootParentEnumerator(WithoutRevision(plan.Enumerator!))),
+              string.Join(", ", ctx.AllProfiles.Select(p => PresentationPlan.Of(p.Inner)).Where(plan => plan.CompanionAbove).Select(plan => plan.Enumerator).Distinct()));
 
         // The segments of ROOT and SWD parents coincide for the Bluetooth
         // devices alone, v2.4.2's and v2.4.3's under ROOT and this release's
@@ -251,6 +266,12 @@ internal static class ChildPaths
         check($"paths: every one of {other} pairs on two child paths, other controllers, creates beside the other",
               quiet == other, string.Join("; ", noisy));
     }
+
+    /// <summary>The ROOT enumerator v2.0.0 to v2.4.3 made the parent of a
+    /// pad with an XUSB companion under: this release's name without
+    /// <c>&amp;REV_rrrr</c>.</summary>
+    internal static string WithoutRevision(string enumerator) =>
+        enumerator.IndexOf("&REV_", StringComparison.Ordinal) is var at and >= 0 ? enumerator.Remove(at, 9) : enumerator;
 
     static (string Root, string Enumerator)? Slot(string path, string? enumerator) => path switch
     {

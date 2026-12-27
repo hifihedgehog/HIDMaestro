@@ -8,7 +8,8 @@
 // reads a child's enumerator segment, the parent's own
 // (SWD\VID_057E&PID_2009\... has the child HID\VID_057E&PID_2009\...).
 // Checked over the plan of every catalog profile, so a profile whose parent
-// moves (every plain device's, from ROOT to SWD) stays inside every sweep.
+// moves (every plain device's and every Xbox 360 pad's, from ROOT to SWD)
+// stays inside every sweep.
 // Checked again over each one's parent up to 2.4.3, which an older program
 // can have left. No device.
 
@@ -39,12 +40,17 @@ internal static class SweepCoverage
             .SelectMany(p => new[] { PresentationPlan.Of(p.Inner), Before(p.Inner) })
             .Where(plan => plan.Enumerator != null)
             .Select(plan => (plan.Path, Enumerator: plan.Enumerator!))
+            // An Xbox 360 pad's parent up to 2.4.3.
+            .Concat(ctx.AllProfiles.Select(p => PresentationPlan.Of(p.Inner)).Where(plan => plan.CompanionAbove)
+                .Select(plan => (Path: PresentationPlan.CreatePath.Root, Enumerator: ChildPaths.WithoutRevision(plan.Enumerator!))))
             .Distinct()
             .OrderBy(e => e.Enumerator, StringComparer.Ordinal)
             .ToList();
-        check($"sweeps: the catalog's plans of this release and of 2.4.2 name {enumerators.Count} parent enumerators, HIDClass among them",
+        check($"sweeps: the catalog's plans of this release and of 2.4.2 name {enumerators.Count} parent enumerators, HIDClass and an Xbox 360 pad's old and new one among them",
               enumerators.Any(e => e.Path == PresentationPlan.CreatePath.Root && e.Enumerator == "HIDClass")
-              && enumerators.Any(e => e.Path == PresentationPlan.CreatePath.OwnContainer), "");
+              && enumerators.Any(e => e.Path == PresentationPlan.CreatePath.OwnContainer && !e.Enumerator.Contains("&IG_00", StringComparison.Ordinal))
+              && enumerators.Any(e => e == (PresentationPlan.CreatePath.Root, "VID_045E&PID_028E&IG_00"))
+              && enumerators.Any(e => e == (PresentationPlan.CreatePath.OwnContainer, "VID_045E&PID_028E&REV_0114&IG_00")), "");
         foreach (var (path, e) in enumerators)
         {
             bool root = path == PresentationPlan.CreatePath.Root;
