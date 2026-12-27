@@ -3497,7 +3497,11 @@ function Scenario-Backend-Parity {
 # the strings by index. On UMDF2 the HID device of a profile without a
 # hidDeviceDescription keeps the name Windows gives it, a name written there
 # as releases before 2.4.4 wrote it goes at the next naming pass, and a
-# friendly name of another program's stays. A pinned line holds for both
+# friendly name of another program's stays. GameInput lists pads of
+# different kinds, a wheel and the wired Xbox pads once each under their own
+# IDs and revision, in a program that listened before the device came and in
+# one that starts after it (GameInputIds.cs). A Windows without GameInput
+# leaves that part out with a note. A pinned line holds for both
 # backends unless it names one, and on every Windows unless it names the
 # build it holds from. A line that names either follows a comment that says
 # why. A profile whose device a driver package from outside Windows and
@@ -3521,7 +3525,7 @@ function Scenario-Identity-Fidelity {
     foreach ($backend in $backends) {
         try {
             Invoke-Probe -Dir 'identity_fidelity_check' -Exe 'IdentityFidelityCheck.exe' -Arguments "live $backend `"$sdl`"" -Tag "live-$backend" -SkipCodes @(2) `
-                         -Message "a profile on $backend no longer reads to the HID class, XInput, Windows.Gaming.Input, SDL or Chrome as its pins say, or gives another manufacturer string (see probe stdout)"
+                         -Message "a profile on $backend no longer reads to the HID class, XInput, Windows.Gaming.Input, SDL or Chrome as its pins say, gives another manufacturer string, or is not one device under its own IDs to GameInput (see probe stdout)"
         } catch { $failed += $_.Exception.Message }
     }
     if ($failed.Count -gt 0) { throw ($failed -join ' AND ') }
