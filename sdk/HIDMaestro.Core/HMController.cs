@@ -13,9 +13,9 @@ namespace HIDMaestro;
 /// <para><b>Input</b> (host → game): the consumer pushes <see cref="HMGamepadState"/>
 /// frames via <see cref="SubmitState"/> at whatever rate they want: typically the
 /// rate of their real input source. The SDK translates the abstract state into the
-/// profile's native HID descriptor format and writes it to a shared section that
-/// the kernel-side driver reads at ~250 Hz. There is no internal pumping thread;
-/// the consumer drives the cadence.</para>
+/// profile's native HID descriptor format, writes it to a shared section and
+/// signals the driver, which wakes for each frame and sleeps between them. There is
+/// no internal pumping thread. The consumer drives the cadence.</para>
 ///
 /// <para><b>Output</b> (game → host): the SDK runs a background reader thread that
 /// captures rumble / haptics / FFB / LED commands from any host application and
@@ -1198,28 +1198,6 @@ public sealed partial class HMController : IDisposable
         return 0.0;
     }
 
-    /// <summary>Push the next input frame to the virtual controller.
-    /// The SDK encodes <paramref name="state"/> into the active profile's
-    /// HID report layout and publishes it via shared memory. The SDK copies
-    /// whatever it keeps of the state for a later report, an idle repeat or
-    /// the device clock's next report, <see cref="HMGamepadState.Axes"/>
-    /// included, so the dictionary may be rewritten for the next frame once
-    /// this returns.
-    ///
-    /// <para>A profile whose <c>extendedReport.send</c> is <c>"clock"</c>
-    /// (the Steam Deck, the 2015 Steam Controller and the 2026 Steam
-    /// Controller) reports on its own clock, one report every
-    /// <c>idleFrameIntervalMs</c>, as the real device does. On it this call
-    /// stores the state and sends nothing: the next report carries it,
-    /// encoded then, so the device's packet counter advances once a report.
-    /// An accumulating sensor timestamp (the 2026 Steam Controller's) advances
-    /// once a report while <see cref="HMGamepadState.SensorTimestamp"/> is 0,
-    /// on the SDK's own clock, and once per new consumer stamp otherwise: a
-    /// report that carries a stamp already counted repeats the field.
-    /// A state that a later call replaces before that report never goes
-    /// out. The report rate is the device's whatever rate this is called
-    /// at, and the state reaches the wire up to one period later, half a
-    /// period on average.</para></summary>
     // The report the pad sends its Guide button in, outside the layout
     // report, and the button as that report last carried it. Written under
     // _submitLock.
@@ -1293,6 +1271,28 @@ public sealed partial class HMController : IDisposable
         UsbipHandle!.Device.SendGuideReport(report, down);
     }
 
+    /// <summary>Push the next input frame to the virtual controller.
+    /// The SDK encodes <paramref name="state"/> into the active profile's
+    /// HID report layout and publishes it via shared memory. The SDK copies
+    /// whatever it keeps of the state for a later report, an idle repeat or
+    /// the device clock's next report, <see cref="HMGamepadState.Axes"/>
+    /// included, so the dictionary may be rewritten for the next frame once
+    /// this returns.
+    ///
+    /// <para>A profile whose <c>extendedReport.send</c> is <c>"clock"</c>
+    /// (the Steam Deck, the 2015 Steam Controller and the 2026 Steam
+    /// Controller) reports on its own clock, one report every
+    /// <c>idleFrameIntervalMs</c>, as the real device does. On it this call
+    /// stores the state and sends nothing: the next report carries it,
+    /// encoded then, so the device's packet counter advances once a report.
+    /// An accumulating sensor timestamp (the 2026 Steam Controller's) advances
+    /// once a report while <see cref="HMGamepadState.SensorTimestamp"/> is 0,
+    /// on the SDK's own clock, and once per new consumer stamp otherwise: a
+    /// report that carries a stamp already counted repeats the field.
+    /// A state that a later call replaces before that report never goes
+    /// out. The report rate is the device's whatever rate this is called
+    /// at, and the state reaches the wire up to one period later, half a
+    /// period on average.</para></summary>
     public void SubmitState(in HMGamepadState state)
     {
         ThrowIfDisposed();
@@ -1806,9 +1806,10 @@ public sealed partial class HMController : IDisposable
         return Internal.WinUsbBinding.Bind(this);
     }
 
-    /// <summary>Push a raw HID input report for features that
-    /// <see cref="HMGamepadState"/> doesn't model: touchpad coordinates,
-    /// gyroscope, sensor packets, vendor extensions.
+    /// <summary>Push a raw HID input report for data that
+    /// <see cref="HMGamepadState"/> has no field for, such as a DualSense's
+    /// trigger feedback or a vendor's own bytes. The state has the touchpad,
+    /// motion and the battery.
     ///
     /// <para>Pass <b>data bytes only</b>: do NOT include a Report ID prefix.
     /// The driver prepends the Report ID automatically (same as

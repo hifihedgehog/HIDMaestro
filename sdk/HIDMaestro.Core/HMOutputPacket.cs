@@ -64,8 +64,11 @@ public enum HMOutputSource : byte
     /// for configuration writes.</summary>
     HidFeature = 1,
 
-    /// <summary>XInputSetState. Bytes are the XUSB-wire-format vibration packet,
-    /// typically 5 bytes: cmd + size + lo motor + hi motor + reserved.</summary>
+    /// <summary>XInputSetState. Bytes are the XUSB vibration packet, 5 bytes:
+    /// controller, light, low-frequency motor, high-frequency motor, flags.
+    /// Flag 0x02 sets the motors and flag 0x01 the player light. A packet
+    /// with 0x01 and without 0x02 sets the light alone and holds 0 for both
+    /// motors, so it changes no rumble.</summary>
     XInput     = 2,
 
     /// <summary>v1.3.5: host-issued HidD_GetFeature. Notifies the consumer

@@ -280,8 +280,9 @@ public sealed class HMMicrophoneInput
 /// <summary>One UAC control write from the host (volume slider, mute).</summary>
 public sealed class HMAudioControlChangedEventArgs : EventArgs
 {
-    /// <summary><c>"speaker"</c> or <c>"microphone"</c>, per the
-    /// profile's audioControls declaration.</summary>
+    /// <summary>The name in the profile's audioControls declaration:
+    /// <c>"speaker"</c> or, on the DualShock 4 composite, <c>"headset"</c>
+    /// for the output, <c>"microphone"</c> for the input.</summary>
     public string Function { get; init; } = "";
 
     /// <summary>True for a Mute write, false for Volume.</summary>
@@ -290,7 +291,10 @@ public sealed class HMAudioControlChangedEventArgs : EventArgs
     /// <summary>The mute state, when <see cref="IsMute"/>.</summary>
     public bool MuteValue { get; init; }
 
-    /// <summary>Volume in dB (UAC1 s16 raw / 256), when a volume write.</summary>
+    /// <summary>Volume in dB (UAC1 s16 raw / 256), when a volume write, in
+    /// the range the profile's audioControls declare. An output's range ends
+    /// at or below 0 dB. A microphone's is a gain: 0 to +48 dB on the
+    /// DualSense composite, -23.25 to +24 dB on the DualShock 4's.</summary>
     public double VolumeDb { get; init; }
 
     /// <summary>The raw UAC1 wire value.</summary>

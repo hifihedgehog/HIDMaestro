@@ -22,7 +22,15 @@ public sealed class HMOutputDecodedEventArgs : EventArgs
     /// <item><description><c>rgb24</c> → <c>byte[3]</c> (R, G, B)</description></item>
     /// <item><description><c>bytes-passthrough</c> → <c>byte[]</c> (length per declared range)</description></item>
     /// <item><description><c>button-mask</c> → <c>List&lt;string&gt;</c> of pressed-button names</description></item>
-    /// </list></summary>
+    /// </list>
+    ///
+    /// <para>Every declared field is here, also one the report does not set.
+    /// The report's own flag bytes say which ones it sets, and the others
+    /// hold 0. DualShock 4: <c>validFlag0</c> 0x01 sets the motors, 0x02 the
+    /// light bar. DualSense: <c>validFlag0</c> 0x01 or 0x02, or
+    /// <c>validFlag2</c> 0x04, sets the motors, and <c>validFlag1</c> 0x04 the
+    /// light bar. A DualSense report with none of its motor flags stops a
+    /// rumble.</para></summary>
     public IReadOnlyDictionary<string, object> Fields { get; init; } = null!;
 
     /// <summary>Raw bytes of the report including the report ID at byte 0.

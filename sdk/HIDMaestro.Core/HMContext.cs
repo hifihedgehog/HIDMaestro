@@ -282,8 +282,8 @@ public sealed class HMContext : IDisposable
     /// on the first USB/IP create, the same way the UMDF2 driver does, so
     /// <see cref="CreateController"/> works either way. Read this only when
     /// you want to tell the user that the first such controller will
-    /// trigger a one-time driver install (a few seconds, and USB devices
-    /// blink once as Windows re-enumerates the root hubs).</para>
+    /// trigger a one-time driver install of a few seconds. No USB device
+    /// disconnects.</para>
     ///
     /// <para>Pure presence probe: requires no admin and installs
     /// nothing. False in a build that carries no USB/IP transport for this
@@ -1240,8 +1240,9 @@ public sealed class HMContext : IDisposable
         get { ThrowIfDisposed(); lock (_lock) return _controllers.Values.ToArray(); }
     }
 
-    /// <summary>Re-apply friendly names to every live controller. Call once
-    /// after creating ALL controllers: there is a Windows PnP race where the
+    /// <summary>Re-apply friendly names to every live controller. Call it
+    /// once after creating ALL controllers, and again after each controller
+    /// you add later: there is a Windows PnP race where the
     /// first controller's friendly name gets overwritten by the SECOND
     /// controller's driver-bind activity. Re-applying after all PnP has
     /// settled makes the writes stick. The proven pre-SDK test app called

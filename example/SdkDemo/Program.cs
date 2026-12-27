@@ -77,12 +77,14 @@ Console.WriteLine("OK");
 // ── 3a. Override the joy.cpl label for ctrl1 ─────────────────────────
 // joy.cpl and DirectInput UIs read an OEM-name table that Windows
 // pre-populates for many common VID:PIDs. HMOemNameOverride replaces
-// the entry for a given VID:PID with a label of your choice. The write
+// the entry for a given VID:PID with a label of your choice. The PID is
+// the one the HID device reports, HidProductId, which is 0x02FF for the
+// wired Xbox One and Series pads whatever their ProductId. The write
 // is crash-safe: the prior value is captured to a HIDMaestro-owned
 // registry record before DirectInput is touched, so RecoverOrphans at
 // startup can always restore the original.
 ushort x360Vid = x360Profile.VendorId;
-ushort x360Pid = x360Profile.ProductId;
+ushort x360Pid = x360Profile.HidProductId;
 HMOemNameOverride.Set(x360Vid, x360Pid, "SdkDemo Custom Label");
 Console.WriteLine($"  Overrode joy.cpl label for VID_{x360Vid:X4}&PID_{x360Pid:X4} " +
                   $"-> \"SdkDemo Custom Label\" (open joy.cpl in another window to verify)");
@@ -243,23 +245,13 @@ while (sw.ElapsedMilliseconds < 5_000)
 double hz = frames * 1000.0 / sw.ElapsedMilliseconds;
 Console.WriteLine($"  Sent {frames} frames per controller ({hz:F0} Hz)");
 
-// ── 6. SubmitRawReport: for exotic HID features ─────────────────────
-// Some devices have capabilities that HMGamepadState doesn't model:
-// touchpad coordinates, gyroscope data, vendor-specific LED control,
-// sensor packets, etc. SubmitRawReport sends an arbitrary HID input
-// report. The first byte is the Report ID (or 0 if the descriptor
-// declares no Report IDs).
-//
-// Example: send a single raw report with Report ID 0 and 16 bytes of
-// payload. In a real consumer you'd use this for touchpad coordinates,
-// motion sensor data, or any feature the profile's HID descriptor
-// declares but HMGamepadState doesn't cover.
-byte[] rawReport = new byte[17]; // report ID (1 byte) + 16 bytes payload
-rawReport[0] = 0x00;             // Report ID 0 (or whatever the descriptor uses)
-// ... fill rawReport[1..16] with the desired HID report bytes ...
-// ctrl0.SubmitRawReport(rawReport);  // uncommented, this would override the
-//                                     // current state with raw bytes
-Console.WriteLine("  (SubmitRawReport available for exotic HID features: see source)");
+// ── 6. SubmitRawReport: for data the state has no field for ─────────
+// HMGamepadState has the sticks, buttons, touchpad, motion and battery.
+// SubmitRawReport sends a report your program built, for anything else:
+// the trigger feedback of a DualSense, or a vendor's own bytes. It takes
+// the data bytes without the Report ID, which the driver puts in front.
+// Section 12c sends one.
+Console.WriteLine("  (SubmitRawReport sends data the state has no field for: see section 12c)");
 
 // ── 7. Dispose a single controller while others stay live ────────────
 // Each HMController is independently disposable. Disposing one removes
@@ -559,12 +551,26 @@ Console.WriteLine("\n  10c. Sony BT vendor-blob path (Report 0x31)...");
     {
         ctrlDsBt.OutputDecoded += (sender, e) =>
         {
-            if (e.Fields.TryGetValue("leftMotor", out var lm)
+            if (!e.Fields.ContainsKey("validFlag0")) return;   // a report without the pad's state
+
+            // Every field is filled, also the ones this report does not set.
+            // Its flag bytes say which it sets: a report for the motors holds
+            // black for the light bar, and must not change it.
+            byte Flags(string name) => e.Fields.TryGetValue(name, out var f) && f is byte b ? b : (byte)0;
+            bool motors = (Flags("validFlag0") & 0x03) != 0 || (Flags("validFlag2") & 0x04) != 0;
+            bool light  = (Flags("validFlag1") & 0x04) != 0;
+
+            if (!motors)
+            {
+                // A report with none of the motor flags ends a rumble.
+                Console.WriteLine("    [decoded] rumble off");
+            }
+            else if (e.Fields.TryGetValue("leftMotor", out var lm)
                 && e.Fields.TryGetValue("rightMotor", out var rm))
             {
                 Console.WriteLine($"    [decoded] rumble L={lm} R={rm}");
             }
-            if (e.Fields.TryGetValue("lightbar", out var rgb) && rgb is byte[] c)
+            if (light && e.Fields.TryGetValue("lightbar", out var rgb) && rgb is byte[] c)
             {
                 Console.WriteLine($"    [decoded] lightbar RGB=#{c[0]:X2}{c[1]:X2}{c[2]:X2}");
             }
@@ -784,19 +790,19 @@ Console.WriteLine("\n  12b. Xbox Series X|S Bluetooth: via SubmitState");
     Thread.Sleep(1500);
 }
 
-// ── 12c. DualSense (PS5): with touchpad via SubmitRawReport ────────
+// ── 12c. DualSense (PS5): SubmitState and SubmitRawReport ──────────
 // Profile: dualsense | VID 054C PID 0CE6 | Report ID 0x01 | 64 bytes
-// Standard fields work via SubmitState. For touchpad/gyro/battery,
-// use SubmitRawReport with the 63-byte data buffer (no Report ID
-// prefix: the driver adds 0x01 automatically).
-Console.WriteLine("\n  12c. DualSense: SubmitState + SubmitRawReport for touchpad");
+// SubmitState carries the touchpad, motion and the battery too. A raw
+// report is for the rest. It takes the 63 data bytes without the Report
+// ID: the driver adds 0x01.
+Console.WriteLine("\n  12c. DualSense: SubmitState with a finger on the touchpad, then a raw report");
 {
     var dsProfile2 = ctx.GetProfile("dualsense")!;
     Console.Write($"  Creating {dsProfile2.Name}... ");
     using var ds = ctx.CreateController(dsProfile2);
     Console.WriteLine("OK");
 
-    // Option A: SubmitState for standard fields only (no touchpad)
+    // Option A: SubmitState, the right call for nearly every program
     ds.SubmitState(new HMGamepadState
     {
         Axes = HMGamepadStateHelpers.StandardAxes(ds.Profile,
@@ -805,35 +811,44 @@ Console.WriteLine("\n  12c. DualSense: SubmitState + SubmitRawReport for touchpa
             leftTrigger: 0.5f),
         Buttons     =  HMButton.A | HMButton.B,  // Cross + Circle
         Hat         =  HMHat.West,
+        TouchpadFinger0Active = true,
+        TouchpadFinger0X      = 960,   // 0..1919
+        TouchpadFinger0Y      = 471,   // 0..1079
+        BatteryLevel = 10,             // 0..10
+        BatteryFull  = true,
     });
-    Console.WriteLine("  Submitted DualSense state via SubmitState (Cross + Circle)");
+    Console.WriteLine("  Submitted DualSense state via SubmitState (Cross + Circle, a finger at 960, 471)");
 
-    // Option B: SubmitRawReport for full control including touchpad.
-    // 63 bytes data (Sony USB wire format). Byte offsets:
-    //   0-3:   LX, LY, RX, RY (0-255, center=128)
-    //   4-5:   hat(4b) + buttons(14b) packed LE
-    //   6:     special (PS=0x01, touchpad click=0x02)
-    //   7-8:   L2, R2 (0-255)
-    //   9-10:  timestamp (LE, 10µs ticks)
-    //   11:    battery level
-    //   12-31: IMU (gyro 3x16b LE + accel 3x16b LE) + padding
-    //   32:    touch packet count
-    //   33-41: touch finger data (packet counter + 2 fingers)
-    //   42-62: reserved
+    // Option B: SubmitRawReport, for bytes the state has no field for.
+    // The 63 data bytes of a DualSense's USB report:
+    //   0-3:   LX, LY, RX, RY (0-255, center 128)
+    //   4-5:   L2, R2 (0-255)
+    //   6:     sequence number
+    //   7:     hat (low 4 bits, 8 = none), Square 0x10, Cross 0x20,
+    //          Circle 0x40, Triangle 0x80
+    //   8:     L1, R1, L2, R2, Create, Options, L3, R3 (0x01 to 0x80)
+    //   9:     PS 0x01, touchpad click 0x02, mute 0x04
+    //   15-20: gyroscope (3x16b LE), 21-26: accelerometer (3x16b LE)
+    //   27-30: sensor timestamp (LE)
+    //   32-35: finger 0, 36-39: finger 1 (bit 7 of the first byte: lifted)
+    //   40-47: touch time, trigger feedback, host time, trigger effects.
+    //          A program that forwards a real DualSense copies these
+    //          eight bytes, which games with adaptive triggers read.
+    //   52:    battery level (low 4 bits), charging state (high 4 bits)
     byte[] dsRaw = new byte[63];
     dsRaw[0] = 100; dsRaw[1] = 150; dsRaw[2] = 128; dsRaw[3] = 128; // sticks
-    dsRaw[4] = 0x08 | (1 << 5) | (1 << 6);  // hat=None + Cross + Circle
-    dsRaw[7] = 128; // L2 half-pressed
-    dsRaw[11] = 0xFF; // battery full
-    dsRaw[32] = 1; // one touch packet
-    dsRaw[34] = 0x00; // finger 0 down
+    dsRaw[4] = 128;                 // L2 half pressed
+    dsRaw[7] = 0x08 | 0x20 | 0x40;  // no D-pad direction, Cross, Circle
+    dsRaw[8] = 0x04;                // L2's button
+    dsRaw[32] = 0x00;               // finger 0 down
     int dsTx = 960, dsTy = 471;
-    dsRaw[35] = (byte)(dsTx & 0xFF);
-    dsRaw[36] = (byte)(((dsTx >> 8) & 0x0F) | ((dsTy << 4) & 0xF0));
-    dsRaw[37] = (byte)(dsTy >> 4);
-    dsRaw[38] = 0x80; // finger 1 lifted
+    dsRaw[33] = (byte)(dsTx & 0xFF);
+    dsRaw[34] = (byte)(((dsTx >> 8) & 0x0F) | ((dsTy << 4) & 0xF0));
+    dsRaw[35] = (byte)(dsTy >> 4);
+    dsRaw[36] = 0x80;               // finger 1 lifted
+    dsRaw[52] = 0x2A;               // battery full: state 2, level 10
     ds.SubmitRawReport(dsRaw);
-    Console.WriteLine("  Submitted DualSense raw report with touchpad at (960, 471)");
+    Console.WriteLine("  Submitted a DualSense raw report with a finger at (960, 471)");
     Thread.Sleep(1500);
 }
 

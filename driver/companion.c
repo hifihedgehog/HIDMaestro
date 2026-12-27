@@ -1370,8 +1370,8 @@ void CompanionIoControl(
     case IOCTL_XUSB_SET_STATE: {
         /* XInput rumble. Forward the wire-format vibration packet to the
          * output shared section as source=XInput. The consumer interprets
-         * the bytes (typical packet is 5 bytes: cmd + size + lo motor +
-         * hi motor + reserved, or 4 bytes for the raw XINPUT_VIBRATION).
+         * the bytes (5: controller, light, low-frequency motor,
+         * high-frequency motor, flags: 0x01 the light, 0x02 the motors).
          *
          * CRITICAL: a stale-HIDMAESTRO-after-live-swap gate. When the user
          * live-swaps from an Xbox 360 profile to another, TeardownController
