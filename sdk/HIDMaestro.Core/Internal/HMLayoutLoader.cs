@@ -452,6 +452,7 @@ public static class HMLayoutValidator
                 break;
 
             case HMDancePadLayout d:
+                CheckDpad(ctx, d.Dpad, "dpad");
                 if (d.Pads != null)
                     foreach (var (key, b) in PresentValues(d.Pads, "pads"))
                         CheckButton(ctx, b.ButtonIndex, Member("pads", key) + ".buttonIndex");

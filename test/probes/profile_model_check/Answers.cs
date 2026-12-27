@@ -216,7 +216,7 @@ internal static class Answers
 
     // ── The Sony models ──────────────────────────────────────────────────
 
-    /// <summary>Each Sony catalog profile names its model and answers the
+    /// <summary>Each Sony pad in the catalog names its model and answers the
     /// seven Sony report IDs: the index at byte 6 of 0x09 and 0x12, and on
     /// Bluetooth a CRC-32 over A3 and the answer in the last four bytes of
     /// 0x05, 0x09 and 0x20. Byte for byte against 9bd6279's tables is the
@@ -226,7 +226,7 @@ internal static class Answers
         using var ctx = new HMContext();
         ctx.LoadDefaultProfiles();
         var sony = ctx.AllProfiles.Where(p => p.VendorId == 0x054C && p.Inner.Resolved.Model.FeatureStubs != null).ToList();
-        c.Check("sixteen Sony catalog profiles carry answers", sony.Count == 16, string.Join(", ", sony.Select(p => p.Id)));
+        c.Check("fifteen Sony catalog profiles carry answers", sony.Count == 15, string.Join(", ", sony.Select(p => p.Id)));
         foreach (var p in sony)
         {
             c.Run($"{p.Id}: takes its answers from the model it names", () =>

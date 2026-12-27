@@ -587,7 +587,7 @@ Four catalog descriptors held main items of tag 0, which HID 1.11 section 6.2.2.
 
 Windows' own parser refused three catalog descriptors. HID class runs it on the descriptor at the device's start (`HidP_GetCollectionDescription`), so each of these devices failed its start with problem code 10. S37's `report_length_check` loads the machine's hidparse.sys into its process and runs that call on every descriptor the SDK gives the driver:
 
-- `ps3-remote`: hid-sony.c writes its Usage Minimum and one Input item with no data byte, and hidparse refuses both (0xC000001D). HID 1.11 section 6.2.2.2 gives such an item the value 0, so the profile writes both with a data byte of 0: 69 bytes and the same 12-byte report.
+- `ps3-remote`: hid-sony.c writes its Usage Minimum and one Input item with no data byte, and hidparse refuses both (0xC000001D). HID 1.11 section 6.2.2.2 gives such an item the value 0, so the profile writes both with a data byte of 0: 69 bytes and the same 12-byte report. The constant byte those items leave at the front of the report is the remote's report ID, 1: [PS3BluMote](https://github.com/Ben-Barron/PS3BluMote) and [bdremote-ng](https://github.com/wrw28/bdremote-ng) read it there. Since 2.4.4 the profile declares it with a Report ID item, 65 bytes in all, and the report is as long as before.
 - `tinyusb-generic-gamepad`: its reports were not whole bytes. It now serves TinyUSB's `TUD_HID_REPORT_DESC_GAMEPAD` with its report ID 2: a 12-byte input report of six 8-bit axes, an 8-bit hat and 32 buttons, and no output or feature report, where it declared a 14-byte input, a 9-byte output and a 2-byte feature report.
 - `nacon-bigben-ps4`: Linux's fixed descriptor, whose Feature item has no usage. It now serves the descriptor the pad serves (hid-bigbenff.c): a 27-byte input report with X, Y, Z and Rz and with L2 and R2 as buttons 7 and 8, beside 8-byte vendor output and feature reports, where it declared a 35-byte input report. 146B:0902 is BigBen's wired game pad for the PS3, so the profile is now "BigBen Game Pad for PS3", with "Bigben Interactive" and "Bigben Game Pad" as its USB strings. Its id is unchanged.
 
@@ -605,7 +605,7 @@ Sixteen profiles send a different data report on a UMDF2 controller:
 | `joycon-charging-grip` | 0x21, 49 bytes | 0x3F, 12 bytes |
 | `switch2-pro-controller` | 0x05, 64 bytes | 0x09, 64 bytes |
 | `joypad-steam-input` | 0x02, 64 bytes | 0x01, 64 bytes |
-| `ps3-remote` | 0x00, 17 bytes, the driver's default | 0x00, 12 bytes |
+| `ps3-remote` | 0x00, 17 bytes, the driver's default | 0x00, 12 bytes. Since 2.4.4 0x01, 12 bytes |
 | `circuitpython-gamepad` | 0x05, 6 bytes | 0x05, 7 bytes |
 | `pxn-vd6` | 0x01, 62 bytes | 0x01, 63 bytes |
 | `thrustmaster-t16000m` | 0x00, 10 bytes | 0x00, 9 bytes |

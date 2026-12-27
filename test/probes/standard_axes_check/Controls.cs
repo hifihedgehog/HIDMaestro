@@ -152,6 +152,7 @@ internal static class Controls
         sega-mega-drive-mini            01 7F 7F 7F 7F 0F 00 00
         sega-astro-city-mini            01 7F 7F 7F 7F 0F 00 00
         taito-egret-ii-mini             00 00 7F 7F
+        ps3-remote                      01 00 00 00 FF FF FF FF FF FF 00 05
         logitech-g25                    08 00 00 02 80 FF FF FF 80 80 03
         logitech-g27                    08 00 00 00 80 FF FF FF 80 80 1C
         logitech-g29                    08 00 00 00 00 80 FF FF FF 80 80 04
@@ -220,6 +221,7 @@ internal static class Controls
     /// role fits, by label. LeftStick and RightStick are the stick clicks.
     /// </summary>
     const string Buttons = @"
+        xbox-360-dance-pad    FaceA=0 FaceB=1 FaceX=2 FaceY=3 Back=6 Start=7
         ps-classic            FaceY=0 FaceB=1 FaceA=2 FaceX=3 LeftTriggerClick=4 RightTriggerClick=5 LeftBumper=6 RightBumper=7 Back=8 Start=9
         dualsense             FaceX=0 FaceA=1 FaceB=2 FaceY=3 Share=8 Options=9 LeftStick=10 RightStick=11 Ps=12 Touchpad=13 Mute=14
         dualsense-bt          LeftStick=10 RightStick=11 Ps=12 Touchpad=13
@@ -356,6 +358,7 @@ internal static class Controls
                     .Select(b => (b.Role == HMButtonRole.Unknown ? b.Label : b.Role.ToString(), b.ButtonIndex))
                     .Concat(g.Sticks.Where(s => s.ClickButton != null).Select(s => ((string?)$"{s.Side}Stick", s.ClickButton!.Value))),
                 HMArcadeStickLayout a => a.FaceButtons.Concat(a.SystemButtons).Select(b => (b.Role == HMButtonRole.Unknown ? b.Label : b.Role.ToString(), b.ButtonIndex)),
+                HMDancePadLayout d => d.Pads.Values.Concat(d.SystemButtons).Select(b => (b.Role == HMButtonRole.Unknown ? b.Label : b.Role.ToString(), b.ButtonIndex)),
                 HMHotasLayout h => h.StickButtons.Concat(h.ThrottleButtons).Select(b => (b.Role == HMButtonRole.Unknown ? b.Label : b.Role.ToString(), b.ButtonIndex)),
                 _ => Array.Empty<(string?, int)>(),
             };

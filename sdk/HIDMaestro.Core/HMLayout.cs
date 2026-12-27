@@ -404,6 +404,9 @@ public sealed record HMArcadeStickLayout : HMLayout
 public sealed record HMDancePadLayout : HMLayout
 {
     public override HMLayoutKind Kind => HMLayoutKind.DancePad;
+    /// <summary>The four arrows, where the pad reports them as a D-pad. Null
+    /// when they are buttons of <see cref="Pads"/>.</summary>
+    public HMDpad? Dpad { get; init; }
     public IReadOnlyDictionary<string, HMButtonBinding> Pads { get; init; } =
         new Dictionary<string, HMButtonBinding>();
     public IReadOnlyList<HMButtonBinding> SystemButtons { get; init; } = Array.Empty<HMButtonBinding>();
