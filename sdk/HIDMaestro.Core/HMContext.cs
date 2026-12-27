@@ -1082,22 +1082,23 @@ public sealed class HMContext : IDisposable
             // its port, and when Windows named it by its port, not its
             // serial, the owner record and the ledger take that name
             // (UsbipBackendHandle.ResolveRecord).
+            Func<bool> arrived = () => handle.Device.Arrived;
             if (handle.Device.Descriptors.UsbInstanceId is { } padId && bluetoothHid)
                 handle.ResolveRecord(Internal.DeviceOrchestrator.AwaitUsbipBluetoothHidStart(padId, handle.Device.VhciPort, index, slotsBefore,
-                    handle.Device.Descriptors.HidCollectionCount, () => handle.Device.StampSettling, () => handle.Device.Replug()));
+                    handle.Device.Descriptors.HidCollectionCount, arrived, () => handle.Device.StampSettling, () => handle.Device.Replug()));
             else if (handle.Device.Descriptors.UsbInstanceId is { } usbId && handle.Device.Derived)
                 handle.ResolveRecord(Internal.DeviceOrchestrator.AwaitUsbipStart(usbId, handle.Device.VhciPort, index,
-                    handle.Device.Descriptors.HidCollectionCount, () => handle.Device.StampSettling));
+                    handle.Device.Descriptors.HidCollectionCount, arrived, () => handle.Device.StampSettling));
             // The XUSB function's XUSB interface is there and its XInput slot
             // taken before the create returns, as the UMDF2 create's companion
             // is, the device found and named the same way.
             else if (handle.Device.Descriptors.UsbInstanceId is { } xusbId && xusb)
-                handle.ResolveRecord(Internal.DeviceOrchestrator.AwaitUsbipXusbStart(xusbId, handle.Device.VhciPort, index, slotsBefore));
+                handle.ResolveRecord(Internal.DeviceOrchestrator.AwaitUsbipXusbStart(xusbId, handle.Device.VhciPort, index, slotsBefore, arrived));
             // The GIP function's HID child is started under xinputhid and its
             // XInput slot taken, as the UMDF2 xinputhid create's, and the
             // records take the name Windows gave the device the same way.
             else if (handle.Device.Descriptors.UsbInstanceId is { } gipId && gip)
-                handle.ResolveRecord(Internal.DeviceOrchestrator.AwaitUsbipGipStart(gipId, handle.Device.VhciPort, index, slotsBefore,
+                handle.ResolveRecord(Internal.DeviceOrchestrator.AwaitUsbipGipStart(gipId, handle.Device.VhciPort, index, slotsBefore, arrived,
                     Internal.Usbip.GipFunction.CompatibleIdOf(presented.Inner)));
             // A form that a profile which runs on UMDF2 presents from authored
             // descriptors, a Joy-Con's Charging Grip, starts its HID
@@ -1106,7 +1107,7 @@ public sealed class HMContext : IDisposable
             else if (handle.Device.Descriptors.UsbInstanceId is { } formId && !ReferenceEquals(presented, profile)
                      && handle.Device.Descriptors.HasHidInterface)
                 handle.ResolveRecord(Internal.DeviceOrchestrator.AwaitUsbipFormStart(formId, handle.Device.VhciPort, index,
-                    handle.Device.Descriptors.HidCollectionCount));
+                    handle.Device.Descriptors.HidCollectionCount, arrived));
             handle.Device.AwaitRelease();
             var controller = new HMController(this, slot, lease, profile, instanceId: null, handle, lease.Identity.Key, presented);
             try

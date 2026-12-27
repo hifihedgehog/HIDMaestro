@@ -135,6 +135,7 @@ internal static partial class Program
                 case "ports": Ports(); break;
                 case "firstlife": FirstLife(rest.Count > 0 ? int.Parse(rest[0]) : 30); break;
                 case "start": Start(rest.Count > 0 ? int.Parse(rest[0]) : 30); break;
+                case "late": Late(); break;
                 case "wgi": Wgi(); break;
                 case "oem": Oem(); break;
                 case "identity": Identity(rest.Count > 0 ? rest[0] : "first"); break;

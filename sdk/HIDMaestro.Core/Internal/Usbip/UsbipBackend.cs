@@ -68,6 +68,7 @@ internal static class UsbipBackend
             server.Register(device);
             registered = true;
             BeforeAttach?.Invoke(device);
+            device.NotePriorLife();
             try { device.SetVhciPortIfAttached(VhciClient.Attach("127.0.0.1", server.Port, device.BusId)); }
             catch (System.ComponentModel.Win32Exception) when (PortsFull(out _, out _))
             {

@@ -266,10 +266,19 @@ internal static partial class Program
             catch (Exception e) when (e is IOException or ObjectDisposedException or OperationCanceledException) { }
         }) { IsBackground = true };
         reader.Start();
+        // xinputhid gives a program that is not in front no report to read, and
+        // answers it when it asks for one.
+        using var asking = CreateFileW(path, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+        byte[]? Asked()
+        {
+            var b = new byte[17];
+            b[0] = 0x01;
+            return !asking.IsInvalid && HidD_GetInputReport(asking, b, b.Length) ? b : null;
+        }
         byte[]? After(HMGamepadState s)
         {
             for (int i = 0; i < 40; i++) { c.SubmitState(in s); Thread.Sleep(5); }
-            return Volatile.Read(ref latest);
+            return Volatile.Read(ref latest) ?? Asked();
         }
         // A read completes when the report changes, so the report at rest is
         // read after a press of A.
@@ -331,4 +340,6 @@ internal static partial class Program
 
     // Ordinal 103.
     [DllImport("xinput1_4.dll", EntryPoint = "#103")] static extern uint XInputPowerOffController(uint index);
+    [DllImport("hid.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.U1)]
+    static extern bool HidD_GetInputReport(Microsoft.Win32.SafeHandles.SafeFileHandle handle, byte[] report, int length);
 }

@@ -315,6 +315,44 @@ internal static partial class Program
         Check("the HID interface opened the moment each create returned, with no retry", atOnce == times.Count, $"{atOnce} of {times.Count}");
     }
 
+    /// <summary>A controller made again under its key while Windows still has
+    /// the one before it in the tree, as in the moments after a dispose on a
+    /// busy PC. An open handle on its HID device, let go 300 ms into the
+    /// create, keeps it there. The create must return with the new device
+    /// started: its HID interface opens and answers, where the old one opens
+    /// and answers nothing.</summary>
+    static void Late()
+    {
+        Console.WriteLine();
+        Console.WriteLine("=== A create while the device before it is still in the tree ===");
+        using var ctx = new HMContext();
+        ctx.LoadDefaultProfiles();
+        foreach (string id in new[] { "dualsense", "xbox-360-wired", "xbox-series-xs", "xbox-series-xs-bt", "joycon-l" })
+        {
+            var p = ctx.GetProfile(id)!;
+            var first = ctx.CreateController(p, "late", HMBackend.Usbip);
+            string node = ParentOf(first)!;
+            s_usbIds.Add(node);
+            var held = Hid.Descendants(node).SelectMany(Hid.Interfaces).Select(path => Hid.Open(path, 0)).ToList();
+            first.Dispose();
+            bool there = Hid.Status(node).Present;
+            var letGo = System.Threading.Tasks.Task.Run(() =>
+            {
+                Thread.Sleep(300);
+                bool still = Hid.Status(node).Present;
+                foreach (var h in held) h.Dispose();
+                return still;
+            });
+            var sw = Stopwatch.StartNew();
+            using var second = ctx.CreateController(p, "late", HMBackend.Usbip);
+            long ms = sw.ElapsedMilliseconds;
+            var look = Hid.Read(node, out var errors);
+            string read = $"{look.Count} collection(s), product {string.Join(", ", look.Select(c => c.Product ?? "(none)"))}{(errors.Count > 0 ? ", " + string.Join("; ", errors) : "")}";
+            Check($"{id}: the create returns with the new device started", look.Count > 0 && errors.Count == 0 && look.All(c => c.Product != null),
+                  $"{read}, create {ms} ms, {held.Count} handle(s) held, the old device there after the dispose {there}, 300 ms later {letGo.Result}");
+        }
+    }
+
     // ── wgi ──────────────────────────────────────────────────────────────
 
     static void Wgi()

@@ -4,6 +4,7 @@
 // many of them (profile serialNumber).
 using System;
 using System.Runtime.InteropServices;
+using System.Threading;
 using HIDMaestro;
 
 internal static class OwnHid
@@ -11,9 +12,16 @@ internal static class OwnHid
     /// <summary>The instance ID of the device node the controller's HID
     /// devices are below: its own node on the UMDF2 driver, its USB device on
     /// the USB/IP backend. Empty for a device whose units share the serial
-    /// Windows names it by.</summary>
-    internal static string NodeOf(HMController c) =>
-        (c.Backend == HMBackend.Usbip ? c.UsbipHandle?.Device.Descriptors.UsbInstanceId : c.InstanceId) ?? "";
+    /// Windows names it by. The create of a USB/IP composite does not wait for
+    /// Windows, so the device before it can still have the name: this waits
+    /// until that one is gone.</summary>
+    internal static string NodeOf(HMController c)
+    {
+        if (c.Backend != HMBackend.Usbip) return c.InstanceId ?? "";
+        if (c.UsbipHandle?.Device is not { } device) return "";
+        for (int i = 0; !device.Arrived && i < 1_000; i++) Thread.Sleep(10);
+        return device.Descriptors.UsbInstanceId ?? "";
+    }
 
     /// <summary>True when the HID interface <paramref name="devicePath"/> is
     /// below the node <paramref name="nodeId"/>.</summary>

@@ -121,6 +121,24 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
     /// verdict on the device.</summary>
     internal bool StampSettling => _stampSettling;
 
+    // Whether Windows still had a device under this one's name when this one
+    // was attached, and whether the host has set this one up since.
+    private bool _priorLife;
+    private volatile bool _setUp;
+
+    /// <summary>Called just before the attach. A dispose returns once the
+    /// device is unplugged, and Windows takes it out of the tree when its
+    /// Plug and Play queue gets there, mostly within 50 ms and seldom after
+    /// some hundred. The next device of the same IDs and serial has the same
+    /// name.</summary>
+    internal void NotePriorLife() => _priorLife = Descriptors.UsbInstanceId is { } id && DeviceManager.IsPresent(id);
+
+    /// <summary>False while what the tree shows under this device's name can
+    /// be the device before it. A driver sets a device up as it starts it, by
+    /// then the new one is in the tree, and Windows keeps no two of one name
+    /// there.</summary>
+    internal bool Arrived => !_priorLife || _setUp;
+
     // Held across each step of a re-plug: the unplug, the write of the
     // node's values, and each attach. The server finds a device by its bus
     // id and Windows finds its record by its serial, and the next controller
@@ -1717,6 +1735,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                 case 0x09: // SET_CONFIGURATION
                     _configurationValue = (byte)(wValue & 0xFF);
                     _enumerated = _configurationValue != 0;
+                    if (_enumerated) _setUp = true;
                     ResetAltSettings();
                     SendRetSubmit(cmd.Seqnum, 0, 0, null);
                     return;

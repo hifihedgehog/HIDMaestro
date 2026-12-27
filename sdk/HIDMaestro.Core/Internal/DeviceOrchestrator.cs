@@ -1041,14 +1041,20 @@ internal static partial class DeviceOrchestrator
     /// present, within 10 s (scaled) of <paramref name="sw"/>'s start. Null
     /// when neither appeared. Another device of that VID and PID can only be
     /// on the port while its own removal finishes, and then it carries its
-    /// own serial.</summary>
-    private static string? FindOnPort(string serialInstanceId, int vhciPort, Stopwatch sw)
+    /// own serial. One of the same serial, the controller before this one
+    /// under its key, is told apart by <paramref name="arrived"/>
+    /// (<see cref="Usbip.UsbipEmulatedDevice.Arrived"/>). Before 2.4.4 it was
+    /// not, and a create that followed a dispose while Windows was busy
+    /// returned with the old device in the tree and the new one not started
+    /// (S108, 2026-12-27).</summary>
+    private static string? FindOnPort(string serialInstanceId, int vhciPort, Stopwatch sw, Func<bool> arrived)
     {
         int budget = TimeoutScale.Apply(10000);
         int vidPid = serialInstanceId.LastIndexOf('\\');
         string prefix = vidPid > 0 ? serialInstanceId[..(vidPid + 1)] : serialInstanceId;
         while (vhciPort >= 1 && sw.ElapsedMilliseconds < budget)
         {
+            if (!arrived()) { Thread.Sleep(5); continue; }
             if (DeviceManager.IsPresent(serialInstanceId)) return serialInstanceId;
             if (Usbip.VhciClient.DeviceOnRootHubPort(vhciPort) is { } id && id.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return id;
             Thread.Sleep(25);
@@ -1077,10 +1083,11 @@ internal static partial class DeviceOrchestrator
     /// 2.4.4 this wait took it for one when its look fell between the
     /// refusal and the unplug, a millisecond or two apart (S113 on the
     /// Surface, 2026-12-27).</para></summary>
-    internal static string AwaitUsbipStart(string serialInstanceId, int vhciPort, int controllerIndex, int hidCollections, Func<bool> settling)
+    internal static string AwaitUsbipStart(string serialInstanceId, int vhciPort, int controllerIndex, int hidCollections,
+                                           Func<bool> arrived, Func<bool> settling)
     {
         var sw = Stopwatch.StartNew();
-        string? onPort = FindOnPort(serialInstanceId, vhciPort, sw);
+        string? onPort = FindOnPort(serialInstanceId, vhciPort, sw, arrived);
         string usbInstanceId = onPort ?? serialInstanceId;
         int left = (int)Math.Max(0, 10000 - sw.ElapsedMilliseconds / TimeoutScale.Factor);
         var child = WaitForHidChild(usbInstanceId, controllerIndex, timeoutMs: left, settling);
@@ -1123,10 +1130,10 @@ internal static partial class DeviceOrchestrator
     /// the create goes on, as there. Returns the instance id Windows gave
     /// the device, <paramref name="serialInstanceId"/> when none was found
     /// in time.</summary>
-    internal static string AwaitUsbipFormStart(string serialInstanceId, int vhciPort, int controllerIndex, int hidCollections)
+    internal static string AwaitUsbipFormStart(string serialInstanceId, int vhciPort, int controllerIndex, int hidCollections, Func<bool> arrived)
     {
         var sw = Stopwatch.StartNew();
-        string? onPort = FindOnPort(serialInstanceId, vhciPort, sw);
+        string? onPort = FindOnPort(serialInstanceId, vhciPort, sw, arrived);
         string usbInstanceId = onPort ?? serialInstanceId;
         int left = (int)Math.Max(0, 20000 - sw.ElapsedMilliseconds / TimeoutScale.Factor);
         int ready = AwaitHidCollections(usbInstanceId, controllerIndex, hidCollections, left, nodeFailureThrows: true);
@@ -1330,10 +1337,11 @@ internal static partial class DeviceOrchestrator
     /// <see cref="FindOnPort"/> finds it. Returns the instance id
     /// Windows gave it, <paramref name="serialInstanceId"/> when none was
     /// found in time.</summary>
-    internal static string AwaitUsbipGipStart(string serialInstanceId, int vhciPort, int controllerIndex, int slotsBefore, string? compatibleId = null)
+    internal static string AwaitUsbipGipStart(string serialInstanceId, int vhciPort, int controllerIndex, int slotsBefore, Func<bool> arrived,
+                                              string? compatibleId = null)
     {
         var sw = Stopwatch.StartNew();
-        string usbInstanceId = FindOnPort(serialInstanceId, vhciPort, sw) ?? serialInstanceId;
+        string usbInstanceId = FindOnPort(serialInstanceId, vhciPort, sw, arrived) ?? serialInstanceId;
         string? child = null, hid = null;
         int budget = TimeoutScale.Apply(15000);
         while (sw.ElapsedMilliseconds < budget)
@@ -1412,10 +1420,10 @@ internal static partial class DeviceOrchestrator
     /// through <paramref name="replug"/> when the collection lost the
     /// name.</para></summary>
     internal static string AwaitUsbipBluetoothHidStart(string serialInstanceId, int vhciPort, int controllerIndex, int slotsBefore,
-                                                       int hidCollections, Func<bool> settling, Func<bool> replug)
+                                                       int hidCollections, Func<bool> arrived, Func<bool> settling, Func<bool> replug)
     {
         var sw = Stopwatch.StartNew();
-        string usbInstanceId = FindOnPort(serialInstanceId, vhciPort, sw) ?? serialInstanceId;
+        string usbInstanceId = FindOnPort(serialInstanceId, vhciPort, sw, arrived) ?? serialInstanceId;
         string? pad = null;
         int budget = TimeoutScale.Apply(20000);
         while (sw.ElapsedMilliseconds < budget)
@@ -1642,19 +1650,19 @@ internal static partial class DeviceOrchestrator
     /// controller still reaches XInput on a consumer's next poll. Returns
     /// the name Windows gave the device, found on its port as the derived
     /// device's wait finds it.</summary>
-    internal static string AwaitUsbipXusbStart(string serialInstanceId, int vhciPort, int controllerIndex, int slotsBefore)
+    internal static string AwaitUsbipXusbStart(string serialInstanceId, int vhciPort, int controllerIndex, int slotsBefore, Func<bool> arrived)
     {
         var sw = Stopwatch.StartNew();
-        string? onPort = FindOnPort(serialInstanceId, vhciPort, sw);
+        string? onPort = FindOnPort(serialInstanceId, vhciPort, sw, arrived);
         string usbInstanceId = onPort ?? serialInstanceId;
         int left = (int)Math.Max(0, TimeoutScale.Apply(10000) - sw.ElapsedMilliseconds);
-        bool arrived = DeviceManager.WaitForDeviceInterface(usbInstanceId, XusbInterfaceGuid, left,
+        bool published = DeviceManager.WaitForDeviceInterface(usbInstanceId, XusbInterfaceGuid, left,
             () => StartFailed(usbInstanceId, controllerIndex));
-        if (!arrived && StartFailed(usbInstanceId, controllerIndex, final: true))
+        if (!published && StartFailed(usbInstanceId, controllerIndex, final: true))
             throw StartError(usbInstanceId, controllerIndex);
         long interfaceMs = sw.ElapsedMilliseconds;
         int slotsAfter = slotsBefore;
-        if (arrived)
+        if (published)
         {
             // The UMDF2 create's budget for the slot claim (SetupController).
             var slotClock = Stopwatch.StartNew();
@@ -1678,8 +1686,8 @@ internal static partial class DeviceOrchestrator
         // the pad, as after the UMDF2 create. A wait that runs out is logged
         // and the create goes on: XInput has the pad already.
         int hidOpen = -1;
-        if (arrived) hidOpen = AwaitHidCollections(usbInstanceId, controllerIndex, 1, 2000, nodeFailureThrows: false);
-        LogDiag($"    usbip xusb start wait {usbInstanceId} on port {vhciPort}{(onPort == null ? " (not found on the port)" : "")}: interface {(arrived ? "arrived" : "TIMEOUT")} in {interfaceMs}ms, " +
+        if (published) hidOpen = AwaitHidCollections(usbInstanceId, controllerIndex, 1, 2000, nodeFailureThrows: false);
+        LogDiag($"    usbip xusb start wait {usbInstanceId} on port {vhciPort}{(onPort == null ? " (not found on the port)" : "")}: interface {(published ? "arrived" : "TIMEOUT")} in {interfaceMs}ms, " +
                 $"XInput slots before={slotsBefore} after={slotsAfter}{(hidOpen < 0 ? "" : hidOpen > 0 ? ", HID collection open" : ", HID collection not open")} in {sw.ElapsedMilliseconds}ms");
         return usbInstanceId;
     }
