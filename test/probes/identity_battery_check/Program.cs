@@ -31,7 +31,7 @@
 // at a DualSense's key keeps the paths and refreshes the descriptor).
 //
 // Families: xbox-series-xs-bt (xinputhid, SWD parent), xbox-360-wired
-// (ROOT main plus SWD XUSB companion), dualsense (plain HID on ROOT), a
+// (ROOT main plus SWD XUSB companion), dualsense (plain HID, SWD parent), a
 // generic plain-HID pad built with HMProfileBuilder at CAFE:0001 with a
 // PID FFB block on a Joystick collection (the PadForge Extended shape with
 // force feedback on), and dualsense-composite (USB/IP).
@@ -85,7 +85,7 @@ internal static class Program
     {
         new("xbox-series-xs-bt",  "xinputhid (SWD parent, xinputhid.sys on it)", Xbox: true,  Usbip: false, HidInput: false, 0, 0),
         new("xbox-360-wired",     "XUSB companion (ROOT main + SWD companion)",         Xbox: true,  Usbip: false, HidInput: false, 0, 0),
-        new("dualsense",          "plain HID (ROOT\\HIDClass, Sony UMDF2)",             Xbox: false, Usbip: false, HidInput: true,  0x02, 48),
+        new("dualsense",          "plain HID (SWD parent, Sony UMDF2)",                 Xbox: false, Usbip: false, HidInput: true,  0x02, 48),
         new("identity-generic",   "plain HID generic (HMProfileBuilder, CAFE:0001)",   Xbox: false, Usbip: false, HidInput: true,  0x1C, 0),
         new("dualsense-composite","USB/IP composite persona",                          Xbox: false, Usbip: true,  HidInput: true,  0x02, 48),
     };
@@ -745,12 +745,11 @@ internal static class Program
                   recA2.Parent == recA.Parent
                   && recA2.Interfaces.SequenceEqual(recA.Interfaces, StringComparer.OrdinalIgnoreCase),
                   string.Join("; ", IdentityRecord.Differences(recA, recA2)));
-            // A ROOT-enumerated devnode has no container of its own, so the
-            // sentinel is the right answer there. The composite parent is a
-            // USB device and gets a real one, which must differ per pad.
-            if (fam.Usbip)
-                Check($"{profileId} overlap: the two pads have distinct container ids",
-                      recA.Container != recB1.Container, $"A={recA.Container} B={recB1.Container}");
+            // GameInput keeps one entry per container, so two pads in one,
+            // as every plain UMDF2 device was in the computer's up to 2.4.3,
+            // are one to it.
+            Check($"{profileId} overlap: the two pads have distinct container ids",
+                  recA.Container != recB1.Container, $"A={recA.Container} B={recB1.Container}");
             // DirectInput instance GUIDs are positional. Windows keeps one
             // GUID per slot under the VID/PID key and hands slot 0 to
             // whichever pad it enumerates first, which follows PnP order.
