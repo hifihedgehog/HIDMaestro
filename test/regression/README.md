@@ -36,6 +36,9 @@ custom profile (BEEF:F000) authored via the SDK's `HMProfileBuilder`
 
 # every create of the run on the USB/IP backend (or Umdf2)
 ./test/regression/regression_battery.ps1 -Backend Usbip
+
+# leave the desktop of the signed-in user uncovered ("The screen guard" below)
+./test/regression/regression_battery.ps1 -NoScreenGuard
 ```
 
 `-Backend` is `Auto` by default: each create resolves as it does in a
@@ -93,6 +96,41 @@ reg add HKCU\Software\Microsoft\GameBar /v UseNexusForGameBarEnabled /t REG_DWOR
 ```
 
 A machine with no one signed in at the console runs no Game Bar.
+
+### The screen guard
+
+A virtual controller belongs to the whole machine. A battery started over
+SSH runs in session 0, and what its controllers, touchscreens and
+keyboards send still goes to the window in front at the console. The
+taskbar, Start, Quick Settings and the notification center take a
+controller as navigation: the left stick and the D-pad move the focus,
+and A presses the button that has it.
+
+So a battery in session 0 beside an unlocked desktop covers that desktop
+before its first scenario. [screen_guard](../probes/screen_guard/) puts a
+dark window over every monitor, holds the front, keeps every key, click
+and touch for itself, and writes each window that comes to the front
+anyway to `%TEMP%\HIDMaestro_screen_guard.log`. The battery asks it
+before and after each scenario, and a scenario during which another
+window came to the front fails with that window's program and class.
+
+To close the guard, hold Esc for two seconds, or press the text in the
+middle of the screen for three. The battery then stops, with the probe
+that is running, since nothing keeps their input from the desktop any
+more. The guard ends with the battery's process, whichever way that ends,
+and after six hours at the latest. `-NoScreenGuard` runs without it. A
+battery in the signed-in user's own session never starts it.
+
+On every machine S01 to S23 run the test app with
+`emulate --no-navigation`. Its controllers press nothing, the left stick
+and the D-pad rest, and the right stick and the triggers move inside
+their dead zones, so every frame differs from the one before it and no
+window acts on any of them.
+
+The battery also reads the machine's radios, such as Wi-Fi and Bluetooth,
+before the first scenario and after the last. The log opens with
+`Radios: WiFi On, Bluetooth On`, and the summary gives both readings when
+they differ.
 
 Every step ends at a deadline: a probe's run, the test app's answer to a
 command, and the test app's exit after quit get 3600 s, S71 6300 s and S73

@@ -60,6 +60,14 @@
   Stop at the first scenario that fails, report it, and skip the rest.
   The release gate (scripts\pre-tag-validate.cmd) runs with it.
 
+.PARAMETER NoScreenGuard
+  Do not cover the desktop of the signed-in user. Without it, a battery
+  in session 0 beside an unlocked desktop starts test\probes\screen_guard
+  in that session: a dark window over every monitor that keeps what the
+  scenarios' controllers, touchscreens and keyboards send away from the
+  taskbar and the open programs. A battery in the user's own session
+  never starts it.
+
 .PARAMETER KeepLogs
   If set, do NOT clear teardown_diag.log before the run; append.
   Default: clear before each run for a clean per-run log.
@@ -86,7 +94,8 @@ param(
     [switch]$StopOnFailure,
     [switch]$KeepLogs,
     [ValidateSet('Auto', 'Umdf2', 'Usbip')][string]$Backend = 'Auto',
-    [switch]$BenchLockHeld
+    [switch]$BenchLockHeld,
+    [switch]$NoScreenGuard
 )
 
 $ErrorActionPreference = 'Stop'
@@ -726,9 +735,19 @@ function Wait-Exit {
           [Parameter(Mandatory)][string]$What,
           [int]$Seconds = $script:HangSeconds)
     $ms = HMScaleMs ($Seconds * 1000)
-    if ($Proc.WaitForExit($ms)) { return }
-    Stop-HMProcessTree -Proc $Proc
-    throw ($What + ' did not finish in ' + [int]($ms / 1000) + ' s and was stopped: a hang')
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while (-not $Proc.WaitForExit([int][Math]::Max(0, [Math]::Min(1000, $ms - $sw.ElapsedMilliseconds)))) {
+        # A person who closes the screen guard wants the machine now, so the
+        # probe does not run to its end.
+        if (Test-ScreenGuardClosed) {
+            Stop-HMProcessTree -Proc $Proc
+            throw ($What + ' was stopped: ' + (Get-ScreenGuardEnd))
+        }
+        if ($sw.ElapsedMilliseconds -ge $ms) {
+            Stop-HMProcessTree -Proc $Proc
+            throw ($What + ' did not finish in ' + [int]($ms / 1000) + ' s and was stopped: a hang')
+        }
+    }
 }
 function Sleep-Scaled { param([int]$Seconds) Start-Sleep -Milliseconds (HMScaleMs ($Seconds * 1000)) }
 
@@ -984,6 +1003,138 @@ function Wait-NoForeignHM {
 }
 
 # Run a scenario function and capture PASS/FAIL with leftover diagnosis.
+# ── The screen guard ──
+#
+# A controller a scenario makes is a device of the whole machine. From
+# session 0, where a battery started over SSH runs, its input still goes to
+# the window in front at the console, and the taskbar, Start, Quick Settings
+# and the notification center take a controller as navigation: the stick and
+# the D-pad move the focus and A presses what has it. So while the battery
+# runs in session 0 beside an unlocked desktop, screen_guard covers that
+# desktop and holds the front, from before the first scenario to the end of
+# this process, whichever way it ends. A task of the signed-in user starts
+# it, since a process of session 0 cannot start one in another session, and
+# the task is deleted once the guard is up.
+$script:Guard = $null
+
+# One run of screen_guard that prints and ends: its lines.
+function Invoke-GuardTool {
+    param([Parameter(Mandatory)][string]$Arguments)
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = Resolve-ProbeBinary 'screen_guard' 'ScreenGuard.exe'
+    $psi.Arguments = $Arguments
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $err = $p.StandardError.ReadToEndAsync()
+    $text = $p.StandardOutput.ReadToEnd()
+    $p.WaitForExit()
+    if ($p.ExitCode -ne 0) { throw ('ScreenGuard ' + $Arguments + ' exit ' + $p.ExitCode + ': ' + $err.Result.Trim()) }
+    return @($text -split "`r?`n" | Where-Object { $_ })
+}
+
+# The guard's answer to "state", "take" or "end" (Pipe.cs), or an exception
+# when it does not answer.
+function Read-ScreenGuard {
+    param([string]$Ask = 'state')
+    $c = New-Object System.IO.Pipes.NamedPipeClientStream('.', $script:Guard.Pipe, [System.IO.Pipes.PipeDirection]::InOut)
+    try {
+        $c.Connect(2000)
+        $w = New-Object System.IO.StreamWriter($c)
+        $w.AutoFlush = $true
+        $w.WriteLine($Ask)
+        return ((New-Object System.IO.StreamReader($c)).ReadLine() | ConvertFrom-Json)
+    } finally { $c.Dispose() }
+}
+
+function Test-ScreenGuardClosed { return [bool]($script:Guard -and ($script:Guard.Failed -or ($script:Guard.Process -and $script:Guard.Process.HasExited))) }
+
+# Why the guard is not up, from its own log.
+function Get-ScreenGuardEnd {
+    if ($script:Guard.Failed) { return $script:Guard.Failed }
+    $why = @(Get-Content -LiteralPath $script:Guard.Log -ErrorAction SilentlyContinue | Where-Object { $_ -match ' (a person closed it|could not start|its time limit)' } | Select-Object -Last 1)
+    if ($why.Count) { return ('the screen guard is closed (' + $why[0] + ')') }
+    return ('the screen guard ended by itself, log ' + $script:Guard.Log)
+}
+
+# Starts the guard when it is wanted and not up yet: a desktop that was
+# locked when the battery began can be unlocked later.
+function Start-ScreenGuard {
+    if ($script:Guard -or $NoScreenGuard -or -not $script:MachineFacts.Session0) { return }
+    $console = @(Invoke-GuardTool 'console') -join ''
+    if ($console -notmatch '^unlocked (\d+) (.+)$') { return }
+    $user = $Matches[2]
+    $exe = Resolve-ProbeBinary 'screen_guard' 'ScreenGuard.exe'
+    $log = Join-Path $env:TEMP 'HIDMaestro_screen_guard.log'
+    Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue
+    $script:Guard = @{ Pipe = "HIDMaestroScreenGuard$PID"; Log = $log; Process = $null; Failed = $null }
+    $name = "HIDMaestro screen guard $PID"
+    $task = @{
+        TaskName  = $name
+        Action    = New-ScheduledTaskAction -Execute $exe -Argument ('guard --battery {0} --pipe {1} --log "{2}"' -f $PID, $script:Guard.Pipe, $log)
+        Principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
+        Settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
+    }
+    try {
+        $null = Register-ScheduledTask @task -Force
+        Start-ScheduledTask -TaskName $name
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $state = $null
+        while (-not ($state -and $state.ready)) {
+            if ($sw.ElapsedMilliseconds -ge (HMScaleMs 30000)) {
+                throw ('the screen guard did not get in front of the desktop of ' + $user + ' in 30 s: ' + $(if ($state) { $state.program + ' is' } else { 'it does not answer' }) + ', log ' + $log)
+            }
+            Start-Sleep -Milliseconds 100
+            try { $state = Read-ScreenGuard } catch { $state = $null }
+        }
+        $script:Guard.Process = Get-Process -Id $state.pid
+        $null = $script:Guard.Process.Handle
+    } catch {
+        $script:Guard.Failed = 'no screen guard: ' + $_.Exception.Message
+        throw $script:Guard.Failed
+    } finally { Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue }
+    Write-Host ('Screen guard: up over the desktop of ' + $user + ', log ' + $log)
+}
+
+# Throws unless the guard is up and in front, and when another window came to
+# the front since the last call: what a scenario sent could have reached it.
+function Assert-ScreenGuard {
+    if (-not $script:Guard) { return }
+    $seen = @()
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        if (Test-ScreenGuardClosed) { throw (Get-ScreenGuardEnd) }
+        $state = $null
+        try { $state = Read-ScreenGuard 'take' } catch { }
+        if ($state) {
+            $seen += @($state.changes)
+            if ($state.front -or $state.locked) { break }
+        }
+        if ($sw.ElapsedMilliseconds -ge (HMScaleMs 10000)) {
+            throw ('the screen guard is not in front of the desktop: ' + $(if ($state) { $state.program + ' is' } else { 'it does not answer' }) + ', log ' + $script:Guard.Log)
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    if ($seen.Count -gt 0) { throw ('another window came to the front of the desktop: ' + ($seen -join '; ')) }
+}
+
+function Stop-ScreenGuard {
+    if (-not $script:Guard) { return }
+    if (-not (Test-ScreenGuardClosed)) {
+        try { $null = Read-ScreenGuard 'end' } catch { }
+        if ($script:Guard.Process) { $null = $script:Guard.Process.WaitForExit((HMScaleMs 10000)) }
+    }
+}
+
+# Each radio and its state, "WiFi On, Bluetooth On", read before the first
+# scenario and after the last. Nothing the battery does may turn one off.
+function Read-Radios {
+    try { return (@(Invoke-GuardTool 'radios') -join ', ') }
+    catch { return ('not read: ' + $_.Exception.Message) }
+}
+
 function Test-Scenario {
     param(
         [string]$Name,
@@ -1003,6 +1154,8 @@ function Test-Scenario {
 
     $err = $null
     try {
+        Start-ScreenGuard
+        Assert-ScreenGuard
         & $Body
     } catch {
         $err = $_
@@ -1058,6 +1211,11 @@ function Test-Scenario {
             $leftovers = Get-HMLeftovers -Baseline $baseline -After $after
         }
     }
+
+    # What came to the front while the scenario ran is its failure, its
+    # devices' removal included.
+    try { Assert-ScreenGuard }
+    catch { if (-not $err) { $err = $_ } elseif ("$err" -ne "$_") { Write-Host ('    ' + $_) -ForegroundColor Red } }
 
     $sw.Stop()
     $beside = [HMForeign]::Stop()
@@ -3894,8 +4052,13 @@ if ($s101 -and -not $script:S73Run) {
     $script:S101Run = Start-BackgroundProbe -Dir 'uninstall_check' -Exe 'UninstallCheck.exe' -Arguments 'sandbox' -Tag 'sandbox'
 }
 
+$radiosBefore = Read-Radios
+Write-Host ('Radios: ' + $radiosBefore)
+
 $results = @()
 $stoppedAt = $null
+$stopWhy = 'the first failure (-StopOnFailure)'
+try {
 foreach ($s in $scenarios) {
     if ($s.Name -notlike $Filter) { continue }
     do {
@@ -3909,12 +4072,16 @@ foreach ($s in $scenarios) {
         }
     } while ($r.Rerun)
     $results += $r
+    # Without its guard the battery sends nothing more, whatever the switches.
+    if (-not $r.Pass -and (Test-ScreenGuardClosed)) { $stoppedAt = $s.Name; $stopWhy = Get-ScreenGuardEnd; break }
     if ($StopOnFailure -and -not $r.Pass) { $stoppedAt = $s.Name; break }
     if ($s101 -and $s.Name -eq 'S73_Usbip_Clean_Install' -and -not $script:S101Run) {
         $script:S101Run = Start-BackgroundProbe -Dir 'uninstall_check' -Exe 'UninstallCheck.exe' -Arguments 'sandbox' -Tag 'sandbox'
     }
 }
+} finally { Stop-ScreenGuard }
 $totalSw.Stop()
+$radiosAfter = Read-Radios
 if ($stoppedAt) {
     # S73's and S101's sandboxes run beside the scenarios. A stop ends them
     # with the rest.
@@ -3922,7 +4089,7 @@ if ($stoppedAt) {
         if ($bg -and -not $bg.Error -and -not $bg.Process.HasExited) { Stop-HMProcessTree -Proc $bg.Process }
     }
     Write-Host ''
-    Write-Host ('  Stopped at the first failure, ' + $stoppedAt + ' (-StopOnFailure).') -ForegroundColor Red
+    Write-Host ('  Stopped at ' + $stoppedAt + ': ' + $stopWhy + '.') -ForegroundColor Red
 }
 
 # ====================================================================
@@ -3950,6 +4117,10 @@ foreach ($r in $results) {
 Write-Host ''
 Write-Host ('  {0}/{1} PASSED, {2} FAILED, {3:N1}s total' -f $passed.Count, $results.Count, $failed.Count, ($totalSw.Elapsed.TotalSeconds))
 Write-Host ''
+if ($radiosAfter -ne $radiosBefore) {
+    Write-Host ('  The radios changed during the battery: ' + $radiosBefore + ' before, ' + $radiosAfter + ' after') -ForegroundColor Red
+    Write-Host ''
+}
 if ($script:ByDesignTaken.Count -gt 0) {
     Write-Host ('  Not run ({0}): parts by design for another backend, architecture or driver policy or a state the battery must not change, and parts that do not qualify on this machine' -f $script:ByDesignTaken.Count)
     foreach ($t in $script:ByDesignTaken) { Write-Host ('    ' + $t) -ForegroundColor DarkYellow }
