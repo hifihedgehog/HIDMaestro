@@ -2442,7 +2442,7 @@ public static partial class DeviceManager
     ///
     /// <para>hidclass names a HID child <c>HID\&lt;segment&gt;\&lt;prefix&gt;&amp;&lt;collection&gt;</c>:
     /// the segment is the parent's enumerator, the second field of its
-    /// device ID (<c>ROOT\HIDClass\HM_0000</c> gives <c>HID\HIDCLASS\...</c>),
+    /// device ID (<c>SWD\VID_057E&amp;PID_2009\HM_0000</c> gives <c>HID\VID_057E&amp;PID_2009\...</c>),
     /// and the prefix is the parent's ParentIdPrefix. Two parents whose
     /// children share that path make PnP report a duplicate PDO, bugcheck
     /// 0xCA. Two parents under different enumerators give their children
@@ -3534,7 +3534,7 @@ public static partial class DeviceManager
     /// does after about 5.5 s while a program has the device or its HID child
     /// open. On the development laptop on 2026-11-25 such a refusal left a
     /// HID child whose HID calls failed with ERROR_DEVICE_NOT_CONNECTED. So
-    /// an xinputhid pad or a mouse is never restarted. It is closed and made
+    /// an xinputhid pad or a plain device is never restarted. It is closed and made
     /// again (DeviceOrchestrator.CreateSoftwareParent).
     /// </summary>
     public static bool RestartDevice(string instanceId)

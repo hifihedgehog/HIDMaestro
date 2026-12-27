@@ -21,8 +21,9 @@ namespace HIDMaestro.Internal;
 /// <c>&amp;IG_00</c> for HIDAPI/SDL3 filtering plus <c>USB\MS_COMP_XUSB10</c>
 /// compatible IDs so WGI recognizes it as a gamepad. The XUSB companion
 /// is created separately.</item>
-/// <item><b>Plain HID path</b> (DualSense, generic gamepads): standard
-/// HIDClass enumerator. No upper filters, no IG_, just our HID minidriver.</item>
+/// <item><b>Plain HID path</b> (digitizers, and up to 2.4.2 every device
+/// that is no XInput device): standard HIDClass enumerator. No upper filters, no
+/// IG_, just our HID minidriver.</item>
 /// </list>
 ///
 /// <para>Critical race fixes baked in:</para>
@@ -46,8 +47,8 @@ namespace HIDMaestro.Internal;
 /// build. A devnode made here therefore sits in the computer's own
 /// container. One that needs its own is a software device instead, whose
 /// ContainerID SwDeviceCreate takes: an xinputhid pad's parent, an XUSB
-/// companion, and a mouse's parent
-/// (<c>DeviceOrchestrator.CreateSoftwareParent</c>, issue #81).</para>
+/// companion, and a plain device's parent
+/// (<c>DeviceOrchestrator.CreateSoftwareParent</c>).</para>
 /// </summary>
 internal static partial class DeviceNodeCreator
 {

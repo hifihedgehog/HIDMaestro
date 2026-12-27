@@ -110,7 +110,7 @@ public static class HMDeviceExtractor
         // SDL read it (HidDeviceEnumerator.BusOf). Before, it came from the
         // device path, where a Bluetooth device's HID child shows its
         // parent's {00001124-...} or _Dev_ form. A HIDMaestro Bluetooth
-        // controller's child was HID\HIDCLASS\... until 2.4.2, so its
+        // controller's child was HID\HIDCLASS\... before 2.4.2, so its
         // extracted profile said usb, took the identity default without the
         // CRC, and gave other answers than the device. From 2.4.2 its path
         // carries the marker on the UMDF2 driver (issue #80), and on USB/IP

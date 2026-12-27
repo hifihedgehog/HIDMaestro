@@ -1766,7 +1766,7 @@ internal static partial class DeviceOrchestrator
     }
 
     /// <summary>Runs between the SwDeviceCreate of a HID-bearing software
-    /// parent, a gamepad companion's or a mouse's, and its ParentIdPrefix
+    /// parent, a gamepad companion's or a plain device's, and its ParentIdPrefix
     /// write, with the parent's instance id. A check holds the write back
     /// with it until the HID child has arrived, as a loaded machine does.
     /// Null outside checks.</summary>
@@ -1844,7 +1844,7 @@ internal static partial class DeviceOrchestrator
     /// under the identity's ParentIdPrefix. The instance name is the
     /// identity's token, the same on every life (issue #60), and the only one
     /// the driver serves (driver.c, ChooseControllerIndex). An xinputhid pad's
-    /// parent is made here, and a mouse's (issue #81).
+    /// parent is made here, and a plain device's.
     /// <paramref name="created"/> is called with the instance ID as soon as
     /// the device exists, so a create that fails later removes it by its
     /// ID.</summary>
@@ -2003,7 +2003,7 @@ internal static partial class DeviceOrchestrator
     }
 
     /// <summary>The registration gate's rival step for a gamepad
-    /// companion's or a mouse's SWD parent: its retained record is rewritten to the
+    /// companion's or a plain device's SWD parent: its retained record is rewritten to the
     /// identity's ParentIdPrefix first, since SwDeviceCreate starts the HID
     /// child under the record's value, and no other parent may hold a prefix
     /// the child can arrive under (<see cref="DeviceManager.ClearParentIdPrefixRivals"/>).</summary>
@@ -2228,8 +2228,8 @@ internal static partial class DeviceOrchestrator
                 if (rootEnum == null) continue;
                 foreach (var sub in rootEnum.GetSubKeyNames())
                 {
-                    // Under SWD a VID_ name without &IG_00 is a mouse's
-                    // parent (issue #81), which takes no xinputhid filter.
+                    // Under SWD a VID_ name without &IG_00 is a plain
+                    // device's parent, which takes no xinputhid filter.
                     // Neither does the parent of a pad whose HID child
                     // xinputhid filters, nor the device above it. Such a pad
                     // can have a companion too (PresentationPlan.WgiOnCompanion).
@@ -2315,9 +2315,9 @@ internal static partial class DeviceOrchestrator
     /// as soon as the parent exists, before any later step can throw, so
     /// the caller's cleanup of a failed create removes that device by its
     /// ID: TeardownController's sweeps by index cover the HIDMAESTRO and
-    /// IG_00 enumerators and no other parent's, ROOT\HIDClass for a plain HID
-    /// device, SWD\VID_vvvv&amp;PID_pppp for a mouse and a Bluetooth segment
-    /// without IG_00 among them.</summary>
+    /// IG_00 enumerators and no other parent's, SWD\VID_vvvv&amp;PID_pppp for
+    /// a plain USB device, a Bluetooth segment without IG_00 and
+    /// ROOT\HIDClass for a digitizer among them.</summary>
     public static string? SetupController(
         int controllerIndex, ControllerProfile profile, DeviceIdentity? identity = null, Action<string>? created = null)
     {
@@ -2440,7 +2440,7 @@ internal static partial class DeviceOrchestrator
         }
         else if (plan.Path == PresentationPlan.CreatePath.OwnContainer)
         {
-            // Issue #81: a mouse, a software device in the controller's own
+            // Plain HID: a software device in the controller's own
             // container. No device of another create is ever adopted: the
             // registration gate removes a prior life first.
             var createSw = Stopwatch.StartNew();
@@ -2451,7 +2451,7 @@ internal static partial class DeviceOrchestrator
         }
         else if (plan.Path == PresentationPlan.CreatePath.Root)
         {
-            // Plain HID or non-xinputhid Xbox: create main device node
+            // A digitizer or a non-xinputhid Xbox pad: create main device node
             var createSw = Stopwatch.StartNew();
             using var _ts = new TimingScope(controllerIndex, profile.Id, "3.create_main_devnode");
             var result = DeviceNodeCreator.CreateDeviceNode(profile, plan, controllerIndex, identity, registered: created);
@@ -3199,8 +3199,8 @@ internal static partial class DeviceOrchestrator
         // Close all SwDeviceCreate-owned handles for this controller FIRST.
         // SwDeviceCreate-managed devices (an xinputhid pad's parent at
         // SWD\HIDMAESTRO_VID_*_PID_*&IG_00 or a Bluetooth segment with
-        // &IG_00, a mouse's at SWD\VID_*&PID_* or a Bluetooth segment, and
-        // the XUSB companion at SWD\HIDMAESTRO\<token>) clean up properly
+        // &IG_00, a plain device's at SWD\VID_*&PID_* or a Bluetooth segment,
+        // and the XUSB companion at SWD\HIDMAESTRO\<token>) clean up properly
         // only when their HSWDEVICE handle is released. Calling DIF_REMOVE on
         // a Sw-created devnode FIRST leaves the SWDEVICE kernel refcount
         // dangling: the devnode goes from PnP but the kernel-side state
@@ -3230,11 +3230,11 @@ internal static partial class DeviceOrchestrator
             // failed to tear down in default-mode and the Xbox UI's Guide
             // haptic kept poking its XUSB interface).
             //
-            // SwD-enumerated parents (an xinputhid pad's and a mouse's) go
-            // through SwdDeviceFactory.Remove (lifetime-downgrade +
-            // SwDeviceClose) inside RemoveDevice's SWD\ branch. ROOT parents
-            // (Xbox 360 wired main HID, plain HID profiles) take the
-            // DIF_REMOVE path.
+            // SwD-enumerated parents (an xinputhid pad's and a plain
+            // device's) go through SwdDeviceFactory.Remove
+            // (lifetime-downgrade + SwDeviceClose) inside RemoveDevice's SWD\
+            // branch. ROOT parents (Xbox 360 wired main HID, digitizers) take
+            // the DIF_REMOVE path.
             //
             // timeoutMs=120000: per the SDK README, xinputhid filter unload
             // for BT typically takes 5-11 seconds, but on heavily loaded or
@@ -3620,9 +3620,10 @@ internal static partial class DeviceOrchestrator
     /// <paramref name="enumerator"/>, and whether it is HIDMaestro's alone
     /// (HIDMAESTRO*), where an instance needs no HardwareID proof. The
     /// shared ones are every VID_* key, XnaComposite and HID_IG_00, which
-    /// earlier builds made, HIDClass, which a plan creates parents under for
-    /// every device that is no XInput device, and the Bluetooth profiles'
-    /// parent enumerators (<see cref="PresentationPlan.IsBluetoothParent"/>).</summary>
+    /// earlier builds made, HIDClass, which a plan creates a digitizer's
+    /// parent under and earlier builds every plain USB device's, and the
+    /// Bluetooth profiles' parent enumerators
+    /// (<see cref="PresentationPlan.IsBluetoothParent"/>).</summary>
     internal static bool SweepsDeviceParameters(string enumerator, out bool exclusivelyOurs)
     {
         exclusivelyOurs = enumerator.StartsWith("HIDMAESTRO", StringComparison.OrdinalIgnoreCase);
@@ -4042,7 +4043,8 @@ internal static partial class DeviceOrchestrator
                 {
                     // The child enumerators every presentation plan gives
                     // a HID child (PresentationPlan.IsHidChildEnumerator:
-                    // HIDCLASS, each VID_xxxx&PID_yyyy&IG_00, each
+                    // HIDCLASS, each VID_xxxx&PID_yyyy, each
+                    // VID_xxxx&PID_yyyy&IG_00, each
                     // HIDMAESTRO_VID_xxxx_PID_yyyy&IG_00), and HID_IG_* for
                     // what builds before v1.8.0 left. Issue #28 (v1.3.16):
                     // these shapes are shared, `HID\VID_045E*` with real

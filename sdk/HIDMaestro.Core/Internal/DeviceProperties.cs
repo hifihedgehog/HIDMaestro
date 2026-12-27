@@ -342,9 +342,9 @@ internal static partial class DeviceProperties
     /// <summary>Final-pass friendly-name application for a specific
     /// controllerIndex. Used by the orchestration after Phase 1 to overcome
     /// a race where per-controller renames during setup get clobbered by
-    /// PnP driver-bind on the first controller. Iterates ALL ROOT\* device
-    /// classes (<c>VID_*&amp;IG_00</c>, <c>HIDMAESTRO</c>, <c>HIDClass</c>)
-    /// and matches by <c>Device Parameters\ControllerIndex</c>, applying
+    /// PnP driver-bind on the first controller. Iterates the enumerators of
+    /// a plan under SWD and ROOT (<c>VID_*</c>, <c>HIDMAESTRO*</c>,
+    /// <c>HIDClass</c>, a Bluetooth segment) and matches by <c>Device Parameters\ControllerIndex</c>, applying
     /// FriendlyName + DeviceDesc + BusReportedDeviceDesc to the root device
     /// as <paramref name="name"/> and to every HID child/grandchild as
     /// <paramref name="hidName"/>, or leaves those Windows' own with

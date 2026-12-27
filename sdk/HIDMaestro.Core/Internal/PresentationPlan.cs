@@ -24,9 +24,8 @@ internal sealed class PresentationPlan
         XinputhidGamepad,
         /// <summary>An SWD devnode bound to the HID driver in the
         /// controller's own container (<c>DeviceOrchestrator.CreateSoftwareParent</c>):
-        /// a keyboard or mouse whose descriptor has a mouse collection
-        /// (<see cref="ControllerProfile.TakesOwnContainer"/>, issue
-        /// #81).</summary>
+        /// every plain HID device but a digitizer
+        /// (<see cref="ControllerProfile.TakesOwnContainer"/>).</summary>
         OwnContainer,
         /// <summary>A composite USB persona on the USB/IP backend, whose
         /// identity its USB descriptors give.</summary>
@@ -126,9 +125,10 @@ internal sealed class PresentationPlan
     /// from.</summary>
     public string PresentationSource { get; private init; } = "none";
 
-    /// <summary>Makes a mouse's parent under ROOT, in the computer's own
-    /// container, as 2.4.2 did. kbm_live_check sets it for the control of its
-    /// click check (issue #81). False outside the probe.</summary>
+    /// <summary>Makes a plain device's parent under ROOT, in the computer's
+    /// own container, as 2.4.2 did a mouse's. kbm_live_check sets it for the
+    /// control of its click check (issue #81). False outside the
+    /// probes.</summary>
     internal static bool MiceUnderRootForTest;
 
     /// <summary>The instance ID a create of this plan gives the HID-bearing
@@ -283,13 +283,14 @@ internal sealed class PresentationPlan
         {
             // Issue #80: a Bluetooth profile's parent takes the segment a
             // real device's HID child carries, which HidClass copies into
-            // its own child's path. Issue #81: a mouse's parent is a software
-            // device, and its segment is the one the HID child of a real USB
-            // mouse with one interface carries, HID\VID_vvvv&PID_pppp\....
-            // Never HIDClass: a program built on a release before 2.0.0 looks
-            // for a parent with its child's path under ROOT alone, and two
-            // parents on one child path stop Windows from booting
-            // (DeviceManager.ClearParentIdPrefixRivals).
+            // its own child's path. A USB profile's is a software device, and
+            // its segment is the one the HID child of a real USB device with
+            // one interface carries, HID\VID_vvvv&PID_pppp\..., where
+            // GameInput reads the IDs. A digitizer's stays under ROOT.
+            // No software parent is under HIDClass: a program built on a
+            // release before 2.0.0 looks for a parent with its child's path
+            // under ROOT alone, and two parents on one child path stop
+            // Windows from booting (DeviceManager.ClearParentIdPrefixRivals).
             enumerator = bluetooth ? BluetoothSegment(profile, vid, pid, xinput: false)
                        : ownContainer ? $"VID_{vid}&PID_{pid}"
                        : "HIDClass";
@@ -302,7 +303,13 @@ internal sealed class PresentationPlan
         // outrank it (identifier score, Learn, How Windows ranks driver
         // packages). The HID child takes its hardware IDs from these, as a
         // real Bluetooth device's child does.
-        var hardwareIds = new List<string> { hwId, "root\\HIDMaestro" };
+        var hardwareIds = new List<string>();
+        // A USB device's first hardware ID carries its revision, and
+        // GameInput reads the revision there. A real classic Bluetooth
+        // device's IDs have none, and an LE one's come with it.
+        if (ownContainer && !bluetooth) hardwareIds.Add($"{hwId}&REV_{profile.VersionNumber ?? 0x0100:X4}");
+        hardwareIds.Add(hwId);
+        hardwareIds.Add("root\\HIDMaestro");
         hardwareIds.AddRange(btHardware);
         return new PresentationPlan
         {
@@ -503,10 +510,11 @@ internal sealed class PresentationPlan
     }
 
     /// <summary>Whether <paramref name="enumerator"/> is a Bluetooth
-    /// profile's parent enumerator: under ROOT without <c>&amp;IG_00</c>,
-    /// under SWD without it for a mouse (issue #81) and for a pad with
-    /// xinputhid on its own node (<see cref="TransportSegment"/>), and under
-    /// SWD with it for the Bluetooth Xbox pads of 2.4.2 and 2.4.3. A shared
+    /// profile's parent enumerator: under SWD without <c>&amp;IG_00</c> for a
+    /// plain device and for a pad with xinputhid on its own node
+    /// (<see cref="TransportSegment"/>), under ROOT without it for a plain
+    /// device of 2.4.2 and 2.4.3, and under SWD with it for the Bluetooth
+    /// Xbox pads of those two. A shared
     /// form: a real classic pad's HID child carries the same segment, so
     /// every walk proves an instance under it HIDMaestro's by its hardware
     /// IDs, as under HIDClass.</summary>
@@ -521,11 +529,12 @@ internal sealed class PresentationPlan
         return s.Length > 0;
     }
 
-    /// <summary>Whether <paramref name="enumerator"/> is one a plan creates
-    /// ROOT parents under: <c>HIDClass</c>,
+    /// <summary>Whether <paramref name="enumerator"/> is one a plan of this
+    /// release or an earlier one creates ROOT parents under: <c>HIDClass</c>
+    /// (the digitizers', and every plain USB device's up to 2.4.3),
     /// <c>VID_xxxx&amp;PID_yyyy&amp;IG_00</c> with four hex digits each, or a
     /// Bluetooth profile's segment without <c>&amp;IG_00</c>
-    /// (<see cref="IsBluetoothSegment"/>). The rival scan
+    /// (<see cref="IsBluetoothSegment"/>, up to 2.4.3). The rival scan
     /// (<see cref="DeviceManager.ClearParentIdPrefixRivals"/>) covers every
     /// one of them.</summary>
     public static bool IsRootParentEnumerator(string enumerator)
@@ -561,11 +570,11 @@ internal sealed class PresentationPlan
     /// SWD parents under: <c>HIDMAESTRO_VID_xxxx_PID_yyyy&amp;IG_00</c>
     /// or <c>HIDMAESTRO_VID&amp;xxxx_PID&amp;zzzz_VID_xxxx_PID_yyyy&amp;IG_00</c>
     /// (the xinputhid path, <see cref="CableSegment"/>), <c>VID_xxxx&amp;PID_yyyy</c> with four hex digits
-    /// each (a mouse, issue #81), or a Bluetooth profile's: a mouse's
+    /// each (a plain USB device), or a Bluetooth profile's: a plain device's
     /// segment, an Xbox pad's own node (<see cref="TransportSegment"/>), or
     /// the segment with <c>&amp;IG_00</c> of a pad that names no Bluetooth HID
     /// device (<see cref="IsBluetoothParent"/>). The second is the segment of a real
-    /// USB mouse's HID child too, so whoever walks it proves a devnode
+    /// USB device's HID child too, so whoever walks it proves a devnode
     /// HIDMaestro's by its parent's hardware IDs.</summary>
     public static bool IsSwdParentEnumerator(string enumerator)
     {

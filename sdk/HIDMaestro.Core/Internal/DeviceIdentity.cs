@@ -25,10 +25,10 @@ namespace HIDMaestro.Internal;
 ///
 /// <list type="bullet">
 /// <item><see cref="Token"/> is the instance-name segment of every
-/// devnode this controller owns: <c>ROOT\HIDClass\HM_0000</c> for the
-/// default key of index 0, <c>SWD\HIDMAESTRO\HM_3F2A...</c> or a mouse's
-/// <c>SWD\VID_046D&amp;PID_C08B\HM_3F2A...</c> for a consumer
-/// key. Windows reuses a ParentIdPrefix only for a parent whose instance
+/// devnode this controller owns: <c>SWD\VID_057E&amp;PID_2009\HM_0000</c>
+/// for a Switch Pro Controller with the default key of index 0,
+/// <c>SWD\HIDMAESTRO\HM_3F2A...</c> for the XUSB companion of one with a
+/// consumer key. Windows reuses a ParentIdPrefix only for a parent whose instance
 /// id it has seen before, so the parent's name has to be the same every
 /// life.</item>
 /// <item><see cref="ParentIdPrefix"/> is the <c>1&amp;hash&amp;0</c>
