@@ -72,6 +72,14 @@ internal static partial class Program
         "07058103400004" + "07050103400004" + "080b0101ff000000" + "0904010002ff000006" +
         "07050202400000" + "07058202400000");
 
+    // The same as the host reads it. The device goes to the host controller
+    // as high speed, where 4 ms is bInterval 6, 2^5 microframes, and the bulk
+    // endpoints keep their 64 bytes.
+    static readonly byte[] ServedConfiguration = H(
+        "09025000020104c0fa" + "080b000103000000" + "090400000203000005" + "092111010001226100" +
+        "07058103400006" + "07050103400006" + "080b0101ff000000" + "0904010002ff000006" +
+        "07050202400000" + "07058202400000");
+
     // MSFT100, vendor code 0x01.
     static readonly byte[] MsOsString = H("12034d005300460054003100300030000100");
 
@@ -397,15 +405,18 @@ internal static partial class Program
 
         using var w = new Wire(server.Port, IndexA);
         uint speed = w.Import(device.BusId);
-        Check("import reply: full speed", speed == 2, $"speed {speed}");
+        Check("import reply: high speed, for the bulk endpoints' own 64-byte packets, on a pad whose own speed is full",
+              speed == 3 && device.Descriptors.Speed == 2, $"speed {speed}, the pad's own {device.Descriptors.Speed}");
 
         var dev = w.ControlIn(0x80, 0x06, 0x0100, 0, 18);
         Check("device descriptor is frame 44, byte for byte", dev.Status == 0 && dev.Data.SequenceEqual(DeviceDescriptor), X(dev.Data));
         var cfg9 = w.ControlIn(0x80, 0x06, 0x0200, 0, 9);
-        Check("configuration header read of 9 bytes", cfg9.Status == 0 && cfg9.Data.SequenceEqual(ConfigurationDescriptor.Take(9)));
+        Check("configuration header read of 9 bytes", cfg9.Status == 0 && cfg9.Data.SequenceEqual(ServedConfiguration.Take(9)));
         var cfg = w.ControlIn(0x80, 0x06, 0x0200, 0, 0x50);
-        Check("configuration descriptor is frames 71 and 76, 80 bytes, byte for byte",
-              cfg.Status == 0 && cfg.Data.SequenceEqual(ConfigurationDescriptor), $"{cfg.Data.Length} bytes");
+        Check("configuration descriptor is frames 71 and 76, 80 bytes, with the two 4 ms intervals as a high-speed bus counts them",
+              cfg.Status == 0 && cfg.Data.SequenceEqual(ServedConfiguration), X(cfg.Data));
+        Check("the device's own descriptor is those frames byte for byte",
+              device.Descriptors.ConfigurationDescriptor.SequenceEqual(ConfigurationDescriptor));
         Check("device qualifier and other-speed stall, as a full-speed pad's do",
               w.ControlIn(0x80, 0x06, 0x0600, 0, 10).Status == -32 && w.ControlIn(0x80, 0x06, 0x0700, 0, 255).Status == -32);
 

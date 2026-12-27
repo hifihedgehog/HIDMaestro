@@ -2613,7 +2613,9 @@ function Scenario-Ds3-Sixaxis {
 # command 03/0D, the command table, the flash image, one report every 4 ms,
 # reports 0x09 and 0x05 and the motion gate. The live persona must then
 # come up with HidUsb on interface 0 and WinUSB on interface 1 from its own
-# descriptors, answer over WinUSB and decode rumble. The PadForge fork's
+# descriptors, answer over WinUSB and decode rumble. Its bulk endpoints
+# must reach Windows with the pad's 64-byte packets, and a bulk read that a
+# program gives up must fail and hand over nothing. The PadForge fork's
 # SDL3 with libusb must open it as a Nintendo Switch Pro Controller and read
 # 1 g and 100 deg/s back within 1 percent. Two personas must each answer
 # their own handle. Steam must open it and keep reading it. SKIPs the SDL

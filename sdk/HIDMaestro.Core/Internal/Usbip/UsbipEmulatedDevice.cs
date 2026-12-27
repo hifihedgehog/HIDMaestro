@@ -409,11 +409,9 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
     private int TakeInLengthLocked(uint seqnum, int length) =>
         _parkedInLength.Remove(seqnum, out int want) ? Math.Min(length, want) : length;
 
-    /// <summary>Bulk IN reads a host gave up on before a reply came. Under
-    /// usbip-win2 such a read is trouble for the host, not for this device:
-    /// the driver completes a canceled transfer with its length untouched,
-    /// and WinUSB then hands the host stale bytes. A host that only reads
-    /// after a command, as SDL does, never adds to this.</summary>
+    /// <summary>Bulk IN reads a host gave up on before a reply came. A host
+    /// that only reads after a command, as SDL does, never adds to
+    /// this.</summary>
     internal int BulkReadsCanceled => Volatile.Read(ref _bulkReadsCanceled);
 
     // Diagnostic (HIDMAESTRO_DIAG_READS=<path>): who actually reads us.

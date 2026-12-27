@@ -324,6 +324,43 @@ internal static partial class Program
             return all.ToArray();
         }
 
+        /// <summary>One read that the program gives up: by the pipe's own
+        /// timeout, by CancelIoEx, or by aborting the pipe. The buffer is
+        /// filled with 0xEE first, so every byte the read wrote shows.</summary>
+        public unsafe (bool Ok, int Error, uint Bytes, byte[] Buffer, bool Pended) GivenUp(int length, GiveUp how, int afterMs)
+        {
+            SetTimeout(In, how == GiveUp.Timeout ? (uint)afterMs : 0);
+            var b = GC.AllocateArray<byte>(length, pinned: true);
+            b.AsSpan().Fill(0xEE);
+            using var done = new ManualResetEvent(false);
+            var ov = (NativeOverlapped*)NativeMemory.AllocZeroed((nuint)sizeof(NativeOverlapped));
+            try
+            {
+                ov->EventHandle = done.SafeWaitHandle.DangerousGetHandle();
+                bool ok = WinUsb_ReadPipe(_usb, In, b, (uint)length, out uint n, (IntPtr)ov);
+                int error = ok ? 0 : Marshal.GetLastWin32Error();
+                bool pended = !ok && error == 997;
+                if (pended)
+                {
+                    if (how != GiveUp.Timeout)
+                    {
+                        Thread.Sleep(afterMs);
+                        if (how == GiveUp.Cancel) CancelIoEx(_file, (IntPtr)ov);
+                        else WinUsb_AbortPipe(_usb, In);
+                    }
+                    n = 0;
+                    ok = WinUsb_GetOverlappedResult(_usb, (IntPtr)ov, out n, true);
+                    error = ok ? 0 : Marshal.GetLastWin32Error();
+                }
+                return (ok, error, n, b, pended);
+            }
+            finally
+            {
+                NativeMemory.Free(ov);
+                SetTimeout(In, 250);
+            }
+        }
+
         public void Dispose()
         {
             if (_usb != IntPtr.Zero) { WinUsb_Free(_usb); _usb = IntPtr.Zero; }
@@ -371,7 +408,11 @@ internal static partial class Program
         {
             Console.WriteLine($"  created in {a.CreateMs} ms, Windows ready after {a.ReadyMs} ms, serial {a.Serial}");
             LiveBinding(a);
-            if (a.HidPath != null && a.WinUsbPath != null) LiveProtocol(a);
+            if (a.HidPath != null && a.WinUsbPath != null)
+            {
+                GivenUpReads(a);
+                LiveProtocol(a);
+            }
         }
         finally
         {
@@ -404,6 +445,46 @@ internal static partial class Program
         var osvc = ReadOsvc();
         Check("Windows recorded that the device answered string 0xEE: usbflags osvc is 01 and a vendor code",
               osvc != null && osvc.Length == 2 && osvc[0] == 0x01, osvc == null ? "absent" : X(osvc));
+    }
+
+    enum GiveUp { Timeout, Cancel, Abort }
+
+    /// <summary>A read of whole packets that the program gives up fails and
+    /// writes nothing in the program's buffer, and the next command's reply
+    /// is the first thing the program reads. The device's own count shows
+    /// that each read did reach it and was canceled there, and the reply
+    /// read before and after each shows that the pipe works.</summary>
+    static void GivenUpReads(Attached a)
+    {
+        Console.WriteLine("\n-- B2b a bulk read that the program gives up --");
+        var device = a.Pad.UsbipHandle!.Device;
+        using (var hub = HubPort.ForDevice(a.UsbId))
+        {
+            Check("the hub reports the pad at high speed, as it does every device on this host controller", hub?.Speed() == 2, $"speed {hub?.Speed()}");
+            var cfg = hub?.GetDescriptor(0x02, 0, 0, 255);
+            Check("Windows reads the pad's own configuration, 64-byte bulk packets included, with 4 ms as bInterval 6",
+                  cfg != null && cfg.SequenceEqual(ServedConfiguration), cfg == null ? $"error {hub?.LastError}" : X(cfg));
+        }
+        using (var bulk = new Bulk(a.WinUsbPath!))
+            Check("WinUSB's bulk pipes have the pad's 64-byte packets",
+                  bulk.Pipe(0) is { MaxPacket: 64, Type: 2 } && bulk.Pipe(1) is { MaxPacket: 64, Type: 2 }, $"{bulk.Pipe(0)} {bulk.Pipe(1)}");
+
+        foreach (int length in new[] { 64, 128, 512 })
+        foreach (var how in new[] { GiveUp.Timeout, GiveUp.Cancel, GiveUp.Abort })
+        {
+            using var bulk = new Bulk(a.WinUsbPath!);
+            bool before = bulk.Command(Cmd(0x07, 0x01)).SequenceEqual(Reply(0x07, 0x01, "00"));
+            int canceled = device.BulkReadsCanceled;
+            var r = bulk.GivenUp(length, how, 120);
+            WaitFor(() => device.BulkReadsCanceled > canceled, 1000);
+            canceled = device.BulkReadsCanceled - canceled;
+            int want = how == GiveUp.Timeout ? 121 /* ERROR_SEM_TIMEOUT */ : 995 /* ERROR_OPERATION_ABORTED */;
+            bool untouched = r.Buffer.All(b => b == 0xEE);
+            var after = bulk.Command(Cmd(0x01, 0x0C));
+            Check($"a read of {length} bytes given up by {how switch { GiveUp.Timeout => "its timeout", GiveUp.Cancel => "CancelIoEx", _ => "an abort of the pipe" }} fails with error {want}, leaves the buffer as it was, and the next command's reply comes first",
+                  before && r.Pended && !r.Ok && r.Error == want && untouched && canceled == 1 && after.SequenceEqual(Reply(0x01, 0x0C, "61125010")),
+                  $"reply before {before}, waited {r.Pended}, success {r.Ok}, error {r.Error}, buffer {(untouched ? "untouched" : X(r.Buffer.AsSpan(0, 16)))}, canceled at the device {canceled}, next {X(after.AsSpan(0, Math.Min(16, after.Length)))}");
+        }
     }
 
     static void LiveProtocol(Attached a)
@@ -443,15 +524,6 @@ internal static partial class Program
             Check("the serial at reply offset 0x12 equals USB string 3",
                   Encoding.ASCII.GetString(block, 0x12, 16).TrimEnd('\0') == a.Serial, Encoding.ASCII.GetString(block, 0x12, 16).TrimEnd('\0'));
         }
-        // No read is left to time out here. usbip-win2 completes a canceled
-        // transfer without resetting its length (drivers/ude/request_list.cpp
-        // in 0.9.8.1 calls UdecxUrbCompleteWithNtStatus and never
-        // UdecxUrbSetBytesCompleted), and WinUSB takes that length as bytes
-        // received. Measured here: a timed-out 64-byte read came back as
-        // success with the previous reply's bytes, and WinUSB served later
-        // reads from the same stale buffer without asking the device. The
-        // device's own handling of a parked and unlinked read is part A.
-
         Console.WriteLine("\n-- B3 start --");
         // v2.0.0: the device builds its own reports, so a raw submit is its
         // 24-byte state block, and any other length is refused with the size.
@@ -735,6 +807,9 @@ internal static partial class Program
 
     [DllImport("winusb.dll", SetLastError = true)] static extern bool WinUsb_Initialize(SafeFileHandle device, out IntPtr handle);
     [DllImport("winusb.dll", SetLastError = true)] static extern bool WinUsb_Free(IntPtr handle);
+    [DllImport("winusb.dll", SetLastError = true)] static extern bool WinUsb_AbortPipe(IntPtr handle, byte pipe);
+    [DllImport("winusb.dll", SetLastError = true)] static extern bool WinUsb_GetOverlappedResult(IntPtr handle, IntPtr overlapped, out uint transferred, bool wait);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool CancelIoEx(SafeFileHandle file, IntPtr overlapped);
     [DllImport("winusb.dll", SetLastError = true)] static extern bool WinUsb_QueryPipe(IntPtr handle, byte alternate, byte index, out WINUSB_PIPE_INFORMATION info);
     [DllImport("winusb.dll", SetLastError = true)] static extern bool WinUsb_SetPipePolicy(IntPtr handle, byte pipe, uint policy, uint length, ref uint value);
     [DllImport("winusb.dll", SetLastError = true)] static extern bool WinUsb_WritePipe(IntPtr handle, byte pipe, byte[] buffer, uint length, out uint transferred, IntPtr overlapped);

@@ -152,6 +152,7 @@ internal static partial class Program
               && !UsbPresentation.Resolve(ctx.GetProfile("steam-controller-2")!.Inner).HasIsochronous);
 
         CheckPins(ctx);
+        CheckImportSpeed(ctx);
     }
 
     /// <summary>Null when <paramref name="p"/> presents the XUSB function
@@ -344,5 +345,58 @@ internal static partial class Program
         Check("a copy of the profile keeps the pin, and an absent pin stays absent",
               copy.UsbConfiguration?.OutEndpoint is { None: true } && copy.UsbConfiguration.InEndpoint == null
               && ctx.GetProfile("dualshock-4-v2")!.Inner.Clone().UsbConfiguration == null);
+    }
+
+    /// <summary>The speed and the configuration a device goes to the host
+    /// controller with. A full-speed device with bulk endpoints goes as high
+    /// speed, so they keep their packet size, with the same polling periods
+    /// in a high-speed bus's units. Every other device goes as authored.</summary>
+    static void CheckImportSpeed(HMContext ctx)
+    {
+        Console.WriteLine("\n-- the speed a device goes to the host controller with --");
+        var raised = new List<string>();
+        var bulk = new List<string>();
+        var changed = new List<string>();
+        int built = 0;
+        foreach (var p in ctx.AllProfiles)
+        {
+            if (!p.SupportsBackend(HMBackend.Usbip)) continue;
+            var set = new UsbDescriptorSet(p.Inner, 0);
+            built++;
+            if (set.Speed < 3 && set.Endpoints.Values.Any(e => e.TransferType == 2)) bulk.Add(p.Id);
+            if (set.ImportSpeed != set.Speed) raised.Add(p.Id);
+            else if (!set.GetDescriptor(0x02, 0, 0)!.SequenceEqual(set.ConfigurationDescriptor)) changed.Add(p.Id);
+            if (set.ImportSpeed != set.Speed && set.ImportSpeed != 3) changed.Add(p.Id);
+        }
+        bulk.Sort(StringComparer.Ordinal);
+        raised.Sort(StringComparer.Ordinal);
+        Check("the full-speed devices with bulk endpoints are the Steam Deck and the Switch 2 Pro Controller, and only they go as high speed",
+              built > 100 && raised.SequenceEqual(bulk) && raised.SequenceEqual(new[] { "steam-deck-composite", "switch2-pro-controller-composite" }),
+              $"{built} devices, bulk at full speed: {string.Join(" ", bulk)}, raised: {string.Join(" ", raised)}");
+        Check("every other device goes at its own speed with its configuration as authored", changed.Count == 0, string.Join(" ", changed));
+
+        // Windows holds a bulk endpoint to 512 bytes from bcdUSB 0x0201 on,
+        // so such a device keeps its own speed.
+        var later = ctx.GetProfile("steam-deck-composite")!.Inner.Clone();
+        var device = Convert.FromHexString(later.UsbConfiguration!.DeviceDescriptorHex!);
+        device[2] = 0x01;
+        later.UsbConfiguration.DeviceDescriptorHex = Convert.ToHexString(device);
+        var laterSet = new UsbDescriptorSet(later, 0);
+        Check("the same device with bcdUSB 0x0201 keeps full speed and its configuration as authored",
+              laterSet.ImportSpeed == 2 && laterSet.GetDescriptor(0x02, 0, 0)!.SequenceEqual(laterSet.ConfigurationDescriptor), $"speed {laterSet.ImportSpeed}");
+
+        // Interval by interval: an isochronous period stays the same, and an
+        // interrupt endpoint is polled no more often than it asks for and
+        // less than twice as slowly.
+        byte Served(byte attributes, byte interval)
+            => UsbDescriptorSet.InHighSpeedIntervals(new byte[] { 7, 0x05, 0x81, attributes, 64, 0, interval })[6];
+        static int Microseconds(byte interval) => 125 << (interval - 1);
+        var off = new List<string>();
+        for (int n = 1; n <= 13; n++)
+            if (Microseconds(Served(0x01, (byte)n)) != 1000 << (n - 1)) off.Add($"isochronous {n}");
+        for (int ms = 1; ms <= 255; ms++)
+            if (Microseconds(Served(0x03, (byte)ms)) is var us && (us < 1000 * ms || us >= 2000 * ms)) off.Add($"interrupt {ms} ms as {us} us");
+        Check("each interval keeps its period: isochronous exactly, interrupt up to the next power of two", off.Count == 0, string.Join(", ", off.Take(6)));
+        Check("a bulk endpoint's descriptor stays as authored", Served(0x02, 0) == 0);
     }
 }

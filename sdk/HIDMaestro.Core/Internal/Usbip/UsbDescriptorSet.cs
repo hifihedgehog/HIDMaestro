@@ -39,9 +39,36 @@ internal sealed class UsbDescriptorSet
     public ushort ProductId { get; }
     public ushort BcdDevice { get; }
 
-    /// <summary>usb_device_speed for the import reply: 3 high, 2 full
-    /// (usbip-win2 include/usbip/ch9.h).</summary>
+    /// <summary>The device's own bus speed as a usb_device_speed: 3 high,
+    /// 2 full, 1 low (usbip-win2 include/usbip/ch9.h).</summary>
     public uint Speed { get; }
+
+    /// <summary>The speed the import reply names. It is
+    /// <see cref="Speed"/>, except for a full-speed device with a bulk
+    /// endpoint, which goes to the host controller as high speed with
+    /// <see cref="ServedConfiguration"/>.
+    /// <para>Windows' hub driver takes every device on this host controller
+    /// for a high-speed one. For a device imported at full speed the
+    /// controller fits the configuration to that: it scales the polling
+    /// intervals and gives each bulk endpoint 512 bytes a packet
+    /// (usbip-win2 drivers/ude/wsk_receive.cpp patch_config). Imported at
+    /// high speed, the configuration passes as it is served, so a bulk
+    /// endpoint keeps the packet size the real device declares. WinUSB
+    /// receives whole packets in the program's own buffer. With 64-byte
+    /// packets that holds for SDL's 64-byte reads, and such a read that the
+    /// program gives up fails and leaves its buffer as it was, as on the
+    /// real device.</para>
+    /// <para>The hub driver holds a high-speed bulk endpoint to 512 bytes
+    /// only for bcdUSB 0x0201 to 0x0210 and 0x0300 to 0x0310, and a
+    /// high-speed device has a 64-byte control endpoint (USB 2.0 5.5.3). A
+    /// device outside that goes out at its own speed.</para></summary>
+    public uint ImportSpeed { get; }
+
+    /// <summary>The configuration descriptor the host reads. It is
+    /// <see cref="ConfigurationDescriptor"/>, with each polling interval in
+    /// a high-speed bus's units where <see cref="ImportSpeed"/> is above
+    /// <see cref="Speed"/>.</summary>
+    public byte[] ServedConfiguration { get; }
 
     private readonly string? _manufacturer;
     private readonly string? _product;
@@ -551,6 +578,11 @@ internal sealed class UsbDescriptorSet
             }
         }
 
+        bool keepsBulkPackets = Speed == 2 && everyEndpoint.Exists(e => e.TransferType == 2)
+            && DeviceDescriptor[7] == 64 && DeviceDescriptor[2] == 0x00 && DeviceDescriptor[3] == 0x02;
+        ImportSpeed = keepsBulkPackets ? 3u : Speed;
+        ServedConfiguration = keepsBulkPackets ? InHighSpeedIntervals(ConfigurationDescriptor) : ConfigurationDescriptor;
+
         // A low-speed device has an 8-byte control endpoint, no bulk
         // endpoints and interrupt endpoints of at most 8 bytes (USB 2.0
         // 5.5.3, 5.8.3 and 5.7.3), and Linux allows it no isochronous ones
@@ -744,6 +776,36 @@ internal sealed class UsbDescriptorSet
         _ => null,
     };
 
+    /// <summary>A full-speed configuration with its polling intervals in a
+    /// high-speed bus's units, 2^(bInterval-1) microframes of 125
+    /// microseconds (USB 2.0 table 9-13). The same periods, computed as the
+    /// host controller computes them for a device imported at full speed
+    /// (usbip-win2 drivers/ude/wsk_receive.cpp patch_config and
+    /// to_high_speed_interval): an isochronous endpoint's 2^(bInterval-1)
+    /// frames are three powers of two more microframes, and an interrupt
+    /// endpoint's milliseconds go up to the next power of two.</summary>
+    internal static byte[] InHighSpeedIntervals(byte[] configuration)
+    {
+        var served = (byte[])configuration.Clone();
+        for (int off = 0; off < served.Length; off += served[off])
+        {
+            if (served[off + 1] != 0x05) continue;
+            int interval = served[off + 6];
+            switch (served[off + 3] & 0x03)
+            {
+                case 1:
+                    served[off + 6] = (byte)Math.Min(Math.Clamp(interval, 1, 16) + 3, 16);
+                    break;
+                case 3:
+                    int power = 1;
+                    while (power < 16 && 1 << (power - 1) < 8 * interval) power++;
+                    served[off + 6] = (byte)power;
+                    break;
+            }
+        }
+        return served;
+    }
+
     /// <summary>Answer a standard GET_DESCRIPTOR. Returns null to stall
     /// (unknown descriptor), matching the real pad. A Sony or Valve pad
     /// stalls the Microsoft OS string (0xEE) with everything else it lacks.
@@ -753,7 +815,7 @@ internal sealed class UsbDescriptorSet
         switch (type)
         {
             case 0x01: return DeviceDescriptor;
-            case 0x02: return index == 0 ? ConfigurationDescriptor : null;
+            case 0x02: return index == 0 ? ServedConfiguration : null;
             case 0x03: return GetStringDescriptor(index);
             // A full-speed-only device stalls Device_Qualifier and
             // Other_Speed (USB 2.0 ch. 9.6.2); the DualShock 4 v2 dump

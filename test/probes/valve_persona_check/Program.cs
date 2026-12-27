@@ -31,6 +31,7 @@
 // Exit 0 PASS / 1 FAIL.
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -166,13 +167,27 @@ internal static class Program
         // A full-speed device stalls Device_Qualifier and Other_Speed, as the
         // real Deck's own bulk endpoints prove it to be (64-byte bulk is a
         // full-speed maximum; high speed would be 512).
-        Check("enumerates at full speed", set.Speed == 2, set.Speed.ToString());
+        Check("its own speed is full, and it goes to the host controller as high speed, so its bulk endpoints keep 64-byte packets",
+              set.Speed == 2 && set.ImportSpeed == 3, $"{set.Speed} and {set.ImportSpeed}");
         Check("stalls Device_Qualifier, as a full-speed device does",
               set.GetDescriptor(0x06, 0, 0) == null);
         Check("stalls Other_Speed_Configuration", set.GetDescriptor(0x07, 0, 0) == null);
-        Check("serves the verbatim device and configuration blobs",
-              set.GetDescriptor(0x01, 0, 0)!.Length == 18
-              && set.GetDescriptor(0x02, 0, 0)!.SequenceEqual(set.ConfigurationDescriptor));
+        Check("serves the verbatim device blob", set.GetDescriptor(0x01, 0, 0)!.SequenceEqual(set.DeviceDescriptor));
+        // The configuration is verbatim too, except for the interrupt
+        // endpoints' bInterval, which counts milliseconds at full speed and
+        // 2^(bInterval-1) microframes at high speed: 1 ms is 4 and the CDC
+        // notification endpoint's 16 ms is 8.
+        var served = set.GetDescriptor(0x02, 0, 0)!;
+        var expected = (byte[])set.ConfigurationDescriptor.Clone();
+        var intervals = new List<string>();
+        for (int off = 0; off < expected.Length; off += expected[off])
+            if (expected[off + 1] == 0x05)
+            {
+                intervals.Add($"{expected[off + 2]:X2}:{expected[off + 6]}>{served[off + 6]}");
+                if ((expected[off + 3] & 3) == 3) expected[off + 6] = expected[off + 6] switch { 1 => 4, 16 => 8, _ => 0 };
+            }
+        Check("serves the configuration verbatim, its interrupt intervals of 1 and 16 ms as a high-speed bus counts them",
+              served.SequenceEqual(expected), string.Join(" ", intervals));
 
         // ── 4. Feature stubs: Steam's interrogation ─────────────────────
         Console.WriteLine("\n-- feature stubs --");

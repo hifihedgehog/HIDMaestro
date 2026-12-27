@@ -513,7 +513,7 @@ internal sealed class UsbipServer : IDisposable
                 busid: device.BusId,
                 busnum: device.Devid >> 16,
                 devnum: device.Devid & 0xFFFF,
-                speed: device.Descriptors.Speed,
+                speed: device.Descriptors.ImportSpeed,
                 vid: device.Descriptors.VendorId,
                 pid: device.Descriptors.ProductId,
                 bcdDevice: device.Descriptors.BcdDevice,

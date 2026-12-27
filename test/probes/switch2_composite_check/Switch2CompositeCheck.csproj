@@ -19,5 +19,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\probe_common\SdkConsumers.cs" Link="SdkConsumers.cs" />
+    <!-- HubPort: what Windows' hub driver read from the device. -->
+    <Compile Include="..\gc_common\GcCommon.cs" Link="GcCommon.cs" />
   </ItemGroup>
 </Project>
