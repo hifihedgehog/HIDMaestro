@@ -192,6 +192,14 @@ The fix writes the string `"xinputhid"` to the companion's `UpperFilters` regist
 
 The same string gets written per-instance to the HID parent by `DeviceOrchestrator` for XUSB-companion profiles only. That second write blocks WGI's `HidClient::CreateProvider` from synthesizing a duplicate HID-backed Gamepad for the same logical controller, so WGI shows exactly one Gamepad with live input and working vibration instead of two pads splitting the responsibilities.
 
+### A Wired Xbox Pad's Own Product ID
+
+Windows gives a real wired Xbox One or Series pad two devices. WGI reads the GIP device, under the pad's own product ID, and XInput and HID programs read the HID child that xinputhid filters, under 02FF. WGI drops that child because a device above it has the setup class XboxComposite, `{05f5cfe2-4733-4950-a6bb-07aad01a3a84}`.
+
+On UMDF2 the SDK builds the same arrangement since 2.4.4 (`PresentationPlan.WgiOnCompanion`). A software device of that class without a driver, `SWD\HIDMAESTRO_GIP\<token>`, stands above the pad's node, so WGI drops the HID child. The XUSB companion beside it answers WGI with the pad's own product ID. The companion refuses a synchronous handle (`XusbAsyncHandlesOnly`), the kind XInput opens, so the pad keeps the one XInput slot of its HID child. Rumble that reaches the companion is raised as the HID output report xinputhid writes for the same request (`XinputhidRumble`).
+
+The SDK looks for the class in the machine's `Windows.Gaming.Input.dll` (`WindowsGamingInput.DropsGipDuplicates`). A Windows whose library lacks it would list the pad twice, so the pad gets no companion there and WGI reads 02FF.
+
 The 29-byte `IOCTL_XUSB_WAIT_FOR_INPUT` reply format was nailed down in the same decomp pass: `state[9] = 0x00` so `XusbInputParser`'s built-in Gamepad template matches (a prior 0x14 value produced an all-zero `GetCurrentReading` despite input arriving), plus the `state[10] = 0x14` non-zero gate byte and version bytes `0x01 0x03` at `state[0..1]`. Through 2.0.3 every completion carried `state[2] = 0x03`, RESUMED. Since 2.1.0 the companion completes the request as xusb22 does: `state[2] = 0x01` on each report, and at once, with the version, `state[2] = 0x03` and zeros after it, a request whose byte 3 is 2. Windows.Gaming.Input sends 2 there until that completion fires its Gamepad's `OnInputResumed`, then 3 (`XusbDevice::QueueInputBuffer`), so the resume comes before the first report instead of in its place (docs/design/signal-gate.md, The companion's reports).
 
 The companion's other two replies share one header rule: a two-byte XUSBVersion word comes first, and the payload follows it. `IOCTL_XUSB_GET_BATTERY_INFO` answers `00 00 01 03`, which is the type at byte 2 and the level at byte 3, WIRED and FULL. A caller reads the pair from byte 2 onward, because `XInputGetBatteryInformation` copies out of a struct whose first member is that version word. Packing the pair at bytes 1 and 2 instead made every virtual pad read back as NiMH at EMPTY, and SDL maps any type other than WIRED, UNKNOWN or DISCONNECTED to on-battery and EMPTY to 10 percent, so games showed a flat battery on a pad that has none (issue #61). `IOCTL_XUSB_GET_LED_STATE` follows the same shape and always did.
@@ -809,8 +817,8 @@ User-Mode Test App
   │
   ├──► Main HID Device (HIDMaestro.dll via mshidumdf)
   │     Xbox 360 Wired:    ROOT\VID_045E&PID_028E&IG_00\HM_0000
-  │     Xbox Series BT:    SWD\{00001812-...}&Dev&VID_045e&PID_0b13&
-  │                          REV_0523&000000000000&IG_00\HM_0000
+  │     Xbox Series BT:    SWD\{00001812-...}_Dev_VID&02045e_PID&0b13_
+  │                          REV&0523_000000000000\HM_0000
   │     Plain HID:         ROOT\HIDClass\HM_0000
   │     Mouse:             SWD\VID_046D&PID_C08B\HM_0000
   │     (HM_0000 is the identity token of index 0; a consumer key
@@ -942,16 +950,18 @@ A dispose removes the companion first, then the HID parent.
 Profiles with `driverMode: "xinputhid"`. Microsoft's `xinputhid.sys` supplies XInput, so there is no companion. On a wired pad it sits on the HID child, whose hardware ID matches `xinputhid.inf`, and supplies the 16-button descriptor too. On a Bluetooth pad it sits on the device itself since 2.4.4, as on a real one.
 
 ```
-SWD\{00001812-...}&Dev&VID_045e&PID_0b13&REV_0523&000000000000\HM_0000
+SWD\{00001812-...}_Dev_VID&02045e_PID&0b13_REV&0523_000000000000\HM_0000
 │                                        HIDMaestro's driver, upper filter xinputhid.sys,
 │                                        a software device
 └─ HID\{00001812-...}&Dev&VID_045e&PID_0b13&REV_0523&000000000000&IG_00\...
                                          HID child (input.inf)
 
-SWD\HIDMAESTRO_VID_045E_PID_02FF&IG_00\HM_0000
-│                                        HIDMaestro's driver, a software device
-└─ HID\HIDMAESTRO_VID_045E_PID_02FF&IG_00\...
+SWD\HIDMAESTRO_GIP\HM_0000               no driver, setup class XboxComposite
+└─ SWD\HIDMAESTRO_VID_045E_PID_02FF&IG_00\HM_0000
+   │                                     HIDMaestro's driver, a software device
+   └─ HID\HIDMAESTRO_VID_045E_PID_02FF&IG_00\...
                                          HID child, upper filter xinputhid.sys
+SWD\HIDMAESTRO\HM_0000                   XUSB companion, for Windows.Gaming.Input
 ```
 
 The first is a Bluetooth LE pad. Its segment is a real pad's, with zeros for the address ([#80](https://github.com/hifihedgehog/HIDMaestro/issues/80)), and xinputhid adds the `&IG_00` that hidapi, SDL and Chromium look for in the HID child's path. The second is a wired pad, whose HID child inherits `&IG_00` from the parent.
@@ -973,7 +983,7 @@ A sweep that finds only the record of an old software device deletes the record 
 | XInput slots, sticks and triggers | `scripts/verify.py` | `XInputGetState` of `xinput1_4.dll` |
 | DirectInput axes and buttons | `scripts/verify.py` | DirectInput 8 |
 | Identity and bus | `scripts/verify.py` | `hid.enumerate()` of hidapi |
-| Order of creation | `scripts/verify.py` | hidapi, by the serial number `HM-CTL-<index>` |
+| Order of creation | `scripts/verify.py` | hidapi, by the index in the name of the device node above the HID device, `HM_<index>` (`scripts/own_devices.py`) |
 | Windows.Gaming.Input | `scripts/verify.py` | `RawGameController` |
 | Browser Gamepad API | `scripts/verify.py` | `navigator.getGamepads()` in a small Edge or Chrome window. The script clicks in it, because a browser gives controllers only to a page someone has used. `--no-browser` leaves it out |
 | The same button in every interface | `scripts/multipad_check` | `build/multipad_check.exe --trigger` |
