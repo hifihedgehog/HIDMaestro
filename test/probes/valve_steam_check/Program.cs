@@ -638,9 +638,6 @@ static class ValveSteamCheck
             using (var c = ctx.CreateController(prof))
             {
                 index = c.TransportIndex;
-                // The persona's own interface is the HID one whose serial is
-                // HM-CTL- and its transport index.
-                string serial = $"HM-CTL-{index:D4}";
                 c.OutputReceived += (_, pkt) =>
                 {
                     var w = new byte[pkt.Data.Length + 2];
@@ -672,9 +669,9 @@ static class ValveSteamCheck
                 var blocks = SteamDeviceLog.All(fresh);
                 if (blocks.Count != 1 || !blocks[0].Contains("type: 057e 2009", StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException($"Steam found {blocks.Count} device(s) while switch-pro was held, so the log is not this persona's alone");
-                var paths = SteamDeviceLog.HidPathsWithSerial(serial);
+                var paths = SteamDeviceLog.HidPathsUnder(c.InstanceId ?? "");
                 if (paths.Count != 1)
-                    throw new InvalidOperationException($"{paths.Count} HID interfaces carry the serial {serial}");
+                    throw new InvalidOperationException($"{paths.Count} HID interfaces are below the controller's node {c.InstanceId}");
                 held = SteamDeviceLog.HeldOpen(paths[0], out _);
             }
 

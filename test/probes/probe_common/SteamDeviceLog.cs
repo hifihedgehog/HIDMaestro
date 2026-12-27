@@ -150,28 +150,6 @@ internal static class SteamDeviceLog
         return paths;
     }
 
-    /// <summary>The HID interface paths whose serial string is
-    /// <paramref name="serial"/>. A driver-backed controller's is
-    /// HM-CTL- and its four-digit transport index
-    /// (DeviceOrchestrator.DriverSerial).</summary>
-    public static List<string> HidPathsWithSerial(string serial)
-    {
-        var paths = new List<string>();
-        foreach (var path in Interfaces(HidInterface, null))
-        {
-            // No access is asked for, so a collection Windows holds
-            // exclusively, a keyboard's for one, still answers.
-            using SafeFileHandle h = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero,
-                                                 OPEN_EXISTING, 0, IntPtr.Zero);
-            if (h.IsInvalid) continue;
-            var buf = new byte[256];
-            if (!HidD_GetSerialNumberString(h, buf, buf.Length)) continue;
-            string s = Encoding.Unicode.GetString(buf).Split('\0')[0];
-            if (s == serial) paths.Add(path);
-        }
-        return paths;
-    }
-
     static string? DeviceId(uint node)
     {
         var sb = new char[512];
@@ -195,9 +173,6 @@ internal static class SteamDeviceLog
 
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
-    [DllImport("hid.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.U1)]
-    static extern bool HidD_GetSerialNumberString(SafeFileHandle h, byte[] buffer, int length);
     [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
     static extern int CM_Locate_DevNodeW(out uint node, string id, uint flags);
     [DllImport("cfgmgr32.dll")]

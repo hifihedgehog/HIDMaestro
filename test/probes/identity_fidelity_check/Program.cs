@@ -464,6 +464,61 @@ internal static class Program
         // The device node's name Windows' own INF gives a real device of a
         // profile's IDs and connection (InboxNames.cs).
         InboxNames.Run(ctx.AllProfiles, Check);
+        OneAddress(ctx.AllProfiles);
+    }
+
+    /// <summary>A pad on Bluetooth gives one address, whichever way a program
+    /// reads it: the serial number of its HID device (serialNumber with an
+    /// addressByte) is the address in its own answers, lowest byte first in a
+    /// Sony pad's feature reports 0x09 and 0x12, and in a Switch pad's device
+    /// info reply.</summary>
+    static void OneAddress(IEnumerable<HMProfile> profiles)
+    {
+        int count = 0, reports = 0, replies = 0;
+        var wrong = new List<string>();
+        foreach (var p in profiles.Where(p => p.Inner.SerialNumber?.AddressByte != null))
+        {
+            count++;
+            foreach (int index in new[] { 0, 1, 9, 10, 207, 208 })
+            {
+                string serial = p.Inner.SerialNumber!.For(index, 123456);
+                foreach (var e in HIDMaestro.Internal.Usbip.FeatureStubTable.From(p.Inner, index, null, index)?.Entries ?? [])
+                {
+                    if (e.IsMessage || e.Id is not (0x09 or 0x12) || e.Pages.Length == 0) continue;
+                    reports++;
+                    string own = Convert.ToHexString(e.Pages[0][1..7].Reverse().ToArray()).ToLowerInvariant();
+                    if (own != serial) wrong.Add($"{p.Id} {index}: report {e.Id:X2} has {own}, the serial number is {serial}");
+                }
+                foreach (string reply in IndexedReplies(System.Text.Json.JsonSerializer.SerializeToNode(p.Inner.Protocol), index))
+                {
+                    replies++;
+                    if (!reply.Contains(serial)) wrong.Add($"{p.Id} {index}: a reply has {reply}, the serial number is {serial}");
+                }
+            }
+        }
+        Check($"the address each of the {count} Bluetooth Classic profiles gives as its serial number is the one in its own answers",
+              wrong.Count == 0 && reports > 0 && replies > 0,
+              wrong.Count > 0 ? string.Join("; ", wrong.Take(5)) : $"{reports} feature reports and {replies} replies compared");
+    }
+
+    /// <summary>Each reply of a profile's protocol that writes the
+    /// controller's index, in lower-case hex, with ?? for a byte the request
+    /// decides.</summary>
+    static IEnumerable<string> IndexedReplies(System.Text.Json.Nodes.JsonNode? node, int index)
+    {
+        if (node is System.Text.Json.Nodes.JsonObject o)
+            foreach (var (key, value) in o)
+            {
+                if (key == "reply" && value is System.Text.Json.Nodes.JsonArray parts && parts.Any(q => (string?)q?["value"] == "index"))
+                    yield return string.Concat(parts.Select(q =>
+                        (string?)q!["hex"] is { } hex ? hex.ToLowerInvariant()
+                        : (string?)q["value"] == "index" ? ((byte)(index + ((long?)q["add"] ?? 0))).ToString("x2") : "??"));
+                else
+                    foreach (string found in IndexedReplies(value, index)) yield return found;
+            }
+        else if (node is System.Text.Json.Nodes.JsonArray list)
+            foreach (var item in list)
+                foreach (string found in IndexedReplies(item, index)) yield return found;
     }
 
     // ── live and record ──────────────────────────────────────────────────
@@ -487,7 +542,7 @@ internal static class Program
             ? null : inner.ManufacturerString;
         var usb = c.UsbipHandle?.Device.Descriptors;
         string? serial = inner.HidPid != null || inner.RequiresXusbCompanion ? null
-            : inner.SerialNumber is { } number ? number.For(usb?.SerialVariant ?? c.TransportIndex)
+            : inner.SerialNumber is { } number ? number.For(c.TransportIndex, usb?.SerialVariant ?? c.TransportIndex)
             : usb != null ? usb.SerialString : DeviceOrchestrator.DriverSerial(c.TransportIndex);
         if (serial == "") serial = null;
         var wrong = new List<string>();

@@ -12,6 +12,7 @@
   </ItemGroup>
   <ItemGroup>
     <!-- record mode writes device_oracle_check's golden format. -->
+    <Compile Include="..\probe_common\OwnHid.cs" Link="OwnHid.cs" />
     <Compile Include="..\device_oracle_check\Golden.cs" Link="Golden.cs" />
     <Compile Include="..\device_oracle_check\LiveRecorder.cs" Link="LiveRecorder.cs" />
   </ItemGroup>

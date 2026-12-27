@@ -7,6 +7,7 @@
   "driverPid": "0x02FF",
   "productString": "Xbox Wireless Controller",
   "manufacturerString": "Microsoft",
+  "serialNumber": { "value": "02484d000000", "addressByte": 5, "source": "Follows from Windows' Bluetooth HID driver (hidbth.sys), which gives a device on Bluetooth Classic its address as twelve hex digits, as read from Sony and Switch pads. The format is the real device's, the address is HIDMaestro's, a locally administered one" },
   "type": "gamepad",
   "connection": "bluetooth",
   "bluetoothTransport": "classic",

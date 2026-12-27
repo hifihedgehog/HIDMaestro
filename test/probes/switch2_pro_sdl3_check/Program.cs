@@ -146,25 +146,24 @@ internal static class Program
         return result;
     }
 
-    // Our virtuals are identifiable by the serial their HID collections
-    // serve, as contract_live_check finds them: HM-CTL- and the transport
-    // index from the UMDF2 driver (driver.c InitInstancePaths), the serial
-    // string of the USB device on the USB/IP backend. A real Nintendo pad
-    // serves neither. The path no longer tells them apart: since 2.4.2 a
+    // Our virtuals are the HID collections below the nodes of the two
+    // controllers, as contract_live_check finds them. The serial number does
+    // not tell, since switch-pro gives an address as a real pad does. The
+    // path no longer tells them apart either: since 2.4.2 a
     // Bluetooth profile's path on UMDF2 carries the segment a paired pad's
     // does (issue #80), and switch-pro is one. This matters because a real
     // Switch 2 Pro enumerates with the SAME VID/PID.
-    static readonly HashSet<string> s_ourSerials = new(StringComparer.Ordinal);
+    static readonly List<string> s_ourNodes = new();
     static readonly HashSet<string> s_ourPaths = new(StringComparer.OrdinalIgnoreCase);
     static bool IsOurs(in Seen s) => s_ourPaths.Contains(s.Path);
 
-    /// <summary>Adds the HID collections that serve one of our serials,
+    /// <summary>Adds the HID collections below one of our nodes,
     /// listed again each call: on UMDF2 a collection can enumerate after its
     /// create returns.</summary>
     static void RefreshOurPaths()
     {
         foreach (var d in HMDeviceExtractor.ListDevices())
-            if (d.SerialNumberString is { Length: > 0 } serial && s_ourSerials.Contains(serial))
+            if (d.VendorId == 0x057E && s_ourNodes.Exists(node => OwnHid.Below(d.DevicePath, node)))
                 s_ourPaths.Add(d.DevicePath);
     }
 
@@ -285,9 +284,7 @@ internal static class Program
         {
             var resolved = ctx.ResolveBackend(pad.Profile);
             Check($"{pad.Profile.Id} runs on {pad.Backend}, the backend its create resolves to here", pad.Backend == resolved, $"resolves to {resolved}");
-            s_ourSerials.Add(pad.Backend == HMBackend.Usbip
-                ? pad.UsbipHandle?.Device.Descriptors.SerialString ?? ""
-                : $"HM-CTL-{pad.TransportIndex:D4}");
+            s_ourNodes.Add(OwnHid.NodeOf(pad));
         }
         RefreshOurPaths();
 

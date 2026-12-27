@@ -353,7 +353,7 @@ internal sealed class UsbDescriptorSet
         if (profile.SerialNumber is { } serialNumber)
         {
             _servesOwnSerial = true;
-            string own = serialNumber.For(identity.SerialVariant);
+            string own = serialNumber.For(index, identity.SerialVariant);
             _ownSerial = own.Length == 0 ? null : Encode(own);
         }
         _configurationName = profile.ConfigurationString;

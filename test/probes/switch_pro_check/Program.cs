@@ -216,12 +216,6 @@ internal static class Program
         return ReadUntil(0x81, timeoutMs, r => r[1] == id);
     }
 
-    /// <summary>The serial the controller's HID device serves: the UMDF2
-    /// driver's HM-CTL- and the transport index, or on the USB/IP backend the
-    /// identity's serial its device descriptor names.</summary>
-    static string SerialOf(HMController c) =>
-        c.Backend == HMBackend.Usbip ? c.UsbipHandle!.Device.Descriptors.SerialString! : DeviceOrchestrator.DriverSerial(c.TransportIndex);
-
     static int Main(string[] args)
     {
         if (args.Length == 2 && args[0] == "record") return Record(args[1]);
@@ -293,21 +287,19 @@ internal static class Program
         // device creation by a few hundred ms). VID/PID alone is ambiguous
         // when a real Pro Controller is paired to the same box (2026-07-22:
         // the probe opened the live pad and asserted against its real
-        // firmware/calibration), and so is any HM-CTL- serial while another
-        // program runs a virtual Switch Pro. On the UMDF2 driver this one
-        // serves HM-CTL- and its own transport index
-        // (DeviceOrchestrator.DriverSerial), and on the USB/IP backend its
-        // identity's serial. A real one serves its MAC.
-        string serial = SerialOf(ctrl);
+        // firmware/calibration), and so is the serial number while another
+        // program runs a virtual Switch Pro. This one is the HID device below
+        // the controller's own node.
+        string node = OwnHid.NodeOf(ctrl);
         string? path = null;
         for (int i = 0; i < 300 && path == null; i++)
         {
             path = HidDeviceEnumerator.Enumerate()
                 .FirstOrDefault(d => d.VendorId == 0x057E && d.ProductId == 0x2009
-                    && d.SerialNumberString == serial)?.DevicePath;
+                    && OwnHid.Below(d.DevicePath, node))?.DevicePath;
             if (path == null) Thread.Sleep(100);
         }
-        Check($"virtual HID interface enumerates (VID 057E PID 2009, serial {serial})", path != null, path ?? "");
+        Check($"virtual HID interface enumerates (VID 057E PID 2009, below {node})", path != null, path ?? "");
         if (path == null) { Fail(ref pumpStop, pump); return; }
 
         s_readEvent = CreateEventW(IntPtr.Zero, true, false, IntPtr.Zero);
@@ -710,16 +702,15 @@ internal static class Program
             VendorBlobCodec.EncodeInput(stateSpec, in neutral, 0.5f, 0.5f, 0.5f, 0.5f, 0f, 0f, body, new VendorBlobCodec.EncoderState());
             rec.Out("body", body);
 
-            // THIS pad, by its own serial as in Checks: a real Pro and
-            // another program's virtual Switch Pro share VID, PID and the
-            // HM-CTL- prefix.
-            string serial = SerialOf(ctrl);
+            // THIS pad, by its own node as in Checks: a real Pro and
+            // another program's virtual Switch Pro share VID and PID.
+            string node = OwnHid.NodeOf(ctrl);
             string? path = null;
             for (int i = 0; i < 300 && path == null; i++)
             {
                 path = HidDeviceEnumerator.Enumerate()
                     .FirstOrDefault(d => d.VendorId == 0x057E && d.ProductId == 0x2009
-                        && d.SerialNumberString == serial)?.DevicePath;
+                        && OwnHid.Below(d.DevicePath, node))?.DevicePath;
                 if (path == null) Thread.Sleep(100);
             }
             if (path == null) throw new InvalidOperationException("the virtual pad's HID interface did not appear");

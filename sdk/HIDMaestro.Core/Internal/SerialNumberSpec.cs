@@ -1,3 +1,6 @@
+using System;
+using System.Globalization;
+using System.Linq;
 using System.Text.Json.Serialization;
 using HIDMaestro.Internal.Usbip;
 
@@ -25,14 +28,31 @@ public sealed class SerialNumberSpec
     [JsonPropertyName("shared")]
     public bool Shared { get; set; }
 
+    /// <summary>Set for a Bluetooth address, twelve lower-case hex digits as
+    /// Windows gives them for a pad on Bluetooth Classic (hidbth.sys formats
+    /// one with %04x%08x): the byte that counts the controllers, 0 for the
+    /// first of the six and 5 for the last. It counts up in hex by the
+    /// transport index, as the address in the pad's own answers does, so a
+    /// program that reads both gets one address. A pad without such an answer
+    /// holds 02484d000000 and counts as a Bluetooth LE device's address does
+    /// (<see cref="DeviceProperties.BluetoothAddress"/>).</summary>
+    [JsonPropertyName("addressByte")]
+    public int? AddressByte { get; set; }
+
     /// <summary>Where the real device's was read.</summary>
     [JsonPropertyName("source")]
     public string? Source { get; set; }
 
-    /// <summary>What controller <paramref name="variant"/> gives, empty for
-    /// none.</summary>
-    internal string For(int variant) =>
-        (Shared ? Value : UsbDescriptorSet.InstanceSerial(Value, variant)) ?? "";
+    /// <summary>What a controller gives, empty for none. An address counts by
+    /// the transport index <paramref name="index"/>, and any other serial
+    /// number by the identity's <paramref name="variant"/>.</summary>
+    internal string For(int index, int variant)
+    {
+        if (AddressByte is not { } at)
+            return (Shared ? Value : UsbDescriptorSet.InstanceSerial(Value, variant)) ?? "";
+        byte first = byte.Parse(Value.AsSpan(at * 2, 2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
+        return $"{Value![..(at * 2)]}{(byte)(first + index):x2}{Value[(at * 2 + 2)..]}";
+    }
 
     internal void Validate(string at)
     {
@@ -43,6 +63,15 @@ public sealed class SerialNumberSpec
         foreach (char c in Value)
             if (c is < ' ' or > '~')
                 throw new ProfileDefectException($"{at}.value", $"holds U+{(int)c:X4}, which is no printable ASCII character.");
+        if (AddressByte is { } counted)
+        {
+            if (counted is < 0 or > 5)
+                throw new ProfileDefectException($"{at}.addressByte", $"is {counted}. An address has the bytes 0 to 5.");
+            if (Value.Length != 12 || !Value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f'))
+                throw new ProfileDefectException($"{at}.value", $"\"{Value}\" is no address. One is twelve lower-case hex digits.");
+            if (Shared)
+                throw new ProfileDefectException($"{at}.shared", "is true beside addressByte. Every unit has an address of its own.");
+        }
         if (string.IsNullOrWhiteSpace(Source))
             throw new ProfileDefectException($"{at}.source", "is missing. It says where the real device's serial number was read.");
     }

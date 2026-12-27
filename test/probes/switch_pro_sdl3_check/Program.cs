@@ -185,17 +185,11 @@ internal static class Program
         // to the box enumerates identically by VID/PID/name (2026-07-22:
         // the raw-HID probes opened the live pad by mistake), and so does
         // another program's virtual Switch Pro. THIS pad is the one whose
-        // interface path is the HID interface serving this controller's
-        // serial, HM-CTL- and its transport index
-        // (DeviceOrchestrator.DriverSerial). SDL's Switch driver replaces
-        // the serial with the pad's MAC, so the path decides.
-        // On the USB/IP backend the pad serves its identity's serial. SDL
-        // reads the bus as Bluetooth on either backend and skips the 0x80
-        // USB handshake (SDL_hidapi_switch.c:1617-1622).
-        string ownSerial = ctrl.Backend == HMBackend.Usbip
-            ? ctrl.UsbipHandle!.Device.Descriptors.SerialString!
-            : $"HM-CTL-{ctrl.TransportIndex:D4}";
-        Console.WriteLine($"  backend {ctrl.Backend}, serial {ownSerial}");
+        // interface path is the HID interface below the controller's own
+        // node. SDL reads the bus as Bluetooth on either backend and skips
+        // the 0x80 USB handshake (SDL_hidapi_switch.c:1617-1622).
+        string ownNode = OwnHid.NodeOf(ctrl);
+        Console.WriteLine($"  backend {ctrl.Backend}, node {ownNode}");
         string? ownPath = null;
         IntPtr pad = IntPtr.Zero;
         var logged = new System.Collections.Generic.HashSet<uint>();
@@ -205,7 +199,7 @@ internal static class Program
         {
             ownPath ??= HMDeviceExtractor.ListDevices()
                 .FirstOrDefault(d => d.VendorId == 0x057E && d.ProductId == 0x2009
-                    && d.SerialNumberString == ownSerial)?.DevicePath;
+                    && OwnHid.Below(d.DevicePath, ownNode))?.DevicePath;
             SDL_PumpEvents();
             IntPtr list = SDL_GetGamepads(out int n);
             if (list != IntPtr.Zero)
@@ -243,7 +237,7 @@ internal static class Program
         if (pad == IntPtr.Zero)
         {
             // Diagnostic: raw HIDAPI enumeration (below the joystick layer).
-            Console.WriteLine($"  [diag] own interface ({ownSerial}): {ownPath ?? "not enumerated"}");
+            Console.WriteLine($"  [diag] own interface (below {ownNode}): {ownPath ?? "not enumerated"}");
             Console.WriteLine($"  [diag] SDL_hid_init = {SDL_hid_init()}");
             IntPtr devs = SDL_hid_enumerate(0, 0);
             int hidCount = 0;

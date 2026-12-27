@@ -63,6 +63,12 @@
           "type": "boolean",
           "description": "True when every unit gives this same one. Otherwise a further controller gives the next in the same format, counted in its trailing digits."
         },
+        "addressByte": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5,
+          "description": "Set when the value is a Bluetooth address, twelve lower-case hex digits as Windows gives them for a pad on Bluetooth Classic: the byte that counts the controllers, 0 for the first of the six and 5 for the last. It counts up in hex by the controller's index, as the address in the pad's own answers does."
+        },
         "source": {
           "type": "string",
           "minLength": 1,

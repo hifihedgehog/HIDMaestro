@@ -973,7 +973,7 @@ internal static partial class DeviceOrchestrator
         if (windowsMakesTheHidDevice)
             key.SetValue("SerialString", "", RegistryValueKind.String);
         else if (profile.SerialNumber is { } serialNumber)
-            key.SetValue("SerialString", serialNumber.For(controllerIndex), RegistryValueKind.String);
+            key.SetValue("SerialString", serialNumber.For(controllerIndex, controllerIndex), RegistryValueKind.String);
         // Both written or cleared every time, so an index another profile
         // used never keeps its report. The driver keeps its default length
         // for 0, and without InputReportId reads the ID from the descriptor

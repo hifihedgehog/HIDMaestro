@@ -10,4 +10,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\..\sdk\HIDMaestro.Core\HIDMaestro.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\probe_common\OwnHid.cs" Link="OwnHid.cs" />
+  </ItemGroup>
 </Project>

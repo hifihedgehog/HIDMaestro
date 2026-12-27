@@ -102,10 +102,6 @@ internal static class Program
     static int OutLen => s_usb ? 64 : 49;
     static int InLen => s_usb ? 64 : 362;
 
-    /// <summary>The serial the controller's HID device serves.</summary>
-    static string SerialOf(HMController c) =>
-        c.Backend == HMBackend.Usbip ? c.UsbipHandle!.Device.Descriptors.SerialString! : DeviceOrchestrator.DriverSerial(c.TransportIndex);
-
     // BT descriptor: InputReportByteLength is 362 (the 0x31-0x33 family).
     // HidClass zero-pads every completed read to that length regardless
     // of the report's wire size (0x3F = 12, 0x21/0x30 = 49); a live BT
@@ -296,19 +292,18 @@ internal static class Program
         pump.Start();
 
         // THIS pad only: a real Pro paired to this box shares VID/PID
-        // (2026-07-22), and another program's virtual Switch Pro shares the
-        // HM-CTL- prefix. This one serves HM-CTL- and its own transport
-        // index (DeviceOrchestrator.DriverSerial). A real one serves its MAC.
-        string serial = SerialOf(ctrl);
+        // (2026-07-22), and so does another program's virtual Switch Pro.
+        // This one is the HID device below the controller's own node.
+        string node = OwnHid.NodeOf(ctrl);
         string? path = null;
         for (int i = 0; i < 300 && path == null; i++)
         {
             path = HidDeviceEnumerator.Enumerate()
                 .FirstOrDefault(d => d.VendorId == 0x057E && d.ProductId == 0x2009
-                    && d.SerialNumberString == serial)?.DevicePath;
+                    && OwnHid.Below(d.DevicePath, node))?.DevicePath;
             if (path == null) Thread.Sleep(100);
         }
-        Check($"virtual HID interface enumerates (VID 057E PID 2009, serial {serial})", path != null, path ?? "");
+        Check($"virtual HID interface enumerates (VID 057E PID 2009, below {node})", path != null, path ?? "");
         if (path == null) { Volatile.Write(ref pumpStop, true); return; }
 
         s_readEvent = CreateEventW(IntPtr.Zero, true, false, IntPtr.Zero);
@@ -503,16 +498,16 @@ internal static class Program
             }) { IsBackground = true };
             pump2.Start();
 
-            string serial2 = SerialOf(ctrl2);
+            string node2 = OwnHid.NodeOf(ctrl2);
             string? path2 = null;
             for (int i = 0; i < 300 && path2 == null; i++)
             {
                 path2 = HidDeviceEnumerator.Enumerate()
                     .FirstOrDefault(d => d.VendorId == 0x057E && d.ProductId == 0x2009
-                        && d.SerialNumberString == serial2)?.DevicePath;
+                        && OwnHid.Below(d.DevicePath, node2))?.DevicePath;
                 if (path2 == null) Thread.Sleep(100);
             }
-            Check($"second pad enumerates (serial {serial2})", path2 != null);
+            Check($"second pad enumerates (below {node2})", path2 != null);
             if (path2 != null)
             {
                 s_hid = CreateFileW(path2, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_RW,
