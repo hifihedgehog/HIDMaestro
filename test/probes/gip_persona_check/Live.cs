@@ -386,7 +386,7 @@ internal static unsafe partial class Program
                 umdf2 = ctx.CreateController(one!, null, HMBackend.Umdf2);
                 umdf2.OutputReceived += (_, pkt) => { if (pkt.Source == HMOutputSource.HidOutput) lock (got) got.Add((pkt.ReportId, pkt.Data.ToArray())); };
                 string? umdf2Hid = null;
-                WaitUntil(() => (umdf2Hid = InterfaceUnderAny(s_hidInterface, "_pid_02ea&ig_00")) != null, 30_000);
+                WaitUntil(() => (umdf2Hid = InterfaceUnderAny(s_hidInterface, Umdf2OneS)) != null, 30_000);
                 Check("positive control: xbox-one-s on the UMDF2 driver has its HID interface", umdf2Hid != null, umdf2Hid ?? "none");
                 if (umdf2Hid != null)
                 {
@@ -594,7 +594,7 @@ internal static unsafe partial class Program
             Console.WriteLine($"  XInputSetState(16384, 32768): {Seen(at)}");
             Check("XInputSetState reaches OutputReceived", Seen(at).Length > 0, Seen(at));
             string? hid = null;
-            WaitUntil(() => (hid = InterfaceUnderAny(s_hidInterface, "vid_045e&pid_02ea")) != null, 5_000);
+            WaitUntil(() => (hid = InterfaceUnderAny(s_hidInterface, Umdf2OneS)) != null, 5_000);
             if (hid != null)
             {
                 int outLen = HidOutputLength(hid);
@@ -636,6 +636,10 @@ internal static unsafe partial class Program
         finally { try { pad?.Dispose(); } catch { } }
         return 0;
     }
+
+    // The HID path of xbox-one-s on the UMDF2 driver: since 2.4.4 its device
+    // node names the pad's own product ID and the 02FF its HID device reports.
+    const string Umdf2OneS = "vid&045e_pid&02ea_vid_045e_pid_02ff&ig_00";
 
     /// <summary>A present interface of <paramref name="interfaceClass"/>
     /// whose path holds <paramref name="pathHolds"/>.</summary>
