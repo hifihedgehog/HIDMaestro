@@ -495,7 +495,7 @@
         }
       },
       "required": ["descriptor"],
-      "description": "For a Bluetooth pad that reaches XInput through xinputhid: the HID device the pad is over the air. Windows installs xinputhid for such a pad on the pad's transport node, above the HID driver (xinputhid.inf, sections Bth_Bus and Btle_Bus), and the pad's game controller collection sits below it as a plain HID device whose path carries &IG_. On the USB/IP backend the profile presents that arrangement: one HID interface with this descriptor and the profile's VID and PID, and xinputhid on the device's own transport node. XInput, Windows.Gaming.Input and SDL then read the profile's pad, wireless, by its own VID and PID. The UMDF2 backend does not read the block: there the profile's descriptor is the layout Windows' GIP driver gives xinputhid, and xinputhid binds the HID child."
+      "description": "For a Bluetooth pad that reaches XInput through xinputhid: the HID device the pad is over the air. Windows installs xinputhid for such a pad on the pad's transport node, above the HID driver (xinputhid.inf, sections Bth_Bus and Btle_Bus), and the pad's game controller collection sits below it as a plain HID device whose path carries &IG_. The profile presents that arrangement on both backends: one HID device with this descriptor and the profile's VID and PID, and xinputhid on the device's own transport node. XInput, Windows.Gaming.Input and SDL then read the profile's pad, wireless, by its own VID and PID. The profile's own descriptor is the layout Windows' GIP driver gives xinputhid."
     },
     "usbConfiguration": {
       "type": "object",

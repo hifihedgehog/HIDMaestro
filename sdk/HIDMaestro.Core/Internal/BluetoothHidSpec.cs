@@ -13,16 +13,18 @@ namespace HIDMaestro.Internal;
 /// node, the Bluetooth device the HID driver runs on
 /// (<c>xinputhid.inf</c>, sections Bth_Bus and Btle_Bus), and the pad's game
 /// controller collection sits below it as a plain HID device whose path
-/// carries <c>&amp;IG_</c>. On the USB/IP backend a profile with this block
-/// presents the same arrangement: one HID interface with this descriptor
-/// and the profile's VID and PID, and xinputhid on the device's own
-/// transport node (<see cref="Usbip.UsbNodeStamp"/>). Windows then reads the
-/// pad's reports through xinputhid as it reads the real pad's, and XInput,
-/// Windows.Gaming.Input and SDL name the profile's pad.</para>
+/// carries <c>&amp;IG_</c>. A profile with this block presents the same
+/// arrangement on both backends: one HID device with this descriptor and
+/// the profile's VID and PID, and xinputhid on the device's own transport
+/// node (<see cref="Usbip.UsbNodeStamp"/> on USB/IP,
+/// <see cref="PresentationPlan.XinputBusHardwareId"/> on UMDF2). Windows then
+/// reads the pad's reports through xinputhid as it reads the real pad's, and
+/// XInput, Windows.Gaming.Input and SDL name the profile's pad.</para>
 ///
-/// <para>The UMDF2 backend does not read the block. There the profile's
-/// <c>descriptor</c> is the layout Windows' GIP driver gives xinputhid, and
-/// xinputhid binds the HID child.</para></summary>
+/// <para>The profile's own <c>descriptor</c> is the layout Windows' GIP
+/// driver gives xinputhid. Through 2.4.3 the UMDF2 backend presented that
+/// one, with xinputhid on the HID child, and the pad read as
+/// wired.</para></summary>
 public sealed class BluetoothHidSpec
 {
     /// <summary>The pad's own HID report descriptor over Bluetooth, as a hex

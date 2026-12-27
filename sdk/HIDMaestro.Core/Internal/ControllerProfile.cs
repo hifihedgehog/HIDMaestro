@@ -376,8 +376,8 @@ public sealed class ControllerProfile
 
     /// <summary>The HID device a Bluetooth pad that reaches XInput through
     /// xinputhid is over the air (<see cref="BluetoothHidSpec"/>), which the
-    /// profile presents on the USB/IP backend with xinputhid on the device's
-    /// transport node. The UMDF2 backend does not read it.</summary>
+    /// profile presents on both backends with xinputhid on the device's
+    /// transport node.</summary>
     [JsonPropertyName("bluetoothHid")]
     public BluetoothHidSpec? BluetoothHid { get; set; }
 
@@ -1213,7 +1213,7 @@ public sealed class ControllerProfile
             if (XInputPresentation.OwnBlock(this) is not { Via: XInputSpec.ViaXinputhid })
                 throw new ProfileDefectException("$.bluetoothHid", "describes the HID device xinputhid reads on a Bluetooth pad's transport node, and this profile does not reach XInput through xinputhid.");
             if (cfg != null)
-                throw new ProfileDefectException("$.bluetoothHid", "describes the profile's device on the USB/IP backend, and this profile's usbConfiguration describes its USB device itself.");
+                throw new ProfileDefectException("$.bluetoothHid", "describes the HID device the profile presents, and this profile's usbConfiguration describes its USB device itself.");
             if (string.IsNullOrWhiteSpace(bluetoothHid.Descriptor))
                 throw new ProfileDefectException("$.bluetoothHid.descriptor", "is required: the pad's own report descriptor over Bluetooth.");
             if (checkModelGroups) _ = BluetoothHidForm();

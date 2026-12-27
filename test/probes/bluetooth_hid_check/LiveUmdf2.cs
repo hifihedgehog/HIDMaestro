@@ -77,6 +77,7 @@ internal static partial class Program
                             Identity(pad, slot);
                             Rumble(pad, c, slot);
                             if (pad.Buttons.ContainsKey(HMButton.Share)) Share(pad, c, at);
+                            RawFrames(pad, c, slot);
                             PowerOff(pad, c, slot);
                         }
                     }
@@ -281,6 +282,27 @@ internal static partial class Program
         string Hex(byte[]? b) => b == null ? "(none)" : Convert.ToHexString(b);
         int bits = rest == null || pressed == null || rest.Length != pressed.Length ? -1 : rest.Zip(pressed, (x, y) => System.Numerics.BitOperations.PopCount((uint)(x ^ y))).Sum();
         Check($"{pad.Id}: the Share button changes one bit of the HID report and changes it back", bits == 1 && Hex(rest) == Hex(back), $"rest {Hex(rest)}, pressed {Hex(pressed)}, back {Hex(back)}");
+    }
+
+    /// <summary>A raw frame built for the form the pad has on this backend
+    /// (<see cref="HMProfile.FormOn"/>) reaches XInput. One of a length only
+    /// the profile's own form has is refused with that form's name.</summary>
+    static void RawFrames(Pad pad, HMController c, uint slot)
+    {
+        var form = c.Profile.FormOn(c.Backend);
+        var own = DeviceOrchestrator.DriverInputReport(c.Profile.Inner);
+        var now = DeviceOrchestrator.DriverInputReport(form.Inner);
+        byte[] whole = form.Inner.GetOrBuildReportBuilder().BuildReport(buttonMask: (uint)HMButton.X);
+        byte[] frame = now.Id != 0 && whole.Length == now.Length && whole[0] == now.Id ? whole[1..] : whole;
+        XINPUT_STATE last = default;
+        bool ok = WaitUntil(() => { c.SubmitRawReport(frame); return XInputGetState(slot, out last) == 0 && last.Gamepad.wButtons == 0x4000; }, 3_000);
+        Check($"{pad.Id}: a raw frame of the Bluetooth form with X pressed reads X in XInput", ok, $"{frame.Length} bytes, 0x{last.Gamepad.wButtons:X4}");
+        int old = new[] { own.Length, own.Length - 1 }.FirstOrDefault(n => n > 0 && n != now.Length && n != now.Length - 1);
+        Console.WriteLine($"  report lengths: {own.Length} with ID {own.Id} in the profile's own form, {now.Length} with ID {now.Id} in the Bluetooth form");
+        if (old == 0) return;
+        string said = "taken";
+        try { c.SubmitRawReport(new byte[old]); } catch (ArgumentException e) { said = e.Message; }
+        Check($"{pad.Id}: a raw frame of the profile's own length, {old} bytes, is refused with the form to build for", said.Contains("FormOn(HMBackend.Umdf2)", StringComparison.Ordinal), said);
     }
 
     /// <summary>XInput's power-off request, which a program sends a wireless

@@ -91,9 +91,9 @@ public sealed partial class HMController : IDisposable
     public HMProfile Profile { get; }
 
     /// <summary>The profile whose descriptor, reports, feature answers and
-    /// protocol the device runs: <see cref="Profile"/>, or on the USB/IP
-    /// backend the form a pad that reaches XInput through xinputhid presents
-    /// there (<see cref="HMProfile.FormOn"/>).</summary>
+    /// protocol the device runs: <see cref="Profile"/>, or the form a pad
+    /// that reaches XInput through xinputhid presents on this backend
+    /// (<see cref="HMProfile.FormOn"/>).</summary>
     internal HMProfile Presented { get; }
 
     // Indexed by a raw frame's length: true for a length only Profile's own
@@ -181,9 +181,9 @@ public sealed partial class HMController : IDisposable
     private void ThrowIfOtherForm(int length)
     {
         throw new ArgumentException(!Presented.Inner.ReportsOnGipInterface
-            ? $"Profile '{Profile.Id}' runs on the USB/IP backend as the HID device the pad is over Bluetooth, its bluetoothHid block, " +
-              $"and a {length}-byte raw frame is a report of the form it has on the UMDF2 backend. Build raw frames for the Bluetooth HID form " +
-              $"(HMProfile.FormOn(HMBackend.Usbip) gives that profile), or submit with SubmitState, which both forms take."
+            ? $"Profile '{Profile.Id}' runs as the HID device the pad is over Bluetooth, its bluetoothHid block, " +
+              $"and a {length}-byte raw frame is a report of the profile's own descriptor. Build raw frames for the Bluetooth HID form " +
+              $"(HMProfile.FormOn(HMBackend.{Backend}) gives that profile), or submit with SubmitState, which both forms take."
             : $"Profile '{Profile.Id}' runs on the USB/IP backend as its GIP form, whose raw frame is its " +
               $"{Presented.Inner.StateBlock?.Size}-byte state block, and a {length}-byte raw frame is a report of its HID form. " +
               $"Build raw frames for the GIP form (HMProfile.FormOn(HMBackend.Usbip) gives that profile), or submit with SubmitState, which both forms take.",
@@ -1688,8 +1688,14 @@ public sealed partial class HMController : IDisposable
     /// matters for the Steam Controller 2, whose descriptor puts a
     /// lizard-mode mouse ahead of its controller state (issue #58).</para>
     ///
-    /// <para>For profiles with no Report ID (e.g. Xbox Series BT), pass the
+    /// <para>For profiles with no Report ID (e.g. Xbox 360 Wired), pass the
     /// full report as-is.</para>
+    ///
+    /// <para>A pad whose device has another form than its profile, such as
+    /// the five Bluetooth Xbox profiles, takes the raw frames of that form,
+    /// which <see cref="HMProfile.FormOn"/> gives. A frame of a length only
+    /// the profile's own form has throws
+    /// <see cref="ArgumentException"/>.</para>
     ///
     /// <para>Tip: use <see cref="HMProfile.InputReportSize"/> and
     /// <see cref="HMProfile.GetDescriptorBytes"/> to determine the expected
