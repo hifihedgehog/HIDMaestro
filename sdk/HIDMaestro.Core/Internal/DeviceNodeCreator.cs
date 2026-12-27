@@ -331,6 +331,11 @@ internal static partial class DeviceNodeCreator
             // above is retained because its effect on older Windows
             // versions has not been verified.)
 
+            // A Bluetooth LE device's address and maker, before the start that
+            // brings its HID device.
+            if (profile.IsBluetoothLe && !DeviceProperties.SetBluetoothLe(instId, controllerIndex, profile.ManufacturerString))
+                DeviceOrchestrator.LogDiag($"      {instId}: its Bluetooth address or maker was not written");
+
             // Install the driver on this devnode alone. DiInstallDevice with no
             // driver named takes the best match the driver store holds, which
             // is the package DriverDeploy left there: this SDK's, or the one it

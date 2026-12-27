@@ -3176,7 +3176,10 @@ function Scenario-Switch-Pro-Sdl3 {
 # Stadia and Luna pad and each one's USB profile. A Bluetooth pad must read
 # as Bluetooth and wireless on both, and a USB one as USB and wired. The
 # release is the official SDL3-3.4.18 zip beside the tree,
-# SDL3-release-3.4.18 on x64 and SDL3-release-3.4.18-arm64 on ARM64.
+# SDL3-release-3.4.18 on x64 and SDL3-release-3.4.18-arm64 on ARM64. Last,
+# two of each Bluetooth LE pad at once: hidapi must show each one's own
+# address as its serial number, and its maker, from the moment its HID
+# device arrives.
 function Scenario-Bluetooth-Identity {
     $failed = @()
     try {
@@ -3193,6 +3196,10 @@ function Scenario-Bluetooth-Identity {
         try {
             Invoke-Probe -Dir 'bluetooth_identity_check' -Exe 'BluetoothIdentityCheck.exe' -Arguments "sdl $backend `"$sdl`"" -Tag "sdl-$backend" `
                          -Message "SDL 3.4.18 no longer opens, reads or drives a Bluetooth pad as a Bluetooth pad on $backend (see probe stdout)"
+        } catch { $failed += $_.Exception.Message }
+        try {
+            Invoke-Probe -Dir 'bluetooth_identity_check' -Exe 'BluetoothIdentityCheck.exe' -Arguments "serial $backend `"$sdl\SDL3.dll`" amazon-luna-ble stadia-controller-bt xbox-series-xs-bt xbox-elite-v2-bt-v2" -Tag "serial-$backend" `
+                         -Message "hidapi no longer reads a Bluetooth LE pad's address as its serial number, or its maker, on $backend (see probe stdout)"
         } catch { $failed += $_.Exception.Message }
     }
     if ($failed.Count -gt 0) { throw ($failed -join ' AND ') }

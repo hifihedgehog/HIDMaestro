@@ -36,7 +36,10 @@ namespace HIDMaestro.Internal.Usbip;
 /// Bluetooth enumerator of the identity's transport and that no INF
 /// matches. Windows writes the node's compatible IDs again at every start,
 /// so the device writes the marker during each start, before its HID child
-/// exists (<see cref="UsbipEmulatedDevice"/>).</para></summary>
+/// exists (<see cref="UsbipEmulatedDevice"/>). From a parent that reads as
+/// Bluetooth LE hidapi takes the serial number and the maker too, from two
+/// properties the same start writes
+/// (<see cref="DeviceProperties.SetBluetoothLe"/>).</para></summary>
 internal static class UsbNodeStamp
 {
     private const string Service = "xinputhid";
@@ -54,13 +57,14 @@ internal static class UsbNodeStamp
     internal const string LeMarker = @"BTHLEDevice\{00001812-0000-1000-8000-00805f9b34fb}_HIDMAESTRO";
 
     /// <summary>What one device's node carries.</summary>
-    internal readonly record struct Plan(bool Xinputhid, string? BusMarker);
+    internal readonly record struct Plan(bool Xinputhid, string? BusMarker, string? Maker = null);
 
     /// <summary>The plan of the profile a device presents: xinputhid for the
-    /// Bluetooth HID form of an xinputhid profile, and the bus marker of
-    /// every Bluetooth identity.</summary>
+    /// Bluetooth HID form of an xinputhid profile, the bus marker of every
+    /// Bluetooth identity, and the maker of a Bluetooth LE one.</summary>
     internal static Plan For(ControllerProfile presented) =>
-        new(presented.XinputhidOnTransport, presented.IsBluetooth ? (presented.IsBluetoothLe ? LeMarker : ClassicMarker) : null);
+        new(presented.XinputhidOnTransport, presented.IsBluetooth ? (presented.IsBluetoothLe ? LeMarker : ClassicMarker) : null,
+            presented.IsBluetoothLe ? presented.ManufacturerString : null);
 
     private static string EnumPath(string instanceId) => @"SYSTEM\CurrentControlSet\Enum\" + instanceId;
 

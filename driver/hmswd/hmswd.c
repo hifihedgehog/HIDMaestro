@@ -15,7 +15,8 @@
  * Usage:
  *   hmswd.exe create <enumerator> <instance-id-suffix> <container-guid>
  *                    <hw-ids-csv> <compat-ids-csv> <description>
- *                    [<parent-instance-id> [<class-guid> [<name>]]]
+ *                    [<parent-instance-id> [<class-guid> [<name>
+ *                    [<bluetooth-address> [<maker>]]]]]
  *   hmswd.exe remove <enumerator> <instance-id-suffix> <container-guid>
  *                    <hw-ids-csv> <compat-ids-csv> <description>
  *       enumerator         string, becomes SWD\<enumerator>\<suffix>
@@ -33,7 +34,9 @@
  *       name               the device's friendly name, set with the device,
  *                          so it has the name before a program hears of it.
  *                          The description of its driver's INF replaces the
- *                          description above.
+ *                          description above. Empty for none.
+ *       bluetooth-address  the address and the maker of a Bluetooth LE
+ *       maker              device, set as the device's properties
  *
  *   `remove` reconnects to a previously-created SWD device by calling
  *   SwDeviceCreate with identical arguments (per the docs, this returns a
@@ -93,6 +96,11 @@
 #include <newdev.h>
 #pragma comment(lib, "newdev.lib")
 #pragma comment(lib, "ws2_32.lib")
+
+/* DEVPKEY_Bluetooth_DeviceAddress and DEVPKEY_Bluetooth_DeviceManufacturer
+ * of the WDK's kernel header bthguid.h, both strings. */
+DEFINE_DEVPROPKEY(BluetoothAddressKey, 0x2bd67d8b, 0x8beb, 0x48d5, 0x87, 0xe0, 0x6c, 0xda, 0x34, 0x28, 0x04, 0x0a, 1);
+DEFINE_DEVPROPKEY(BluetoothMakerKey, 0x2bd67d8b, 0x8beb, 0x48d5, 0x87, 0xe0, 0x6c, 0xda, 0x34, 0x28, 0x04, 0x0a, 4);
 
 static HANDLE  g_done;
 static HRESULT g_cb_hr = E_FAIL;
@@ -520,7 +528,7 @@ int wmain(int argc, wchar_t **argv)
 usage:
         fwprintf(stderr,
             L"Usage: hmswd.exe {create|remove} <enumerator> <suffix> <{container-guid}> "
-            L"<hw-ids-pipe-sep> <compat-ids-pipe-sep> <description> [<parent> [<{class-guid}> [<name>]]]\n"
+            L"<hw-ids-pipe-sep> <compat-ids-pipe-sep> <description> [<parent> [<{class-guid}> [<name> [<bluetooth-address> [<maker>]]]]]\n"
             L"       hmswd.exe force-driver <inf-path> <hardware-id>\n");
         return 1;
     }
@@ -580,7 +588,7 @@ usage:
     }
 
     GUID setupClass;
-    DEVPROPERTY properties[2] = {0};
+    DEVPROPERTY properties[4] = {0};
     ULONG propertyCount = 0;
     int hasClass = isCreate && argc > 9 && argv[9][0];
     if (hasClass) {
@@ -602,6 +610,20 @@ usage:
         p->Type = DEVPROP_TYPE_STRING;
         p->BufferSize = (ULONG)((wcslen(argv[10]) + 1) * sizeof(wchar_t));
         p->Buffer = argv[10];
+    }
+
+    /* A Bluetooth LE device's address and maker, which Windows' Bluetooth
+     * enumerator puts on a real one's node. SwDeviceCreate sets them before
+     * the device starts, so they are there when its HID device arrives and
+     * hidapi reads them (windows/hid.c, hid_internal_get_ble_info). */
+    for (int a = 11; isCreate && a <= 12 && a < argc; a++) {
+        if (!argv[a][0]) continue;
+        DEVPROPERTY *p = &properties[propertyCount++];
+        p->CompKey.Key = a == 11 ? BluetoothAddressKey : BluetoothMakerKey;
+        p->CompKey.Store = DEVPROP_STORE_SYSTEM;
+        p->Type = DEVPROP_TYPE_STRING;
+        p->BufferSize = (ULONG)((wcslen(argv[a]) + 1) * sizeof(wchar_t));
+        p->Buffer = argv[a];
     }
 
     size_t hwLen, compLen;

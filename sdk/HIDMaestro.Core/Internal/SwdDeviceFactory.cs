@@ -179,6 +179,9 @@ internal static class SwdDeviceFactory
     /// null. Its driver's INF replaces <paramref name="deviceDescription"/>
     /// before the create returns, and a program that hears of the device
     /// meanwhile would read the INF's text as its name.</param>
+    /// <param name="bluetoothLe">The address and the maker of a Bluetooth LE
+    /// device, which its node has before it starts
+    /// (<see cref="DeviceProperties.SetBluetoothLe"/>), or null.</param>
     public static Result Create(
         string instanceIdSuffix,
         string[] hardwareIds,
@@ -188,7 +191,8 @@ internal static class SwdDeviceFactory
         string? enumeratorName = null,
         string? parentInstanceId = null,
         Guid? setupClass = null,
-        string? friendlyName = null)
+        string? friendlyName = null,
+        (string Address, string Maker)? bluetoothLe = null)
     {
         // Held until the helper has exited. A helper that cannot be staged
         // or held throws, with the reason, out to the create
@@ -204,7 +208,11 @@ internal static class SwdDeviceFactory
         var psi = HelperStartInfo(helperPath, "create", enumName, instanceIdSuffix, guidStr, hwList, compatList,
                                   deviceDescription ?? "HIDMaestro Device");
         // The optional ones in their order, up to the last one given.
-        string[] optional = { parentInstanceId ?? "", setupClass?.ToString("B") ?? "", friendlyName ?? "" };
+        string[] optional =
+        {
+            parentInstanceId ?? "", setupClass?.ToString("B") ?? "", friendlyName ?? "",
+            bluetoothLe?.Address ?? "", bluetoothLe?.Maker ?? "",
+        };
         int given = Array.FindLastIndex(optional, a => a.Length > 0) + 1;
         foreach (string a in optional[..given]) psi.ArgumentList.Add(a);
 

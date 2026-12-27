@@ -1873,7 +1873,9 @@ internal static partial class DeviceOrchestrator
                     identity.ContainerId,
                     description,
                     enumeratorName: enumerator,
-                    parentInstanceId: above);
+                    parentInstanceId: above,
+                    bluetoothLe: profile.IsBluetoothLe
+                        ? (DeviceProperties.BluetoothAddress(controllerIndex), profile.ManufacturerString ?? "") : null);
             }
 
             if (result.Success && result.InstanceId != null)

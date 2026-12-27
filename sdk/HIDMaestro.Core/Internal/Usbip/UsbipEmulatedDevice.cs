@@ -1542,7 +1542,8 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
     /// report descriptor, which HidUsb does each time it starts the device
     /// and before any HID collection exists. Writes the bus marker of a
     /// Bluetooth identity, which Windows drops at every start
-    /// (<see cref="UsbNodeStamp.EnsureMarker"/>). Then compares the node's
+    /// (<see cref="UsbNodeStamp.EnsureMarker"/>), and a Bluetooth LE one's
+    /// address and maker. Then compares the node's
     /// xinputhid values with the profile's. Windows reads them when it
     /// builds the node's stack, before this start, so values that differ
     /// mean this stack is the wrong one: the request is refused, and every
@@ -1561,6 +1562,8 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
         if (id == null) { _stampSettling = false; return true; }
         if (_stamp.BusMarker is { } marker) UsbNodeStamp.EnsureMarker(id, marker);
         else UsbNodeStamp.ClearMarker(id);
+        if (_stamp.BusMarker == UsbNodeStamp.LeMarker) DeviceProperties.SetBluetoothLe(id, _index, _stamp.Maker);
+        else DeviceProperties.ClearBluetoothLe(id);
         if (UsbNodeStamp.XinputhidOn(id) == _stamp.Xinputhid)
         {
             _stampSettling = false;

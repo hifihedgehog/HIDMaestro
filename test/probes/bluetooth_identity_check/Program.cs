@@ -90,8 +90,12 @@ internal static partial class Program
                     if (!Elevated()) { Console.WriteLine("  refused: sdl needs elevation"); return 3; }
                     Sdl.Run(sb, args[2], args.Skip(3).ToArray());
                     break;
+                case "serial" when args.Length >= 2 && ParseBackend(args[1]) is { } nb:
+                    if (!Elevated()) { Console.WriteLine("  refused: serial needs elevation"); return 3; }
+                    Serial(nb, args.Skip(2).ToArray());
+                    break;
                 default:
-                    Console.WriteLine("usage: BluetoothIdentityCheck offline | live <umdf2|usbip|auto> [profile ids] | sdl <umdf2|usbip|auto> <SDL3 dir> [profile ids]");
+                    Console.WriteLine("usage: BluetoothIdentityCheck offline | live <umdf2|usbip|auto> [profile ids] | sdl <umdf2|usbip|auto> <SDL3 dir> [profile ids] | serial <umdf2|usbip|auto> [SDL3.dll and hidapi.dll paths] [profile ids]");
                     return 2;
             }
         }
@@ -196,6 +200,12 @@ internal static partial class Program
                     bus.Connection == "bluetooth" && bus.BluetoothTransport == (le ? "le" : "classic"), bus.ToString());
             }
         }
+
+        Console.WriteLine("\n-- A Bluetooth LE device's address --");
+        // The form of the property on a real one's node: 12 lowercase hex
+        // digits, no separator.
+        Check("index 0 has 02484d000000", DeviceProperties.BluetoothAddress(0) == "02484d000000", DeviceProperties.BluetoothAddress(0));
+        Check("index 300 has 02484d00012c", DeviceProperties.BluetoothAddress(300) == "02484d00012c", DeviceProperties.BluetoothAddress(300));
 
         Console.WriteLine("\n-- The marker --");
         foreach (var (name, marker) in new[] { ("classic", UsbNodeStamp.ClassicMarker), ("LE", UsbNodeStamp.LeMarker) })
