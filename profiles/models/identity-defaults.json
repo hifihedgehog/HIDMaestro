@@ -1,5 +1,5 @@
 {
-  "comment": "Identity defaults: what a profile with no keys of its own in a model group, and no deviceModelFrom, takes from its identity. Each entry is written from the gate it replaces in the code of 9bd6279, and its match names no more than that gate tested. sony-dualshock-3 and sony-ps-move are the exceptions: that code gave both pads the DualSense's answers, which neither pad gives. The first entry that matches wins. No catalog profile takes a group from here: each carries its own keys, names its model or has nothing in the group, and switch-pro, switch-pro-usb, dualshock-3, dualshock-3-full and ps-move are their own identities' models. A profile made outside the catalog, by HMProfileBuilder, by HMDeviceExtractor or in a user's JSON, keeps through these entries the behavior its identity got from that code.",
+  "comment": "Identity defaults: what a profile with no keys of its own in a model group, and no deviceModelFrom, takes from its identity. Each entry is written from the gate it replaces in the code of 9bd6279, and its match names no more than that gate tested. sony-dualshock-3, sony-ps-move, sony-dualshock4-v2 and sony-dualshock4-v2-bt are the exceptions: that code gave the first two pads the DualSense's answers and the second DualShock 4 the first one's firmware report, which none of them gives. The first entry that matches wins. No catalog profile takes a group from here: each carries its own keys, names its model or has nothing in the group, and switch-pro, switch-pro-usb, dualshock-3, dualshock-3-full and ps-move are their own identities' models. A profile made outside the catalog, by HMProfileBuilder, by HMDeviceExtractor or in a user's JSON, keeps through these entries the behavior its identity got from that code.",
   "entries": [
     {
       "name": "nintendo-switch-pro-usb",
@@ -32,15 +32,27 @@
       "model": "ps-move"
     },
     {
+      "name": "sony-dualshock4-v2-bt",
+      "comment": "The second DualShock 4, 054C:09CC, over Bluetooth: the DualShock 4 answers with that pad's own firmware report 0xA3, where 9bd6279's code gave it the first pad's.",
+      "match": { "vid": "0x054C", "pid": "0x09CC", "connection": "bluetooth" },
+      "model": "sony-dualshock4-v2-bt"
+    },
+    {
+      "name": "sony-dualshock4-v2",
+      "comment": "The same over USB, no CRC.",
+      "match": { "vid": "0x054C", "pid": "0x09CC" },
+      "model": "sony-dualshock4-v2"
+    },
+    {
       "name": "sony-dualshock4-bt",
-      "comment": "Sony's feature answers, the DualShock 4 branch: report 0x05's DualShock 4 order for 05C4, 09CC and 0BA0, with the Bluetooth CRC for a Bluetooth profile (driver.c's Sony table at 9bd6279, gated on VID 054C).",
-      "match": { "vid": "0x054C", "pid": [ "0x05C4", "0x09CC", "0x0BA0" ], "connection": "bluetooth" },
+      "comment": "Sony's feature answers, the DualShock 4 branch: report 0x05's DualShock 4 order for 05C4 and 0BA0, with the Bluetooth CRC for a Bluetooth profile (driver.c's Sony table at 9bd6279, gated on VID 054C).",
+      "match": { "vid": "0x054C", "pid": [ "0x05C4", "0x0BA0" ], "connection": "bluetooth" },
       "model": "sony-dualshock4-bt"
     },
     {
       "name": "sony-dualshock4",
       "comment": "The same over USB, no CRC.",
-      "match": { "vid": "0x054C", "pid": [ "0x05C4", "0x09CC", "0x0BA0" ] },
+      "match": { "vid": "0x054C", "pid": [ "0x05C4", "0x0BA0" ] },
       "model": "sony-dualshock4"
     },
     {

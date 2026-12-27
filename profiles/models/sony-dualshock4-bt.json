@@ -1,6 +1,6 @@
 {
   "id": "sony-dualshock4-bt",
-  "comment": "The feature answers of the DualShock 4 PIDs 05C4, 09CC and 0BA0, over Bluetooth, byte for byte the table the UMDF2 driver held in code through v1.12.0 (driver.c at 9bd6279) and the USB/IP copy of it. Every answer publishes a feature-read notification, which arms a Bluetooth pad's extended report. Over Bluetooth reports 0x05, 0x09 and 0x20 end in the CRC-32 hid-playstation.c and RPCS3 check, seed 0xA3 then the report from its ID (issue #64).",
+  "comment": "The feature answers of the first DualShock 4, PID 05C4, and of the USB wireless adapter, 0BA0, over Bluetooth: the table the UMDF2 driver held in code through v1.12.0 (driver.c at 9bd6279) and the USB/IP copy of it, with two answers put right as a real pad gives them, the length of report 0x02 and the device class in 0x12. Every answer publishes a feature-read notification, which arms a Bluetooth pad's extended report. Over Bluetooth reports 0x05, 0x09 and 0x20 end in the CRC-32 hid-playstation.c and RPCS3 check, seed 0xA3 then the report from its ID (issue #64).",
   "featureStubs": {
     "reports": [
       {
@@ -48,7 +48,7 @@
         "id": "0x12",
         "size": 16,
         "minLength": 16,
-        "data": "1202484D000000",
+        "data": "1202484D000000082500",
         "notify": true,
         "patch": [
           {
@@ -58,7 +58,7 @@
             "source": "index"
           }
         ],
-        "comment": "DualShock 4 pairing info over USB, 16 bytes, the MAC as in report 0x09. hid-playstation.c fails the device without it, and SDL's ReadWiredSerial needs a nonzero MAC."
+        "comment": "DualShock 4 pairing info over USB, 16 bytes: the MAC at 1 to 6 as in report 0x09, the Bluetooth device class 08 25 00 at 7 to 9, and the paired host's address at 10 to 15, zeros here. GP2040-CE's PS4Driver.cpp (output_0x12) and ViGEmBus's Ds4Pdo.cpp, from eleccelerator's USB capture of a pad, both hold the three class bytes. hid-playstation.c fails the device without this report, and SDL's ReadWiredSerial needs a nonzero MAC."
       },
       {
         "id": "0x22",
@@ -70,13 +70,11 @@
       },
       {
         "id": "0x02",
-        "sizes": [
-          41,
-          37
-        ],
+        "size": 37,
+        "minLength": 37,
         "data": "02000000000000401FC0E0401FC0E0401FC0E0F401F401002000E0002000E0002000E0",
         "notify": true,
-        "comment": "DualShock 4 calibration over USB, 37 bytes, or 41 for a caller whose buffer holds them, in the DualSense order. Only USB hosts parse it."
+        "comment": "DualShock 4 calibration, 37 bytes, the length the descriptor declares, hid-playstation.c asks for and ViGEmBus and GP2040-CE answer, in the DualSense order. Over Bluetooth a host reads it to start the extended report, and its calibration there is report 0x05."
       },
       {
         "id": "0xA3",
@@ -84,7 +82,7 @@
         "minLength": 49,
         "data": "A34175672020332032303133000000000030373A30313A3132000000000000000000010031030000004900050000800300",
         "notify": true,
-        "comment": "DualShock 4 firmware and hardware info, 49 bytes, verbatim from WinUHid's WinUHidPS4.cpp: build date \"Aug  3 2013\" and time \"07:01:12\", then the hardware and firmware words."
+        "comment": "The first DualShock 4's firmware and hardware info, 49 bytes, as WinUHid's WinUHidPS4.cpp and ViGEmBus's Ds4Pdo.cpp hold it: build date \"Aug  3 2013\" and time \"07:01:12\", then the hardware word 0x3100 at 35 and the firmware word 0x0049 at 41 (hid-playstation.c)."
       }
     ]
   }

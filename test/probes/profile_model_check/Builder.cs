@@ -167,10 +167,10 @@ internal static class Builder
                 return (err.Path.StartsWith("$.featureStubs", StringComparison.Ordinal), $"{err.Path}: {err.Reason}");
             }
         });
-        c.Run("after ClearDeviceModel a copy of dualsense given PID 09CC takes sony-dualshock4 by identity", () =>
+        c.Run("after ClearDeviceModel a copy of dualsense given PID 09CC takes sony-dualshock4-v2 by identity", () =>
         {
             var copy = new HMProfileBuilder().FromProfile(P("dualsense")).Id("user-ds4").Pid(0x09CC).ClearDeviceModel().Build();
-            return (Sources(copy)["answers"] == "identity:sony-dualshock4" && copy.Inner.DeviceModelFrom == null, Sources(copy)["answers"]);
+            return (Sources(copy)["answers"] == "identity:sony-dualshock4-v2" && copy.Inner.DeviceModelFrom == null, Sources(copy)["answers"]);
         });
         c.Run("ClearDeviceModel keeps xbox-series-xs's driverPid and drops steam-controller-2's answers and value source", () =>
         {

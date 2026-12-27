@@ -185,6 +185,18 @@ internal static class Program
     static bool IsSonyCalibration(SafeFileHandle h, byte reportId, int len)
         => Carries(GetFeature(h, reportId, len), SonyCalibration);
 
+    /// <summary>The words hid-playstation.c reads from a DualShock 4's
+    /// report 0xA3, hardware at 35 and firmware at 41, are the second
+    /// generation's (GP2040-CE PS4Driver.cpp output_0xa3).</summary>
+    static bool IsSecondDs4Firmware(byte[]? buf, out string detail)
+    {
+        detail = "read failed";
+        if (buf == null) return false;
+        int hardware = buf[35] | (buf[36] << 8), firmware = buf[41] | (buf[42] << 8);
+        detail = $"hardware 0x{hardware:X4}, firmware 0x{firmware:X4}";
+        return hardware == 0xB408 && firmware == 0xA007;
+    }
+
     static bool Carries(byte[]? buf, byte[] payload)
     {
         if (buf == null) return false;
@@ -404,6 +416,10 @@ internal static class Program
                           : string.Join(":", pair.Skip(1).Take(6).Select(b => b.ToString("X2"))));
                 Check("DS4 0x12 MAC is locally administered (cannot collide with a real pad)",
                       pair != null && (pair[1] & 0x02) != 0);
+                Check("DS4 0x12 has the Bluetooth device class 08 25 00 at 7 to 9, as a real pad's",
+                      pair != null && pair[7] == 0x08 && pair[8] == 0x25 && pair[9] == 0x00);
+                Check("dualshock-4-v2 0xA3 is the second generation's firmware, hardware 0xB408",
+                      IsSecondDs4Firmware(GetFeature(h, 0xA3, 49), out string usbWords), usbWords);
                 // DS4 must NOT answer the DS5-only firmware report.
                 Check("DS4 does not answer DS5's 0x20", GetFeature(h, 0x20, 64) == null);
             }
@@ -511,7 +527,9 @@ internal static class Program
                 // SDL reads 0x02 first to switch the pad to report 0x11 and
                 // needs at least 35 bytes. The payload stays in the USB order.
                 Check("dualshock-4-v2-bt 0x02 still answers with the USB-order calibration",
-                      IsSonyCalibration(h, 0x02, 41));
+                      IsSonyCalibration(h, 0x02, 37));
+                Check("dualshock-4-v2-bt 0xA3 is the second generation's firmware, hardware 0xB408",
+                      IsSecondDs4Firmware(GetFeature(h, 0xA3, 49), out string btWords), btWords);
             }
         }
 

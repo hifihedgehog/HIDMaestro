@@ -617,6 +617,38 @@ internal static class FeatureContract
         return list;
     }
 
+    /// <summary>The second DualShock 4's report 0xA3 (GP2040-CE
+    /// PS4Driver.cpp output_0xa3).</summary>
+    static readonly byte[] SecondDualShock4Firmware = Convert.FromHexString(
+        "A34A756E2020392032303137000000000031323A33363A34310000000000000000000108B40100000007A0102000A00200");
+
+    /// <summary>9bd6279's outputs as the tree has them on a DualShock 4. A
+    /// real pad gives three answers otherwise than that driver's table:
+    /// report 0x02 is 37 bytes, as its descriptor declares, where a buffer
+    /// of 41 or more got 41, report 0x12 has the Bluetooth device class
+    /// 08 25 00 at 7 to 9, where it had zeros, and a 09CC's report 0xA3 is
+    /// its own, where it was the 05C4's. Nothing else may differ.</summary>
+    static List<(string Tag, byte[] Data)> AsDualShock4(ControllerProfile p, List<(string Tag, byte[] Data)> outs, List<byte> ids, ref int corrected)
+    {
+        if (p.ProductId is not (0x05C4 or 0x09CC)) return outs;
+        var list = new List<(string Tag, byte[] Data)>(outs);
+        int request = 0;
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (list[i].Tag != "getfeature") continue;
+            byte id = ids[request++ / 66];
+            if (Status(list[i].Data) != 0) continue;
+            byte[] x = (byte[])list[i].Data.Clone();
+            if (id == 0x02 && Info(x) == 41) BinaryPrimitives.WriteUInt32LittleEndian(x.AsSpan(8), 37);
+            else if (id == 0x12) new byte[] { 0x08, 0x25, 0x00 }.CopyTo(x, 12 + 7);
+            else if (id == 0xA3 && p.ProductId == 0x09CC) SecondDualShock4Firmware.CopyTo(x, 12);
+            else continue;
+            list[i] = (list[i].Tag, x);
+            corrected++;
+        }
+        return list;
+    }
+
     static void Matrix(Checks c, IReadOnlyList<ControllerProfile> catalog, string keptPlan, string tree, string oracle, string work)
     {
         var kept = PlanValues(keptPlan);
@@ -671,7 +703,7 @@ internal static class FeatureContract
         }
         var o = RunScript(oracle, oPlan.ToString(), script.ToString(), work, "matrix-oracle");
         var t = RunScript(tree, tPlan.ToString(), tScript.ToString(), work, "matrix-tree");
-        int same = 0, outputs = 0, moved = 0;
+        int same = 0, outputs = 0, moved = 0, corrected = 0;
         var differ = new List<string>();
         // A descriptor that declares no feature report has every GET_FEATURE
         // refused by HidClass before a driver sees it (commit 1c126ed), so
@@ -692,7 +724,9 @@ internal static class FeatureContract
                 else differ.Add($"{name}: the tree answers a GET on a descriptor with no feature report");
                 continue;
             }
-            var a = Compared(WithoutPid(os, MatrixIds(subjects.First(x => x.Item1.Id == name.Split('/')[1]).Item1), ref moved));
+            var subject = subjects.First(x => x.Item1.Id == name.Split('/')[1]).Item1;
+            var ids = MatrixIds(subject);
+            var a = Compared(AsDualShock4(subject, WithoutPid(os, ids, ref moved), ids, ref corrected));
             var b = Compared(ts);
             int at = Enumerable.Range(0, Math.Min(a.Count, b.Count)).FirstOrDefault(i => a[i].Tag != b[i].Tag || !a[i].Data.AsSpan().SequenceEqual(b[i].Data), -1);
             int opensA = os.Count(x => x.Tag == "registry.open"), opensB = ts.Count(x => x.Tag == "registry.open");
@@ -706,6 +740,11 @@ internal static class FeatureContract
                 $"{same} identical, {outputs} outputs compared, {differ.Count} differ");
         c.Check("among them are the feature reports 0x11 and 0x13 of a device without the PID page, which that driver took for the PID block's", moved > 0,
                 $"{moved} answers");
+        // On each of a pad's six streams: 0x02 in buffers of 41 to 65, 0x12
+        // in 16 to 65, and a 09CC's 0xA3 in 49 to 65.
+        var pads = sony.Where(p => p.ProductId is 0x05C4 or 0x09CC).ToList();
+        c.Check($"and {string.Join(", ", pads.Select(p => p.Id))} differ from that table in the length of 0x02, the device class of 0x12 and a 09CC's 0xA3, and in nothing else",
+                pads.Count > 0 && corrected == pads.Sum(p => 6 * (25 + 50 + (p.ProductId == 0x09CC ? 17 : 0))), $"{corrected} answers");
         c.Check($"on {string.Join(" and ", unreachable.OrderBy(x => x, StringComparer.Ordinal))}, whose descriptors declare no feature report, the tree answers no GET and publishes nothing",
                 refusedAll.Count == unreachable.Count * 6, $"{refusedAll.Count} streams");
 

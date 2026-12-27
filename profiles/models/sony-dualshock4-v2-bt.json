@@ -1,0 +1,89 @@
+{
+  "id": "sony-dualshock4-v2-bt",
+  "comment": "The feature answers of the second DualShock 4, PID 09CC, over Bluetooth: those of sony-dualshock4-bt with the pad's own firmware report 0xA3, where 9bd6279's code gave it the first pad's. Every answer publishes a feature-read notification, which arms a Bluetooth pad's extended report. Over Bluetooth reports 0x05, 0x09 and 0x20 end in the CRC-32 hid-playstation.c and RPCS3 check, seed 0xA3 then the report from its ID (issue #64).",
+  "featureStubs": {
+    "reports": [
+      {
+        "id": "0x05",
+        "size": 41,
+        "minLength": 41,
+        "data": "05000000000000401F401F401FC0E0C0E0C0E0F401F401002000E0002000E0002000E0",
+        "notify": true,
+        "comment": "Motion calibration, 41 bytes: the identity calibration for the pad's nominal units, 8192 per g and 16 per degree per second, bias at 1 to 6, gyro plus and minus at 7 to 18, speed at 19 to 22, accel at 23 to 34 (hid-playstation.c). A DualShock 4 orders the gyro pairs pitch+ yaw+ roll+ then pitch- yaw- roll- in this report, as hid-playstation.c, DS4Windows and RPCS3 read it (issue #64).",
+        "crc32": {
+          "seed": "A3"
+        }
+      },
+      {
+        "id": "0x09",
+        "size": 20,
+        "minLength": 20,
+        "data": "0902484D000000",
+        "notify": true,
+        "patch": [
+          {
+            "at": 6,
+            "length": 1,
+            "encoding": "uint8",
+            "source": "index"
+          }
+        ],
+        "comment": "Pairing info, 20 bytes, which hid-playstation.c requires exactly. The MAC at 1 to 6 is 02:48:4D:00:00:<index>, locally administered so it cannot collide with a real pad's, and stable per controller.",
+        "crc32": {
+          "seed": "A3"
+        }
+      },
+      {
+        "id": "0x20",
+        "size": 64,
+        "minLength": 64,
+        "data": "204A756C202034203230323531303A31303A333203000400101300002A00100101C800000000000000000000300600003C0001000A0002000600000000000000",
+        "notify": true,
+        "comment": "Firmware info, 64 bytes, captured from a real wired DualSense during an F1 22 startup trace (issue #43): build date \"Jul  4 2025\" and time \"10:10:32\", fwType 3, hwInfo 0x1310 and the firmware versions. F1 22 validates this blob and abandons a pad that answers zeros.",
+        "crc32": {
+          "seed": "A3"
+        }
+      },
+      {
+        "id": "0x12",
+        "size": 16,
+        "minLength": 16,
+        "data": "1202484D000000082500",
+        "notify": true,
+        "patch": [
+          {
+            "at": 6,
+            "length": 1,
+            "encoding": "uint8",
+            "source": "index"
+          }
+        ],
+        "comment": "DualShock 4 pairing info over USB, 16 bytes: the MAC at 1 to 6 as in report 0x09, the Bluetooth device class 08 25 00 at 7 to 9, and the paired host's address at 10 to 15, zeros here. GP2040-CE's PS4Driver.cpp (output_0x12) and ViGEmBus's Ds4Pdo.cpp, from eleccelerator's USB capture of a pad, both hold the three class bytes. hid-playstation.c fails the device without this report, and SDL's ReadWiredSerial needs a nonzero MAC."
+      },
+      {
+        "id": "0x22",
+        "size": 64,
+        "minLength": 64,
+        "data": "22",
+        "notify": true,
+        "comment": "Bluetooth patch info, 64 bytes. Zero past the report ID is a pad that carries no patch, which dualsense-tester reads after report 0x20 opens its traceability branch."
+      },
+      {
+        "id": "0x02",
+        "size": 37,
+        "minLength": 37,
+        "data": "02000000000000401FC0E0401FC0E0401FC0E0F401F401002000E0002000E0002000E0",
+        "notify": true,
+        "comment": "DualShock 4 calibration, 37 bytes, the length the descriptor declares, hid-playstation.c asks for and ViGEmBus and GP2040-CE answer, in the DualSense order. Over Bluetooth a host reads it to start the extended report, and its calibration there is report 0x05."
+      },
+      {
+        "id": "0xA3",
+        "size": 49,
+        "minLength": 49,
+        "data": "A34A756E2020392032303137000000000031323A33363A34310000000000000000000108B40100000007A0102000A00200",
+        "notify": true,
+        "comment": "The second DualShock 4's firmware and hardware info, 49 bytes, from GP2040-CE's PS4Driver.cpp (output_0xa3): build date \"Jun  9 2017\" and time \"12:36:41\", then the hardware word 0xB408 at 35 and the firmware word 0xA007 at 41 (hid-playstation.c). A real 09CC registers under Linux with that hardware word and firmware 0xA00A, on USB and on Bluetooth alike (bbs.archlinux.org topic 314147), and dualshock-tools names the board JDM-055. The report carries no CRC on either link, and hid-playstation.c checks none."
+      }
+    ]
+  }
+}

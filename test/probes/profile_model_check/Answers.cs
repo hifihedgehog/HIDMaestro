@@ -4,7 +4,7 @@
 // the report ID a GET arrives on, message entries by the last SET on their
 // own report, pages served in turn, an exact parameter before none, sizes,
 // a minimum length, an echo, the request's report ID in byte 0, a CRC and a
-// feature-read notification. The Sony answers live in six named models the
+// feature-read notification. The Sony answers live in eight named models the
 // catalog's Sony profiles name, and the Valve composites, the DualShock 3
 // and the PS Move carry their own entries. Here: matching on a profile that carries Sony report-ID answers
 // and a DualSense-style test channel together, a parameter at an offset of
@@ -34,6 +34,7 @@ internal static class Answers
         Section(c, "a parameter at its own offset", ParamOffset);
         Section(c, "pages on a plain entry", PlainPages);
         Section(c, "the DualShock 3 and the PS Move", OwnAnswers);
+        Section(c, "the DualShock 4", DualShock4Answers);
         Section(c, "the Sony models", SonyModels);
         Section(c, "refusals", Refusals);
         Section(c, "the blob", Blob);
@@ -423,6 +424,64 @@ internal static class Answers
         }
     }
 
+    // ── The DualShock 4 ──────────────────────────────────────────────────
+
+    /// <summary>The answers in which a real DualShock 4 differs from
+    /// 9bd6279's table. Report 0x02 is 37 bytes, as hid-playstation.c,
+    /// ViGEmBus and GP2040-CE have it. Report 0x12 has the device class
+    /// 08 25 00 (ViGEmBus, GP2040-CE). Report 0xA3 is each generation's own:
+    /// the first pad's in ViGEmBus and WinUHid, the second's in GP2040-CE,
+    /// whose hardware word 0xB408 a real 09CC has under Linux.</summary>
+    static void DualShock4Answers(Checks c)
+    {
+        const string First = "A34175672020332032303133000000000030373A30313A3132000000000000000000010031030000004900050000800300";
+        const string Second = "A34A756E2020392032303137000000000031323A33363A34310000000000000000000108B40100000007A0102000A00200";
+        using var ctx = new HMContext();
+        ctx.LoadDefaultProfiles();
+        foreach (var (id, firmware) in new[]
+                 {
+                     ("dualshock-4-v1", First), ("dualshock-4-v1-full", First), ("dualshock-4-v2", Second),
+                     ("dualshock-4-v2-composite", Second), ("dualshock-4-v2-bt", Second),
+                 })
+        {
+            var p = ctx.GetProfile(id)!;
+            FeatureStubTable Table(int index) => FeatureStubTable.From(p.Inner, index, null, _ => null)!;
+            c.Run($"{id} 0x02: 37 bytes in a buffer of 37, 41 or 64, and none in 36", () =>
+            {
+                var t = Table(0);
+                var got = new[] { 37, 41, 64 }.Select(n => Get(t, 0x02, n, out _)?.Length ?? -1).ToList();
+                return (got.All(n => n == 37) && Get(t, 0x02, 36, out _) == null, string.Join(" ", got));
+            });
+            c.Run($"{id} 0x12: the address, 08 25 00 at 7 and no host, on indices 0, 1 and 15", () =>
+            {
+                foreach (int index in new[] { 0, 1, 15 })
+                {
+                    var a = Get(Table(index), 0x12, 64, out bool n);
+                    if (Hex(a) != $"1202484D0000{index:X2}082500000000000000" || !n) return (false, $"index {index}: {Hex(a)}");
+                }
+                return (true, "");
+            });
+            c.Run($"{id} 0xA3: the {(firmware == First ? "first" : "second")} generation's 49 bytes, no CRC", () =>
+            {
+                var a = Get(Table(0), 0xA3, 64, out bool n);
+                return (Hex(a) == firmware && n, Hex(a));
+            });
+            c.Run($"{id}: each feature report it answers has the length its descriptor declares", () =>
+            {
+                var t = Table(0);
+                var answered = new List<string>();
+                foreach (var r in p.Inner.GetOrBuildReportMap().Reports.Where(r => r.Kind == HidReportKind.Feature).GroupBy(r => r.ReportId).Select(g => g.First()))
+                {
+                    var a = Get(t, r.ReportId, 64, out _);
+                    if (a == null) continue;
+                    if (a.Length != r.FrameBytes) return (false, $"0x{r.ReportId:X2}: {a.Length} against {r.FrameBytes}");
+                    answered.Add($"0x{r.ReportId:X2}/{a.Length}");
+                }
+                return (answered.Count >= 3, string.Join(" ", answered));
+            });
+        }
+    }
+
     // ── Refusals at load ─────────────────────────────────────────────────
 
     static void Refusals(Checks c)
@@ -515,7 +574,8 @@ internal static class Answers
         foreach (var (vid, pid, conn, model) in new (ushort, ushort, string, string)[]
                  {
                      (0x054C, 0x0CE6, "usb", "sony-dualsense"), (0x054C, 0x0CE6, "bluetooth", "sony-dualsense-bt"),
-                     (0x054C, 0x09CC, "usb", "sony-dualshock4"), (0x054C, 0x05C4, "bluetooth", "sony-dualshock4-bt"),
+                     (0x054C, 0x09CC, "usb", "sony-dualshock4-v2"), (0x054C, 0x09CC, "bluetooth", "sony-dualshock4-v2-bt"),
+                     (0x054C, 0x05C4, "usb", "sony-dualshock4"), (0x054C, 0x05C4, "bluetooth", "sony-dualshock4-bt"),
                      (0x054C, 0x0BA0, "usb", "sony-dualshock4"), (0x054C, 0x0DF2, "usb", "sony-dualsense-edge"),
                      (0x054C, 0x0DF2, "bluetooth", "sony-dualsense-edge-bt"), (0x054C, 0x0268, "usb", "sony-dualshock-3"),
                      (0x054C, 0x03D5, "usb", "sony-ps-move"),
@@ -533,10 +593,10 @@ internal static class Answers
         {
             var p = Build(0x054C, 0x09CC, "bluetooth");
             var r = HMDeviceExtractor.ResolveDeviceModel(p);
-            return (!ReferenceEquals(r, p) && r.Inner.DeviceModelFrom == "sony-dualshock4-bt"
-                    && (r.Notes ?? "").Contains("sony-dualshock4-bt", StringComparison.Ordinal)
-                    && ((IReadOnlyDictionary<string, string>)Api.Prop(r, "DeviceModelSource")!)["answers"] == "named:sony-dualshock4-bt"
-                    && HMDeviceExtractor.ToJson(r).Contains("\"deviceModelFrom\": \"sony-dualshock4-bt\"", StringComparison.Ordinal),
+            return (!ReferenceEquals(r, p) && r.Inner.DeviceModelFrom == "sony-dualshock4-v2-bt"
+                    && (r.Notes ?? "").Contains("sony-dualshock4-v2-bt", StringComparison.Ordinal)
+                    && ((IReadOnlyDictionary<string, string>)Api.Prop(r, "DeviceModelSource")!)["answers"] == "named:sony-dualshock4-v2-bt"
+                    && HMDeviceExtractor.ToJson(r).Contains("\"deviceModelFrom\": \"sony-dualshock4-v2-bt\"", StringComparison.Ordinal),
                     r.Inner.DeviceModelFrom ?? "none");
         });
         c.Run("a profile outside the catalog with no Sony identity takes no answers", () =>
