@@ -1222,10 +1222,7 @@ xbox-adaptive
   hid 045E:02FF version 0000 usage 0001:0005 product "Controller (Xbox One For Windows)" bus USB IG_
   # Windows' GIP driver makes a wired pad's HID device as 045E:02FF, version 0000, and on UMDF2 the profile's hidPid and hidVersionNumber give the driver's HID device the same. XInput reports the HID device's IDs.
   xinput type 1 subtype 1 wired 045E:02FF revision 0000
-  # Windows.Gaming.Input reads the HID device's IDs on UMDF2, which the profile's hidPid makes 045E:02FF, and on USB/IP the GIP device's, the pad's own.
-  umdf2:wgi "Xbox One Game Controller" 045E:02FF wired gamepad yes buttons 14 axes 6 switches 0
-  # Windows.Gaming.Input reads the HID device's IDs on UMDF2, which the profile's hidPid makes 045E:02FF, and on USB/IP the GIP device's, the pad's own.
-  usbip:wgi "Xbox One Game Controller" 045E:0B0A wired gamepad yes buttons 14 axes 6 switches 0
+  wgi "Xbox One Game Controller" 045E:0B0A wired gamepad yes buttons 14 axes 6 switches 0
   # Windows' GIP driver makes a wired pad's HID device as 045E:02FF, version 0000, and on UMDF2 the profile's hidPid and hidVersionNumber give the driver's HID device the same. SDL reads the pad through XInput, which reports the HID device's IDs.
   sdl "Xbox One Controller" 045E:02FF version 0000 bus USB driver x type 1 gamepad xboxone/xboxone connection unknown
   chrome wgi: Xbox 360 Controller (XInput STANDARD GAMEPAD)
@@ -1235,10 +1232,7 @@ xbox-elite-v1
   hid 045E:02FF version 0000 usage 0001:0005 product "Controller (Xbox One For Windows)" bus USB IG_
   # Windows' GIP driver makes a wired pad's HID device as 045E:02FF, version 0000, and on UMDF2 the profile's hidPid and hidVersionNumber give the driver's HID device the same. XInput reports the HID device's IDs.
   xinput type 1 subtype 1 wired 045E:02FF revision 0000
-  # Windows.Gaming.Input reads the HID device's IDs on UMDF2, which the profile's hidPid makes 045E:02FF, and on USB/IP the GIP device's, the pad's own.
-  umdf2:wgi "Xbox One Game Controller" 045E:02FF wired gamepad yes buttons 14 axes 6 switches 0
-  # Windows.Gaming.Input reads the HID device's IDs on UMDF2, which the profile's hidPid makes 045E:02FF, and on USB/IP the GIP device's, the pad's own.
-  usbip:wgi "Xbox One Game Controller" 045E:02E3 wired gamepad yes buttons 14 axes 6 switches 0
+  wgi "Xbox One Game Controller" 045E:02E3 wired gamepad yes buttons 14 axes 6 switches 0
   # Windows' GIP driver makes a wired pad's HID device as 045E:02FF, version 0000, and on UMDF2 the profile's hidPid and hidVersionNumber give the driver's HID device the same. SDL reads the pad through XInput, which reports the HID device's IDs.
   sdl "Xbox One Controller" 045E:02FF version 0000 bus USB driver x type 1 gamepad xboxone/xboxone connection unknown
   chrome wgi: Xbox 360 Controller (XInput STANDARD GAMEPAD)
@@ -1248,10 +1242,7 @@ xbox-elite-v2
   hid 045E:02FF version 0000 usage 0001:0005 product "Controller (Xbox One For Windows)" bus USB IG_
   # Windows' GIP driver makes a wired pad's HID device as 045E:02FF, version 0000, and on UMDF2 the profile's hidPid and hidVersionNumber give the driver's HID device the same. XInput reports the HID device's IDs.
   xinput type 1 subtype 1 wired 045E:02FF revision 0000
-  # Windows.Gaming.Input reads the HID device's IDs on UMDF2, which the profile's hidPid makes 045E:02FF, and on USB/IP the GIP device's, the pad's own.
-  umdf2:wgi "Xbox One Game Controller" 045E:02FF wired gamepad yes buttons 14 axes 6 switches 0
-  # Windows.Gaming.Input reads the HID device's IDs on UMDF2, which the profile's hidPid makes 045E:02FF, and on USB/IP the GIP device's, the pad's own.
-  usbip:wgi "Xbox One Game Controller" 045E:0B00 wired gamepad yes buttons 14 axes 6 switches 0
+  wgi "Xbox One Game Controller" 045E:0B00 wired gamepad yes buttons 14 axes 6 switches 0
   # Windows' GIP driver makes a wired pad's HID device as 045E:02FF, version 0000, and on UMDF2 the profile's hidPid and hidVersionNumber give the driver's HID device the same. SDL reads the pad through XInput, which reports the HID device's IDs.
   sdl "Xbox One Controller" 045E:02FF version 0000 bus USB driver x type 1 gamepad xboxone/xboxone connection unknown
   chrome wgi: Xbox 360 Controller (XInput STANDARD GAMEPAD)
@@ -1279,10 +1270,7 @@ xbox-one-original
   hid 045E:02FF version 0000 usage 0001:0005 product "Controller (Xbox One For Windows)" bus USB IG_
   # Windows' GIP driver makes a wired pad's HID device as 045E:02FF, version 0000, and on UMDF2 the profile's hidPid and hidVersionNumber give the driver's HID device the same. XInput reports the HID device's IDs.
   xinput type 1 subtype 1 wired 045E:02FF revision 0000
-  # Windows.Gaming.Input reads the HID device's IDs on UMDF2, which the profile's hidPid makes 045E:02FF, and on USB/IP the GIP device's, the pad's own.
-  umdf2:wgi "Xbox One Game Controller" 045E:02FF wired gamepad yes buttons 14 axes 6 switches 0
-  # Windows.Gaming.Input reads the HID device's IDs on UMDF2, which the profile's hidPid makes 045E:02FF, and on USB/IP the GIP device's, the pad's own.
-  usbip:wgi "Xbox One Game Controller" 045E:02D1 wired gamepad yes buttons 14 axes 6 switches 0
+  wgi "Xbox One Game Controller" 045E:02D1 wired gamepad yes buttons 14 axes 6 switches 0
   # Windows' GIP driver makes a wired pad's HID device as 045E:02FF, version 0000, and on UMDF2 the profile's hidPid and hidVersionNumber give the driver's HID device the same. SDL reads the pad through XInput, which reports the HID device's IDs.
   sdl "Xbox One Controller" 045E:02FF version 0000 bus USB driver x type 1 gamepad xboxone/xboxone connection unknown
   chrome wgi: Xbox 360 Controller (XInput STANDARD GAMEPAD)
@@ -1292,10 +1280,7 @@ xbox-one-rev1
   hid 045E:02FF version 0000 usage 0001:0005 product "Controller (Xbox One For Windows)" bus USB IG_
   # Windows' GIP driver makes a wired pad's HID device as 045E:02FF, version 0000, and on UMDF2 the profile's hidPid and hidVersionNumber give the driver's HID device the same. XInput reports the HID device's IDs.
   xinput type 1 subtype 1 wired 045E:02FF revision 0000
-  # Windows.Gaming.Input reads the HID device's IDs on UMDF2, which the profile's hidPid makes 045E:02FF, and on USB/IP the GIP device's, the pad's own.
-  umdf2:wgi "Xbox One Game Controller" 045E:02FF wired gamepad yes buttons 14 axes 6 switches 0
-  # Windows.Gaming.Input reads the HID device's IDs on UMDF2, which the profile's hidPid makes 045E:02FF, and on USB/IP the GIP device's, the pad's own.
-  usbip:wgi "Xbox One Game Controller" 045E:02DD wired gamepad yes buttons 14 axes 6 switches 0
+  wgi "Xbox One Game Controller" 045E:02DD wired gamepad yes buttons 14 axes 6 switches 0
   # Windows' GIP driver makes a wired pad's HID device as 045E:02FF, version 0000, and on UMDF2 the profile's hidPid and hidVersionNumber give the driver's HID device the same. SDL reads the pad through XInput, which reports the HID device's IDs.
   sdl "Xbox One Controller" 045E:02FF version 0000 bus USB driver x type 1 gamepad xboxone/xboxone connection unknown
   chrome wgi: Xbox 360 Controller (XInput STANDARD GAMEPAD)
@@ -1305,10 +1290,7 @@ xbox-one-s
   hid 045E:02FF version 0000 usage 0001:0005 product "Controller (Xbox One For Windows)" bus USB IG_
   # Windows' GIP driver makes a wired pad's HID device as 045E:02FF, version 0000, and on UMDF2 the profile's hidPid and hidVersionNumber give the driver's HID device the same. XInput reports the HID device's IDs.
   xinput type 1 subtype 1 wired 045E:02FF revision 0000
-  # Windows.Gaming.Input reads the HID device's IDs on UMDF2, which the profile's hidPid makes 045E:02FF, and on USB/IP the GIP device's, the pad's own.
-  umdf2:wgi "Xbox One Game Controller" 045E:02FF wired gamepad yes buttons 14 axes 6 switches 0
-  # Windows.Gaming.Input reads the HID device's IDs on UMDF2, which the profile's hidPid makes 045E:02FF, and on USB/IP the GIP device's, the pad's own.
-  usbip:wgi "Xbox One Game Controller" 045E:02EA wired gamepad yes buttons 14 axes 6 switches 0
+  wgi "Xbox One Game Controller" 045E:02EA wired gamepad yes buttons 14 axes 6 switches 0
   # Windows' GIP driver makes a wired pad's HID device as 045E:02FF, version 0000, and on UMDF2 the profile's hidPid and hidVersionNumber give the driver's HID device the same. SDL reads the pad through XInput, which reports the HID device's IDs.
   sdl "Xbox One Controller" 045E:02FF version 0000 bus USB driver x type 1 gamepad xboxone/xboxone connection unknown
   chrome wgi: Xbox 360 Controller (XInput STANDARD GAMEPAD)
@@ -1344,10 +1326,7 @@ xbox-series-xs
   hid 045E:02FF version 0000 usage 0001:0005 product "Controller (Xbox One For Windows)" bus USB IG_
   # Windows' GIP driver makes a wired pad's HID device as 045E:02FF, version 0000, and on UMDF2 the profile's hidPid and hidVersionNumber give the driver's HID device the same. XInput reports the HID device's IDs.
   xinput type 1 subtype 1 wired 045E:02FF revision 0000
-  # Windows.Gaming.Input reads the HID device's IDs on UMDF2, which the profile's hidPid makes 045E:02FF, and on USB/IP the GIP device's, the pad's own.
-  umdf2:wgi "Xbox One Game Controller" 045E:02FF wired gamepad yes buttons 14 axes 6 switches 0
-  # Windows.Gaming.Input reads the HID device's IDs on UMDF2, which the profile's hidPid makes 045E:02FF, and on USB/IP the GIP device's, the pad's own.
-  usbip:wgi "Xbox One Game Controller" 045E:0B12 wired gamepad yes buttons 14 axes 6 switches 0
+  wgi "Xbox One Game Controller" 045E:0B12 wired gamepad yes buttons 14 axes 6 switches 0
   # Windows' GIP driver makes a wired pad's HID device as 045E:02FF, version 0000, and on UMDF2 the profile's hidPid and hidVersionNumber give the driver's HID device the same. SDL reads the pad through XInput, which reports the HID device's IDs.
   sdl "Xbox One Controller" 045E:02FF version 0000 bus USB driver x type 1 gamepad xboxone/xboxone connection unknown
   chrome wgi: Xbox 360 Controller (XInput STANDARD GAMEPAD)
