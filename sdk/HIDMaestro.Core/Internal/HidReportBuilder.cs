@@ -1436,6 +1436,92 @@ public class HidReportBuilder
 
     }
 
+    /// <summary>The state a raw frame holds, read back from the fields
+    /// <see cref="BuildReportInto(byte[], IReadOnlyDictionary{HMAxis, float}?, int, uint, float?, int?, ushort?, ulong)"/>
+    /// writes: the axes into <paramref name="axes"/>, which the caller owns,
+    /// the hat, and the first 32 buttons. Two triggers with no field of
+    /// their own come out of the one they share as the one pulled further,
+    /// which is all that field tells. <paramref name="frame"/> has no report
+    /// ID, and a bit past its end is 0.</summary>
+    internal HMGamepadState ReadState(ReadOnlySpan<byte> frame, Dictionary<HMAxis, float> axes)
+    {
+        axes.Clear();
+        var plan = _plan ??= CompilePlan();
+        foreach (ref readonly var w in plan.Writes.AsSpan()) axes[w.Key] = (float)ValueOf(ReadBits(frame, w.Field), in w);
+        if (plan.Combined is { } shared)
+        {
+            double lt, rt;
+            if (plan.LeftField != null && plan.RightField != null)
+            {
+                lt = UnitOf(frame, plan.LeftField);
+                rt = UnitOf(frame, plan.RightField);
+            }
+            else
+            {
+                // WireArith.Shared, backwards.
+                double size = (long)shared.LogicalMax - shared.LogicalMin + 1;
+                double steps = Math.Round(((long)ReadBits(frame, shared) - shared.LogicalMin) * 512.0 / size) - 256;
+                if (plan.RightMovesUp) steps = -steps;
+                lt = Math.Clamp(steps, 0, 255) / 255;
+                rt = Math.Clamp(-steps, 0, 255) / 255;
+            }
+            axes[plan.CanonLt.Key] = (float)lt;
+            axes[plan.CanonRt.Key] = (float)rt;
+        }
+
+        uint buttons = 0;
+        for (int b = 0; b < 32; b++)
+        {
+            bool mapped = ButtonMap is { } map && b < map.Length;
+            int at = mapped ? ButtonMap![b] : b;
+            var field = 1u << b == (uint)HMButton.Guide && SystemMainMenu != null ? SystemMainMenu
+                      : (uint)at < (uint)Buttons.Count ? Buttons[at]
+                      : mapped && (uint)(at - Buttons.Count) < (uint)VendorButtonBits.Count ? VendorButtonBits[at - Buttons.Count] : null;
+            if (field != null && ReadBits(frame, field) != 0) buttons |= 1u << b;
+        }
+
+        var hat = HMHat.None;
+        if (HatSwitch is { } h && ReadBits(frame, h) is int position && position >= h.LogicalMin && position <= h.LogicalMax)
+            hat = (HMHat)((position - h.LogicalMin) * 8 / (h.LogicalMax - h.LogicalMin + 1) + 1);
+        return new HMGamepadState { Axes = axes, Buttons = (HMButton)buttons, Hat = hat };
+    }
+
+    /// <summary>The value the per-axis pass writes as <paramref name="raw"/>.
+    /// The step 0.5 rounds to reads as exactly 0.5, a stick at rest: a range
+    /// with an even number of steps has none in its middle.</summary>
+    private static double ValueOf(int raw, in AxisWrite w)
+    {
+        if (w.IsCentered)
+        {
+            // WireArith.CenteredUnit, backwards: one slope below 0.5 and one
+            // above it, both negative on an axis that counts down.
+            double off = (long)raw - w.Center, high = w.SlopeLow + w.SlopeStep;
+            double t = w.SlopeLow != 0 ? off / w.SlopeLow : 0;
+            if (t >= 0) t = high != 0 ? Math.Max(off / high, 0) : 0;
+            return Math.Clamp(t + 0.5, 0, 1);
+        }
+        if (!(w.Span > 0)) return w.Rest;
+        if (raw == unchecked(w.Min + WireArith.Unit(0.5, w.Span))) return 0.5;
+        double v = Math.Clamp(((long)raw - w.Min) / w.Span, 0, 1);
+        return w.IsPlain ? v : 1 - v;
+    }
+
+    private static double UnitOf(ReadOnlySpan<byte> frame, InputField f)
+    {
+        double span = (long)f.LogicalMax - f.LogicalMin;
+        return span <= 0 ? 0 : Math.Clamp(((long)ReadBits(frame, f) - f.LogicalMin) / span, 0, 1);
+    }
+
+    private static int ReadBits(ReadOnlySpan<byte> frame, InputField f)
+    {
+        int at = f.BitOffset >> 3, shift = f.BitOffset & 7, size = Math.Min(f.BitSize, 32);
+        ulong bytes = 0;
+        for (int i = 0; i < shift + size + 7 >> 3 && at + i < frame.Length; i++) bytes |= (ulong)frame[at + i] << 8 * i;
+        long v = (long)(bytes >> shift & (1UL << size) - 1);
+        if (f.LogicalMin < 0 && (v >> size - 1 & 1) != 0) v -= 1L << size;
+        return (int)v;
+    }
+
     /// <summary>The frame's lookup of <paramref name="k"/>: the value its
     /// write kept, when the plan keeps it, or the dictionary's. The same
     /// answer as a lookup of the key, since the write looked it up in this

@@ -157,11 +157,12 @@ public sealed class HMProfile
     /// <see cref="HMBackend.Umdf2"/> needs a HID descriptor and a backend
     /// other than "usbip". <see cref="HMBackend.Usbip"/> takes every profile
     /// with a HID descriptor or a <c>usbConfiguration</c> that authors its
-    /// descriptors, except an Xbox profile that reaches XInput through the
-    /// XUSB companion, which the USB/IP backend has no function for yet,
-    /// and a profile that reaches XInput through xinputhid and names no
-    /// GIP identity. A create on a backend this answers false for throws
-    /// <see cref="HMBackendNotSupportedException"/>.</summary>
+    /// descriptors, except an Xbox profile whose own USB or Bluetooth device
+    /// the SDK does not know: one on the XUSB companion with IDs Windows'
+    /// XUSB driver does not take, a wired one on xinputhid that names no GIP
+    /// identity, and a Bluetooth one on xinputhid without a
+    /// <c>bluetoothHid</c> block. A create on a backend this answers false
+    /// for throws <see cref="HMBackendNotSupportedException"/>.</summary>
     public bool SupportsBackend(HMBackend backend) =>
         IsDeployable && Internal.BackendSelection.NotSupportedReason(Inner, backend) == null;
 
@@ -175,7 +176,10 @@ public sealed class HMProfile
     /// (<c>bluetoothHid</c> in its file), since 2.4.4 on both backends: that
     /// descriptor, button order and device version under this profile's VID
     /// and PID, which XInput and Windows.Gaming.Input report as a wireless
-    /// pad. On <see cref="HMBackend.Usbip"/> a wired pad presents its GIP
+    /// pad. A copy with a descriptor or a map of its own
+    /// (<see cref="HMProfileBuilder.Descriptor(byte[])"/>) does so on
+    /// <see cref="HMBackend.Usbip"/> alone.
+    /// On <see cref="HMBackend.Usbip"/> a wired pad presents its GIP
     /// form: the GIP model's device
     /// (<c>profiles/models/gip-gamepad.json</c>) with the identity
     /// <c>gip.identity</c> names and this profile's VID and PID, whose raw
@@ -203,7 +207,7 @@ public sealed class HMProfile
         bool bluetoothHid = Inner.PresentsBluetoothHid;
         if (backend == HMBackend.Umdf2)
         {
-            if (!bluetoothHid) return this;
+            if (!Inner.PresentsBluetoothHidOnUmdf2) return this;
             if (_umdf2Form is { } own) return own;
             try { return _umdf2Form = new HMProfile(Inner.BluetoothHidForm()); }
             catch (Exception e) when (Internal.ProfileDefects.IsDefect(e))

@@ -176,7 +176,7 @@ internal sealed class PresentationPlan
         // A Bluetooth Xbox pad's device is its Bluetooth HID form on this
         // driver too (HMProfile.FormOn), so the profile's plan is that
         // form's.
-        if (profile.PresentsBluetoothHid) profile = profile.BluetoothHidForm();
+        if (profile.PresentsBluetoothHidOnUmdf2) profile = profile.BluetoothHidForm();
         var xi = XInputPresentation.Resolve(profile);
         if (profile.RequiresUsbipBackend)
             return new PresentationPlan { Path = CreatePath.Usbip, HardwarePid = profile.ProductId, PresentationSource = xi.Source };
