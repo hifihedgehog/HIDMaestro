@@ -79,7 +79,7 @@ internal static partial class Program
                             Rumble(pad, c, slot);
                             if (pad.Buttons.ContainsKey(HMButton.Share)) Share(pad, c, at);
                             RawFrames(pad, c, slot);
-                            PowerOff(pad, c, slot);
+                            PowerOff(pad, c, slot, before);
                         }
                     }
                     else
@@ -385,16 +385,27 @@ internal static partial class Program
     }
 
     /// <summary>XInput's power-off request, which a program sends a wireless
-    /// pad: the virtual pad stays where it is and goes on reporting.</summary>
-    static void PowerOff(Pad pad, HMController c, uint slot)
+    /// pad: the virtual pad stays connected and goes on reporting. The
+    /// request fails, XInput then drops the pad from its list in this program
+    /// and finds it again on the next read, under the player number of the
+    /// pad's light. Every program with XInput loaded, Explorer among them,
+    /// sets that light, so the slot need not be the one from before.</summary>
+    static void PowerOff(Pad pad, HMController c, uint slot, uint before)
     {
         uint code = XInputPowerOffController(slot);
         Thread.Sleep(1_500);
         var b = new HMGamepadState { Buttons = HMButton.B };
         XINPUT_STATE last = default;
-        uint state = 0;
-        bool ok = WaitUntil(() => { c.SubmitState(in b); state = XInputGetState(slot, out last); return state == 0 && last.Gamepad.wButtons == 0x2000; }, 3_000);
-        Check($"{pad.Id}: asked to power off, the pad keeps its slot and goes on reporting", ok, $"XInputPowerOffController {code}, state {state}, buttons 0x{last.Gamepad.wButtons:X4}");
+        uint now = 4;
+        bool ok = WaitUntil(() =>
+        {
+            c.SubmitState(in b);
+            for (now = 0; now < 4; now++)
+                if ((before & (1u << (int)now)) == 0 && XInputGetState(now, out last) == 0) return last.Gamepad.wButtons == 0x2000;
+            return false;
+        }, 3_000);
+        Check($"{pad.Id}: asked to power off, the pad stays connected and goes on reporting", ok,
+              $"XInputPowerOffController {code}, slot {slot} before, {(now < 4 ? now.ToString() : "none")} after, buttons 0x{last.Gamepad.wButtons:X4}");
     }
 
     /// <summary>After the dispose nothing of the device is left in the tree,
