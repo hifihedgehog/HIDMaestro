@@ -3132,13 +3132,13 @@ internal static partial class DeviceOrchestrator
             // (lifetime-downgrade + SwDeviceClose) inside RemoveDevice's SWD\
             // branch. A digitizer's ROOT parent takes the DIF_REMOVE path.
             //
-            // timeoutMs=120000: per the SDK README, xinputhid filter unload
-            // for BT typically takes 5-11 seconds, but on heavily loaded or
+            // timeoutMs=120000: the removal of xbox-series-xs-bt takes 68 to
+            // 93 ms on a Legion Pro 7 (2026-12-27), but on heavily loaded or
             // slow user machines (low-end CPU + many active HID stacks +
-            // Windows running PnP coinstaller work in parallel) the
-            // cascade can stretch much further. A 5s or even 15s timeout
-            // is a hard error mode: RemoveDevice returns with
-            // goneAfterDif=false and the caller moves on while the kernel
+            // Windows running PnP coinstaller work in parallel) the cascade
+            // can stretch much further. A 5s or even 15s timeout is a hard
+            // error mode: RemoveDevice returns with goneAfterDif=false and
+            // the caller moves on while the kernel
             // is still cleaning up, breaking PadForge's "Dispose returns
             // when teardown is fully complete" contract. 120s is the
             // historical pre-regression value: generous enough that real

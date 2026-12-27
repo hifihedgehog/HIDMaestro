@@ -47,6 +47,7 @@ internal static partial class Program
         ("gate", OfflineCleanupGate),
         ("create", OfflineCreateRefusedAfterHold),
         ("removed", OfflineDriverRemoved),
+        ("request", OfflineAttachRequest),
     };
 
     static int Offline(string? only)

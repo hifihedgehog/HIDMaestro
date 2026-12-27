@@ -1706,9 +1706,7 @@ public static partial class DeviceManager
     /// queue of this process's removals, each shorter than the full bound,
     /// is waited out whole, whatever is left of the bound. A single hold of
     /// this process's own that outlasts the full bound refuses the take
-    /// queued behind it, whether stuck or a removal that slow: with the
-    /// exit's 10 s, an xinputhid parent's removal, whose filter unload can
-    /// take that long (DeviceOrchestrator.TeardownController). A take this
+    /// queued behind it, whether stuck or a removal that slow. A take this
     /// bound refuses counts as refused (<see cref="HoldPnpLock"/>), so the
     /// record keeps its controller for the next sweep. Outside the exit, a
     /// wait behind this process's own hold has no bound.</para></summary>

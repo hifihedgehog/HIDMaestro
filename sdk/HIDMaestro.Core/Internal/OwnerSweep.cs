@@ -165,13 +165,13 @@ internal static class OwnerSweep
     /// DiInstallDevice takes no timeout. The ledger
     /// release's WinUSB restores wait for the WinUSB devnode lock and end
     /// when their restores end. The removal's own work has no bound, since
-    /// one xinputhid controller takes seconds to remove (HMContext.Dispose)
-    /// and a bound there would leave devices present after the program is
-    /// gone. A removal queued behind another thread of this process whose
-    /// one hold of the lock lasts longer than this scope's whole bound is
-    /// refused as if that hold were stuck, and keeps the record
-    /// (DeviceManager.TakePnpLock). The phantom cleanup's own
-    /// waiting budget is half of this one (<see cref="UninstallWaitBudgetMs"/>),
+    /// a bound there would leave devices present after the program is gone
+    /// on a machine that removes them slowly. A removal queued behind
+    /// another thread of this process whose one hold of the lock lasts
+    /// longer than this scope's whole bound is refused as if that hold were
+    /// stuck, and keeps the record (DeviceManager.TakePnpLock). The phantom
+    /// cleanup's own waiting budget is half of this one
+    /// (<see cref="UninstallWaitBudgetMs"/>),
     /// and once the handler starts the cleanup begins no further uninstall,
     /// so the join outlasts the cleanup unless one uninstall call alone runs
     /// past the rest of the budget.</summary>

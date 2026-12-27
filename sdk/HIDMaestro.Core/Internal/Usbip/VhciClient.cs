@@ -69,13 +69,16 @@ internal static partial class VhciClient
     /// <summary>One release family's layout. <c>PluginSize</c>,
     /// <c>StopSize</c> and <c>RowSize</c> are sizeof
     /// plugin_hardware, stop_attach_attempts and imported_device.
-    /// <c>BusIdOffset</c> is where busid starts inside the location.</summary>
-    internal sealed record Layout(string Name, int PluginSize, int StopSize, int RowSize, int BusIdOffset);
+    /// <c>BusIdOffset</c> is where busid starts inside the location.
+    /// <c>EventsOffset</c> is where plugin_hardware carries wsk_events, or 0
+    /// for a release this SDK does not ask for it
+    /// (<see cref="PluginRequest"/>).</summary>
+    internal sealed record Layout(string Name, int PluginSize, int StopSize, int RowSize, int BusIdOffset, int EventsOffset = 0);
 
     /// <summary>Newest first, which is the order the probe tries them.</summary>
     internal static readonly Layout[] Layouts =
     {
-        new("0.9.8.1", PluginSize: 1124, StopSize: 1108, RowSize: 1132, BusIdOffset: 8),
+        new("0.9.8.1", PluginSize: 1124, StopSize: 1108, RowSize: 1132, BusIdOffset: 8, EventsOffset: 1120),
         new("0.9.8.0", PluginSize: 1120, StopSize: 1104, RowSize: 1128, BusIdOffset: 4),
         new("0.9.7.x", PluginSize: 1100, StopSize: 1104, RowSize: 1108, BusIdOffset: 4),
     };
@@ -306,15 +309,33 @@ internal static partial class VhciClient
     /// error in the last Win32 error.</summary>
     private static bool TryPlugin(IntPtr handle, Layout layout, string host, int port, string busid, out byte[] buf)
     {
-        buf = new byte[layout.PluginSize];
-        BitConverter.GetBytes((uint)layout.PluginSize).CopyTo(buf, 0);
-        WriteLocation(buf, HeaderSize + layout.BusIdOffset, busid, port.ToString(), host);
-        // 0.9.8.x serial and wsk_events stay zero. An empty serial leaves
-        // the device's own serial string in place (wsk_receive.cpp only
-        // substitutes a non-empty one), and wsk_events false keeps the IRP
-        // receive path rather than WSK event callbacks (vhci_ioctl.cpp).
+        buf = PluginRequest(layout, host, port, busid);
         return DeviceIoControl(handle, PLUGIN_HARDWARE_ONCE, buf, (uint)buf.Length,
             buf, (uint)buf.Length, out _, IntPtr.Zero);
+    }
+
+    /// <summary>The bytes of one plugin_hardware request.
+    ///
+    /// <para>0.9.8.1 is asked to receive in the network stack's callbacks
+    /// (wsk_events, wsk_receive_events.cpp). The driver copies the server's
+    /// data there as it arrives, so a report or a sound transfer waits for no
+    /// thread of the driver's, and the driver locks no page of a transfer's
+    /// buffer to receive into it. With the field at zero a system thread at
+    /// the default priority reads into the locked buffer instead
+    /// (wsk_receive_irp.cpp). 0.9.8.0 is not asked: its callbacks take
+    /// messages of up to 4,056 bytes, and a 20 ms microphone transfer has
+    /// 4,208. 0.9.7.x has no such field.</para>
+    ///
+    /// <para>The 0.9.8.x serial stays empty, which leaves the device's own
+    /// serial string in place: the driver substitutes only a serial that is
+    /// not empty (device_ioctl.cpp fill_usb_device_serial).</para></summary>
+    internal static byte[] PluginRequest(Layout layout, string host, int port, string busid)
+    {
+        var buf = new byte[layout.PluginSize];
+        BitConverter.GetBytes((uint)layout.PluginSize).CopyTo(buf, 0);
+        WriteLocation(buf, HeaderSize + layout.BusIdOffset, busid, port.ToString(), host);
+        if (layout.EventsOffset > 0) buf[layout.EventsOffset] = 1;
+        return buf;
     }
 
     /// <summary>Detach the device on a vhci port. portOrZero &lt;= 0

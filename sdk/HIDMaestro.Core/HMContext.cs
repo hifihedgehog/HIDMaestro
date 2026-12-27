@@ -1407,15 +1407,13 @@ public sealed class HMContext : IDisposable
     /// the SDK removes the devices as the process exits.
     ///
     /// <para>A controller's teardown waits for Windows to remove its
-    /// devnodes, and for an Xbox controller bound to xinputhid (an Xbox
-    /// Series controller over Bluetooth) also for that filter to unload,
-    /// which takes the longest. The dispose calls run on parallel threads,
-    /// but every devnode removal holds a machine-wide lock that every
-    /// registration and removal of a program built on this release holds,
-    /// so the removals run one at a time, in this program and across
-    /// programs, and the wall clock is about the sum of the controllers'
-    /// removals rather than the longest one. Another program's create or
-    /// removal waits that long too.</para>
+    /// devnodes. The dispose calls run on parallel threads, but every
+    /// devnode removal holds a machine-wide lock that every registration and
+    /// removal of a program built on this release holds, so the removals run
+    /// one at a time, in this program and across programs, and the wall
+    /// clock is about the sum of the controllers' removals rather than the
+    /// longest one. Another program's create or removal waits that long
+    /// too.</para>
     ///
     /// <para>Called while the process exits, from the program's own
     /// ProcessExit handler, the removals wait for another program's hold of
@@ -1423,9 +1421,8 @@ public sealed class HMContext : IDisposable
     /// exit does. This program's removals queue for the lock one at a time
     /// without counting against it, unless one of them holds the lock longer
     /// than the whole 10 s, which refuses the removal queued behind it as if
-    /// that hold were stuck: an xinputhid controller's removal can take that
-    /// long. Threads that wait together spend the budget once. A controller
-    /// whose removal the budget cuts short keeps its
+    /// that hold were stuck. Threads that wait together spend the budget
+    /// once. A controller whose removal the budget cuts short keeps its
     /// devices, its identity and its entry in the program's record. The
     /// runtime runs ProcessExit handlers one after another in the order they
     /// were added, and the SDK adds its own at the program's first create,

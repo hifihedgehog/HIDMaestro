@@ -9,7 +9,9 @@
 //      surfaces BOTH an audio render endpoint and a capture endpoint
 //      named after the pad, which no UMDF2 profile can produce.
 //   2. HID input flows: SubmitState -> interrupt IN -> ReadFile sees the
-//      report; GET_REPORT(Input) on the control pipe agrees.
+//      report; GET_REPORT(Input) on the control pipe agrees. The driver's
+//      list of imports says it receives in the network stack's callbacks,
+//      as the attach request asks (Program.Receive.cs).
 //   3. HID output flows: HidD_SetOutputReport -> OutputReceived.
 //   4. The Sony feature stub serves HidD_GetFeature(0x05) through the
 //      real stack.
@@ -257,6 +259,7 @@ internal static partial class Program
             Check("HID interface enumerated (VID_054C&PID_0CE6)", hidPath != null, hidPath ?? "not found");
 
             ImportConnectionOwner();
+            ReceiveWay("the create's attach");
 
             MMDevice? render = null, capture = null;
             for (int i = 0; i < 150 && (render == null || capture == null); i++)
@@ -1356,4 +1359,6 @@ internal static partial class Program
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool ReadFile(IntPtr h, byte[] buf, int len, out int read, IntPtr overlapped);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool DeviceIoControl(IntPtr h, uint code, byte[] input, int inputLen, byte[] output, int outputLen, out int written, IntPtr overlapped);
 }
