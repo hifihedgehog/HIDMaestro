@@ -2221,7 +2221,7 @@ public static partial class DeviceManager
     /// until the process ends: releasing it earlier would let another
     /// program register the id while it may still be being removed, during
     /// the rest of this process's exit.</summary>
-    private static void ReleaseOwnerClaim(SafeFileHandle? claim, bool settled)
+    internal static void ReleaseOwnerClaim(SafeFileHandle? claim, bool settled)
     {
         if (claim != null && !settled && KeepUnsettledClaims)
             lock (s_keptClaims) s_keptClaims.Add(claim);
@@ -2285,14 +2285,29 @@ public static partial class DeviceManager
     private static SafeFileHandle? ClaimPhantomOwner(string instanceId, out bool heldElsewhere)
     {
         heldElsewhere = false;
-        string? token = IdentityTokenOf(instanceId);
-        if (token == null && instanceId.StartsWith(@"HID\", StringComparison.OrdinalIgnoreCase))
-        {
-            string[] parts = instanceId.Split('\\');
-            string? parent = parts.Length == 3 ? GetRegistryParentId(@"SYSTEM\CurrentControlSet\Enum\HID", parts[1], parts[2]) : null;
-            if (parent != null) token = IdentityTokenOf(parent);
-        }
-        if (token == null) return null;
+        return OwnerTokenOf(instanceId) is { } token ? ClaimOwner(token, out heldElsewhere) : null;
+    }
+
+    /// <summary>The token of the controller a devnode belongs to: its own,
+    /// or for a HID child its parent's. Null for a name older than identity
+    /// tokens and for a HID child whose parent cannot be found.</summary>
+    internal static string? OwnerTokenOf(string instanceId)
+    {
+        if (IdentityTokenOf(instanceId) is { } own) return own;
+        if (!instanceId.StartsWith(@"HID\", StringComparison.OrdinalIgnoreCase)) return null;
+        string[] parts = instanceId.Split('\\');
+        string? parent = parts.Length == 3 ? GetRegistryParentId(@"SYSTEM\CurrentControlSet\Enum\HID", parts[1], parts[2]) : null;
+        return parent != null ? IdentityTokenOf(parent) : null;
+    }
+
+    /// <summary>The claim of the identity <paramref name="token"/>, taken
+    /// without a wait. Null with <paramref name="heldElsewhere"/> true while
+    /// any program holds it, this one included, and for a default token
+    /// while its index's v1.12.0 owner pipe is held
+    /// (<see cref="ClaimPhantomOwner"/>).</summary>
+    internal static SafeFileHandle? ClaimOwner(string token, out bool heldElsewhere)
+    {
+        heldElsewhere = false;
         if (token.Length == DeviceIdentity.TokenPrefix.Length + 4
             && int.TryParse(token.AsSpan(DeviceIdentity.TokenPrefix.Length), System.Globalization.NumberStyles.None,
                             System.Globalization.CultureInfo.InvariantCulture, out int index)

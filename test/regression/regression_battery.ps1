@@ -3017,7 +3017,8 @@ function Scenario-Json-Parity {
 # before the companion above it, and must not come back beside the next pad.
 # In the last part six pads are created and disposed of twice each while
 # Windows' own events are read: a Dispose removes every device of the pad
-# once and starts none again.
+# once and starts none again. Then three pads are disposed of beside a
+# running pad whose records have the same index, and that pad stays.
 function Scenario-Pnp-Notify {
     Invoke-Probe -Dir 'pnp_notify_check' -Exe 'PnpNotifyCheck.exe' -Arguments 'offline' -Tag 'offline' `
                  -Message 'the removal test or the registration gate answered before a removal was complete (see probe stdout)'
@@ -3030,7 +3031,7 @@ function Scenario-Pnp-Notify {
     Invoke-Probe -Dir 'pnp_notify_check' -Exe 'PnpNotifyCheck.exe' -Arguments 'killed' -Tag 'killed' `
                  -Message 'an Xbox 360 pad of a killed program was taken down in the wrong order, came back or stood in the way of the next one (see probe stdout)' -SkipCodes 2
     Invoke-Probe -Dir 'pnp_notify_check' -Exe 'PnpNotifyCheck.exe' -Arguments 'once' -Tag 'once' `
-                 -Message 'a Dispose removed a device of its pad more than once, or started one again on the way out (see probe stdout)' -SkipCodes 2
+                 -Message 'a Dispose removed a device of its pad more than once, started one again on the way out, or took a device of another pad (see probe stdout)' -SkipCodes 2
 }
 
 # S78: what a build of the SDK carries. The release build must carry the

@@ -544,6 +544,7 @@ internal static class HeldRemoval
         check("no CM_LOCATE_DEVNODE_CANCELREMOVE locate in the held removals", cancels == 0, $"{cancels}");
 
         LeaseChecks(check);
+        OnIndexChecks(check);
         LeftoverChecks(check);
         SoftwareDeviceChecks(check);
         KeptLeaseChecks(check);
@@ -1164,6 +1165,75 @@ internal static class HeldRemoval
     const BindingFlags AnyStatic = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
     const BindingFlags AnyInstance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
 
+    /// <summary>A teardown's walk over the devices whose records have its
+    /// index (DeviceOrchestrator.RemoveOnIndex). A record keeps the index of
+    /// its identity's last life, so it can name a device that a create is
+    /// making for that identity on another index.</summary>
+    static void OnIndexChecks(Action<string, bool, string> check)
+    {
+        const string Own = "HM_FE0000000000C0A1", Other = "HM_FE0000000000C0B2";
+        string[] places = { @"SWD\HIDMAESTRO_VID&045E_PID&028E_VID_045E_PID_028E&IG_00", @"SWD\HIDMAESTRO", @"SWD\HIDMAESTRO_GIP", @"ROOT\VID_045E&PID_028E&IG_00" };
+
+        (bool Gone, int Calls, bool Listed, List<string> Asked, bool HeldDuring, bool Released) Walk(
+            string id, string? own, bool held = false, bool inTree = true, string? pipe = null)
+        {
+            var m = new Machine(holder: false);
+            m.Nodes[id] = new Node { InTree = inTree, Started = inTree };
+            var software = new List<string>();
+            var asked = new List<string>();
+            SafeFileHandle? claim = null;
+            bool during = false;
+            m.DuringDelete = () => during = claim is { IsClosed: false };
+            MachineClaims.CreateClaimHook = name =>
+            {
+                asked.Add(name);
+                return held ? null : claim = new SafeFileHandle(new IntPtr(1), ownsHandle: false);
+            };
+            MachineClaims.IsHeldHook = name => name == pipe;
+            try { Hooked(m, () => { DeviceOrchestrator.RemoveOnIndex(id, own, software, "check"); return 0; }); }
+            finally
+            {
+                MachineClaims.CreateClaimHook = null;
+                MachineClaims.IsHeldHook = null;
+            }
+            return (!m.Nodes[id].InTree, m.Calls.Count, software.Contains(id), asked, during, claim is null or { IsClosed: true });
+        }
+        static bool Soft(string id) => id.StartsWith(@"SWD\", StringComparison.Ordinal);
+        static string Say(IEnumerable<(string Id, (bool Gone, int Calls, bool Listed, List<string> Asked, bool HeldDuring, bool Released) R)> all) =>
+            string.Join("; ", all.Select(x => $"{x.Id}: {(x.R.Gone ? "gone" : "there")}, {x.R.Calls} calls, {(x.R.Listed ? "in" : "not in")} the last look, claims asked [{string.Join(", ", x.R.Asked)}]"));
+        List<(string Id, (bool Gone, int Calls, bool Listed, List<string> Asked, bool HeldDuring, bool Released) R)> Each(
+            string name, string? own, bool held = false, bool inTree = true) =>
+            places.Select(p => $@"{p}\{name}").Select(id => (id, Walk(id, own, held, inTree))).ToList();
+
+        // The own claim is this controller's lease's, so held is what it is.
+        var mine = Each(Own, Own, held: true);
+        check("a teardown's own devices, while its lease holds their identity's claim -> each goes, a software device is looked at once more, and no claim is asked for",
+              mine.All(x => x.R.Gone && x.R.Listed == Soft(x.Id) && x.R.Asked.Count == 0), Say(mine));
+        var taken = Each(Other, Own, held: true);
+        check("devices of another identity with the teardown's index on their records, while a create or a controller holds that identity -> not one call reaches them, and the last look leaves them out",
+              taken.All(x => !x.R.Gone && x.R.Calls == 0 && !x.R.Listed && x.R.Asked.SequenceEqual(new[] { MachineClaims.IdentityPipeName(Other) })), Say(taken));
+        var free = Each(Other, Own);
+        check("the same devices when nobody holds the identity -> each goes under its claim, which is let go after, and the last look leaves them out",
+              free.All(x => x.R.Gone && !x.R.Listed && x.R.Asked.Count == 1 && x.R.Released && (Soft(x.Id) || x.R.HeldDuring)), Say(free));
+        var kept = Each(Other, Own, inTree: false).Where(x => Soft(x.Id)).ToList();
+        check("the kept record of another identity's software device that is not there -> left with no call and no claim, so that identity's next create finds it free",
+              kept.All(x => x.R.Calls == 0 && !x.R.Listed && x.R.Asked.Count == 0), Say(kept));
+        var untold = Each(Other, null, held: true);
+        var older = Each("0000", Own, held: true);
+        check("a teardown that was given no identity, and a device older than identity tokens -> the device goes as before, with no claim asked for",
+              untold.Concat(older).All(x => x.R.Gone && x.R.Listed == Soft(x.Id) && x.R.Asked.Count == 0), Say(untold.Concat(older)));
+
+        // A keyless controller's token names its index, whose v1.12.0 owner
+        // pipe a running program of that version holds.
+        string keyless = DeviceIdentity.ForIndex(3).Token, id3 = $@"SWD\HIDMAESTRO\{keyless}", pipe3 = MachineClaims.LegacyOwnerPipeName(3);
+        var self = Walk(id3, keyless, held: true, pipe: pipe3);
+        var v112 = Walk(id3, Own, pipe: pipe3);
+        var dead = Walk(id3, Own);
+        check("a keyless controller's device -> its own teardown removes it though its index's v1.12.0 owner pipe is held, another's leaves it while the pipe is held and removes it once it is not",
+              self is { Gone: true, Listed: true, Asked.Count: 0 } && v112 is { Gone: false, Calls: 0, Listed: false } && dead is { Gone: true, Listed: false, Released: true },
+              Say(new[] { ("its own", self), ("another's, pipe held", v112), ("another's, pipe free", dead) }));
+    }
+
     /// <summary>A create keeps its lease only for a device it registered and
     /// could not remove, so the record names that device for the next sweep.
     /// A prior life or a rival another program keeps is not its device: the
@@ -1183,6 +1253,8 @@ internal static class HeldRemoval
                 throw new InvalidOperationException($"{Parent} is still there after its removal; refusing to register it");
             },
             id => tornDown = id);
+        check("a failed create's teardown -> it is given the identity of the create's lease, so it knows its own devices",
+              s_teardownToken == DeviceIdentity.ForIndex(15).Token, s_teardownToken ?? "none");
         check("a create refused because another program keeps the identity's prior life (its removal refused) -> the create registered nothing, and its lease goes back",
               a.Released && prior.Left == 1 && tornDown == null && a.Thrown is InvalidOperationException,
               $"lease {(a.Released ? "given back" : "kept")}, the prior life's removal left {prior.Left}, teardown of {tornDown ?? "nothing"}, {a.Thrown?.GetType().Name}");
@@ -1708,6 +1780,10 @@ internal static class HeldRemoval
               there is { Back: false, Released: false } && alive is { Back: false, Released: false }, $"still there: {there}; not disposed: {alive}");
     }
 
+    /// <summary>The identity token the last create of
+    /// <see cref="CreateLease"/> gave its teardown.</summary>
+    static string? s_teardownToken;
+
     /// <summary>HMContext.CreateUnderLease with its machine steps replaced,
     /// as usbip_e2e_check's offline create case replaces them: a lease on a
     /// probe index that holds no machine claim and wrote no record,
@@ -1731,7 +1807,11 @@ internal static class HeldRemoval
         {
             acquire.SetValue(null, (Func<int, string?, string, string, ControllerLease>)((slot, key, backend, id) => lease = OfflineLease(15, leftover)));
             setupField.SetValue(null, (Func<int, ControllerProfile, DeviceIdentity?, Action<string>?, string?>)((i, p, identity, created) => setup(created)));
-            teardownField.SetValue(null, (Action<int, string?>)((i, instanceId) => teardown(instanceId)));
+            teardownField.SetValue(null, (Action<int, string?, string?>)((i, instanceId, ownToken) =>
+            {
+                s_teardownToken = ownToken;
+                teardown(instanceId);
+            }));
             var context = (HMContext)RuntimeHelpers.GetUninitializedObject(typeof(HMContext));
             try { var profile = Profile(kind); create.Invoke(context, new object?[] { 0, profile, profile, null, HMBackend.Umdf2 }); }
             catch (TargetInvocationException e) { thrown = e.InnerException; }

@@ -358,7 +358,7 @@ internal static partial class Program
                 SharedMemoryIO.MarkOutputStart(i);
                 return null;
             }));
-            teardown.SetValue(null, (Action<int, string?>)((i, instanceId) =>
+            teardown.SetValue(null, (Action<int, string?, string?>)((i, instanceId, ownToken) =>
             {
                 teardowns++;
                 SharedMemoryIO.DestroyController(i);

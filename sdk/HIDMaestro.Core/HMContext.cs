@@ -942,7 +942,7 @@ public sealed class HMContext : IDisposable
     /// device. The SDK's own steps, and no hook, outside the probe.</summary>
     internal static Func<int, string?, string, string, Internal.ControllerLease> AcquireLease = Internal.ControllerLease.Acquire;
     internal static Func<int, ControllerProfile, DeviceIdentity?, Action<string>?, string?> SetupDevices = Internal.DeviceOrchestrator.SetupController;
-    internal static Action<int, string?> TeardownDevices = Internal.DeviceOrchestrator.TeardownController;
+    internal static Action<int, string?, string?> TeardownDevices = Internal.DeviceOrchestrator.TeardownController;
     internal static Action<HMController>? AfterControllerBuilt;
 
     private HMController CreateUnderLease(int slot, HMProfile profile, HMProfile presented, string? identityKey, HMBackend backend)
@@ -1034,7 +1034,7 @@ public sealed class HMContext : IDisposable
                 // The devices go before the lease below gives their index
                 // and identity back to the machine.
                 long left = Internal.DeviceManager.RemovalsLeftHere;
-                try { TeardownDevices(lease.TransportIndex, instanceId); } catch { }
+                try { TeardownDevices(lease.TransportIndex, instanceId, lease.Identity.Token); } catch { }
                 // A create cut short by the exit's bound on the PnP lock keeps
                 // its lease, as a dispose does, so the record names what it
                 // made for the next sweep. So does one whose own device another
@@ -1338,7 +1338,7 @@ public sealed class HMContext : IDisposable
             try
             {
                 Internal.DeviceOrchestrator.TeardownController(
-                    controller.Index, controller.InstanceId, skipOrphanSweep: _batchDisposing);
+                    controller.Index, controller.InstanceId, controller.Lease?.Identity.Token, skipOrphanSweep: _batchDisposing);
             }
             finally
             {

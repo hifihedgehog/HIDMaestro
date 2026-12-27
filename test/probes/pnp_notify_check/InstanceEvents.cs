@@ -68,6 +68,13 @@ internal sealed class InstanceEvents : IDisposable
         lock (_events) _lines.Add((_clock.Elapsed.TotalMilliseconds, line));
     }
 
+    /// <summary>The library's lines since the last clear with
+    /// <paramref name="part"/> in them.</summary>
+    internal List<string> Lines(string part)
+    {
+        lock (_events) return _lines.Where(l => l.Line.Contains(part, StringComparison.OrdinalIgnoreCase)).Select(l => l.Line.Trim()).ToList();
+    }
+
     /// <summary>Everything since the last clear, for a case that failed: the
     /// library's lines, and the events of the devices and interfaces with
     /// <paramref name="token"/> or <paramref name="prefix"/> in their

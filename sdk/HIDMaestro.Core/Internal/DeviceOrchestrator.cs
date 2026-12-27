@@ -2385,6 +2385,53 @@ internal static partial class DeviceOrchestrator
         (plan.WgiOnCompanion ? profile.HidDeviceDescription : null)
         ?? profile.DeviceDescription ?? profile.ProductString ?? "Controller";
 
+    /// <summary>Removes a device whose record has the index of the
+    /// controller being torn down, and adds a software device to
+    /// <paramref name="software"/> for the last look. A software device's
+    /// record outlives its close with the index in it, and its create writes
+    /// the new one only once the device exists. So the record of an identity
+    /// that had this index before can name it while a create, in this program
+    /// or another, brings that identity back on a different index. Through
+    /// 2.4.3 the teardown closed that controller's device.
+    ///
+    /// <para>A device of an identity other than <paramref name="ownToken"/>
+    /// goes only under that identity's claim, which a create holds from
+    /// before its first device to its controller's end. While anyone holds
+    /// it, the device stays. The own identity is never asked about, since its
+    /// claim is this controller's lease's. When the teardown was given no
+    /// token, or the device has none, the device goes.</para></summary>
+    internal static void RemoveOnIndex(string candidate, string? ownToken, List<string> software, string walk)
+    {
+        var sw = Stopwatch.StartNew();
+        bool removed = false;
+        Microsoft.Win32.SafeHandles.SafeFileHandle? claim = null;
+        try
+        {
+            if (ownToken != null && DeviceManager.OwnerTokenOf(candidate) is { } token
+                && !token.Equals(ownToken, StringComparison.OrdinalIgnoreCase))
+            {
+                // The record of a software device that is not there. There is
+                // nothing to close, and its identity's next create finds the
+                // claim free.
+                if (DeviceManager.KeepsRecord(candidate) && !DeviceManager.InTree(candidate)) return;
+                claim = DeviceManager.ClaimOwner(token, out bool heldElsewhere);
+                if (heldElsewhere)
+                {
+                    LogDiag($"    {walk}: {candidate} has this index on its record and belongs to another controller, so it stays");
+                    return;
+                }
+            }
+            else if (DeviceManager.KeepsRecord(candidate)) software.Add(candidate);
+            // The same 120 s as the parent's removal in the teardown: on a
+            // slow machine the whole cascade must end before the gate lets
+            // the next SetupController on.
+            removed = DeviceManager.RemoveDevice(candidate, timeoutMs: 120_000, forceFallbacks: true);
+        }
+        catch (Exception ex) { LogDiag($"    {walk} EXCEPTION ({candidate}): {ex.Message}"); }
+        finally { DeviceManager.ReleaseOwnerClaim(claim, settled: removed); }
+        LogDiag($"    {walk} RemoveDevice({candidate}) returned {removed} after {sw.ElapsedMilliseconds}ms");
+    }
+
     /// <summary>A teardown's last look at the software devices of its
     /// controller. A software device leaves by its close, which hmswd.exe
     /// makes, and a helper that fails leaves the device in the tree with no
@@ -3217,14 +3264,18 @@ internal static partial class DeviceOrchestrator
     //  TeardownController
     // ════════════════════════════════════════════════════════════════════
 
-    public static void TeardownController(int controllerIndex, string? instanceId)
-        => TeardownController(controllerIndex, instanceId, skipOrphanSweep: false);
+    public static void TeardownController(int controllerIndex, string? instanceId, string? ownToken)
+        => TeardownController(controllerIndex, instanceId, ownToken, skipOrphanSweep: false);
 
     /// <summary>Internal overload used by HMContext.Dispose's parallel batch
     /// teardown to skip the system-wide HID orphan sweep on every controller.
     /// The sweep is idempotent but expensive: running it once at the end of
-    /// the batch (instead of N times concurrently) is a clean win.</summary>
-    internal static void TeardownController(int controllerIndex, string? instanceId, bool skipOrphanSweep)
+    /// the batch (instead of N times concurrently) is a clean win.
+    /// <paramref name="ownToken"/> is the controller's identity token, by
+    /// which the walks below tell its devices from another controller's
+    /// (<see cref="RemoveOnIndex"/>). Null takes every device on the index
+    /// for its own.</summary>
+    internal static void TeardownController(int controllerIndex, string? instanceId, string? ownToken, bool skipOrphanSweep)
     {
         var totalSw = Stopwatch.StartNew();
         LogDiag($">>> TEARDOWN ENTER ctrl={controllerIndex} instanceId={instanceId ?? "(null)"}");
@@ -3412,18 +3463,7 @@ internal static partial class DeviceOrchestrator
                         string candidate = $@"{enumRoot}\{sub}\{instName}";
                         using var dp = vidKey.OpenSubKey($@"{instName}\Device Parameters");
                         if (dp?.GetValue("ControllerIndex") is int ci && ci == controllerIndex)
-                        {
-                            // 120s timeout: the same generous budget as the
-                            // primary parent removal above: full
-                            // cascade-complete on slow machines must not
-                            // race the gate.
-                            if (enumRoot == "SWD") software.Add(candidate);
-                            var igSw = Stopwatch.StartNew();
-                            bool igRemoved = false;
-                            try { igRemoved = DeviceManager.RemoveDevice(candidate, timeoutMs: 120_000, forceFallbacks: true); }
-                            catch (Exception ex) { LogDiag($"    IG_00 sweep EXCEPTION ({candidate}): {ex.Message}"); }
-                            LogDiag($"    IG_00 sweep RemoveDevice({candidate}) returned {igRemoved} after {igSw.ElapsedMilliseconds}ms");
-                        }
+                            RemoveOnIndex(candidate, ownToken, software, "IG_00 sweep");
                     }
                 }
             }
@@ -3451,18 +3491,7 @@ internal static partial class DeviceOrchestrator
                     string candidate = $@"{enumRoot}\HIDMAESTRO\{inst}";
                     using var dp = hmEnum.OpenSubKey($@"{inst}\Device Parameters");
                     if (dp?.GetValue("ControllerIndex") is int ci && ci == controllerIndex)
-                    {
-                        // 120s timeout: the same budget again, so SwDevice-
-                        // managed XUSB companions on slow machines have
-                        // time to fully cascade before the gate signals
-                        // SetupController to proceed.
-                        if (enumRoot == "SWD") software.Add(candidate);
-                        var sweepSw = Stopwatch.StartNew();
-                        bool sweepRemoved = false;
-                        try { sweepRemoved = DeviceManager.RemoveDevice(candidate, timeoutMs: 120_000, forceFallbacks: true); }
-                        catch (Exception ex) { LogDiag($"    HIDMAESTRO sweep EXCEPTION ({candidate}): {ex.Message}"); }
-                        LogDiag($"    HIDMAESTRO sweep RemoveDevice({candidate}) returned {sweepRemoved} after {sweepSw.ElapsedMilliseconds}ms");
-                    }
+                        RemoveOnIndex(candidate, ownToken, software, "HIDMAESTRO sweep");
                 }
             }
             catch { }
@@ -3476,11 +3505,8 @@ internal static partial class DeviceOrchestrator
             foreach (string inst in above?.GetSubKeyNames() ?? Array.Empty<string>())
             {
                 using var dp = above!.OpenSubKey($@"{inst}\Device Parameters");
-                if (dp?.GetValue("ControllerIndex") is not int ci || ci != controllerIndex) continue;
-                string candidate = $@"SWD\{PresentationPlan.GipParentEnumerator}\{inst}";
-                software.Add(candidate);
-                try { DeviceManager.RemoveDevice(candidate, timeoutMs: 120_000, forceFallbacks: true); }
-                catch (Exception ex) { LogDiag($"    RemoveDevice EXCEPTION ({candidate}): {ex.Message}"); }
+                if (dp?.GetValue("ControllerIndex") is int ci && ci == controllerIndex)
+                    RemoveOnIndex($@"SWD\{PresentationPlan.GipParentEnumerator}\{inst}", ownToken, software, "HIDMAESTRO_GIP sweep");
             }
         }
         catch { }

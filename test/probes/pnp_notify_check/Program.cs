@@ -51,7 +51,8 @@
 // program that holds an Xbox 360 pad, takes its devices down and makes the
 // next pad of its identity, watched for so many milliseconds (Killed.cs,
 // elevated). "once [rounds] [profile or all] [hmswd.exe]" counts how often
-// each device of a pad goes and comes at its Dispose (Once.cs, elevated).
+// each device of a pad goes and comes at its Dispose, and "once index" makes
+// Disposes beside a pad whose records have the same index (Once.cs, elevated).
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
