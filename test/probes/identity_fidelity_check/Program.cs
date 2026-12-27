@@ -511,11 +511,12 @@ internal static class Program
 
     /// <summary>A HID device whose profile names none keeps the name Windows
     /// gives it, the one Windows.Gaming.Input shows. Releases before 2.4.4
-    /// wrote the product's name as its friendly name and its description,
-    /// and a record of such a device can be there when this release makes it
-    /// again. So the names are written here as those releases wrote them,
-    /// and a naming pass has to give Windows' own back. A friendly name of
-    /// another program's stays.</summary>
+    /// wrote the device node's name as its friendly name and its
+    /// description, and a record of such a device can be there when this
+    /// release makes it again, with the friendly name alone where Windows
+    /// installed the driver after the write. So the names are written here
+    /// as those releases left them, and a naming pass has to give Windows'
+    /// own back. A friendly name of another program's stays.</summary>
     static void HidDeviceNames(HMContext ctx)
     {
         var p = ctx.GetProfile(NamesOf)!;
@@ -536,6 +537,15 @@ internal static class Program
         var back = Nodes.Names(hid);
         Check($"{p.Id}: a naming pass takes that name away and gives the driver's description back",
               back.Friendly == null && back.Bus == null && back.Description != null && back.Description == back.Driver, back.ToString());
+
+        string node = Nodes.Names(c.InstanceId!).Friendly ?? "";
+        Nodes.SetFriendlyName(hid, node);
+        var alone = Nodes.Names(hid);
+        ctx.FinalizeNames();
+        var gone = Nodes.Names(hid);
+        Check($"{p.Id}: a naming pass takes the device node's name away where it is the friendly name alone",
+              node.Length > 0 && alone.Friendly == node && alone.Description == back.Description && gone.Friendly == null && gone.Description == back.Description,
+              $"before {alone}, after {gone}");
 
         Nodes.SetFriendlyName(hid, "Name of another program");
         ctx.FinalizeNames();

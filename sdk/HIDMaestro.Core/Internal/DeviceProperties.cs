@@ -83,7 +83,7 @@ internal static partial class DeviceProperties
 
         if (CM_Get_Child(out uint childInst, devInst, 0) == 0)
         {
-            if (hidDescription == null) { NameHidDevice(childInst, null); return; }
+            if (hidDescription == null) { NameHidDevice(childInst, null, description); return; }
             byte[] hidBytes = Encoding.Unicode.GetBytes(hidDescription + "\0");
             CM_Set_DevNode_PropertyW(childInst, ref DEVPKEY_BusReportedDeviceDesc,
                 DEVPROP_TYPE_STRING, hidBytes, (uint)hidBytes.Length, 0);
@@ -108,7 +108,7 @@ internal static partial class DeviceProperties
 
         if (CM_Get_Child(out uint childInst, devInst, 0) == 0)
         {
-            if (hidName == null) { NameHidDevice(childInst, null); return true; }
+            if (hidName == null) { NameHidDevice(childInst, null, name); return true; }
             byte[] hidBytes = Encoding.Unicode.GetBytes(hidName + "\0");
             CM_Set_DevNode_PropertyW(childInst, ref DEVPKEY_FriendlyName,
                 DEVPROP_TYPE_STRING, hidBytes, (uint)hidBytes.Length, 0);
@@ -144,7 +144,7 @@ internal static partial class DeviceProperties
 
         // HID child (if any): the same triple, with the HID device's name
         if (CM_Get_Child(out uint childInst, devInst, 0) == 0)
-            NameHidDevice(childInst, hidName);
+            NameHidDevice(childInst, hidName, name);
         return true;
     }
 
@@ -155,14 +155,18 @@ internal static partial class DeviceProperties
     /// INF that binds it ("HID-compliant game controller" from input.inf),
     /// and no friendly name. Read on the HID devices of the development
     /// laptop, 2026-12-27. Windows.Gaming.Input shows that description as
-    /// the controller's name, for a real pad and for a USB/IP one. Releases
-    /// before 2.4.4 wrote the product's name as its friendly name and as its
-    /// description, so a HID device with one text in both gets Windows' own
-    /// back. Any other is left alone, so a friendly name that another
-    /// program's INF gave stays. The bus-reported description is no mark of
-    /// those releases: Windows refuses that write with CR_ACCESS_DENIED
-    /// (read on build 26200).</para></summary>
-    private static void NameHidDevice(uint inst, string? hidName)
+    /// the controller's name, for a real pad and for a USB/IP one.</para>
+    ///
+    /// <para>Releases before 2.4.4 wrote the device node's name
+    /// (<paramref name="nodeName"/>) as its friendly name and as its
+    /// description, and an install of its driver after that put the INF's
+    /// description back. So a friendly name goes, and the driver's
+    /// description comes back, where either is the node's name or both are
+    /// one text. Anything else stays, a friendly name that another program's
+    /// INF gave among it. The bus-reported description is no mark of those
+    /// releases: Windows refuses that write with CR_ACCESS_DENIED (read on
+    /// build 26200).</para></summary>
+    private static void NameHidDevice(uint inst, string? hidName, string nodeName)
     {
         if (hidName != null)
         {
@@ -172,11 +176,14 @@ internal static partial class DeviceProperties
             Set(ref DEVPKEY_DeviceDesc, bytes);
             return;
         }
-        string? friendly = ReadString(inst, ref DEVPKEY_FriendlyName);
-        if (string.IsNullOrEmpty(friendly) || friendly != ReadString(inst, ref DEVPKEY_DeviceDesc)) return;
-        CM_Set_DevNode_PropertyW(inst, ref DEVPKEY_FriendlyName, DEVPROP_TYPE_EMPTY, null, 0, 0);
-        CM_Set_DevNode_PropertyW(inst, ref DEVPKEY_BusReportedDeviceDesc, DEVPROP_TYPE_EMPTY, null, 0, 0);
-        if (ReadString(inst, ref DEVPKEY_DriverDesc) is { Length: > 0 } driver && driver != friendly)
+        string? friendly = ReadString(inst, ref DEVPKEY_FriendlyName), description = ReadString(inst, ref DEVPKEY_DeviceDesc);
+        if (friendly is { Length: > 0 } && (friendly == description || friendly == nodeName))
+        {
+            CM_Set_DevNode_PropertyW(inst, ref DEVPKEY_FriendlyName, DEVPROP_TYPE_EMPTY, null, 0, 0);
+            CM_Set_DevNode_PropertyW(inst, ref DEVPKEY_BusReportedDeviceDesc, DEVPROP_TYPE_EMPTY, null, 0, 0);
+        }
+        if (description is { Length: > 0 } && (description == friendly || description == nodeName) &&
+            ReadString(inst, ref DEVPKEY_DriverDesc) is { Length: > 0 } driver && driver != description)
             Set(ref DEVPKEY_DeviceDesc, Encoding.Unicode.GetBytes(driver + "\0"));
 
         void Set(ref DEVPROPKEY key, byte[] value) =>
@@ -254,7 +261,7 @@ internal static partial class DeviceProperties
                         CM_Set_DevNode_PropertyW(devInst, ref DEVPKEY_DeviceDesc,
                             DEVPROP_TYPE_STRING, strBytes, (uint)strBytes.Length, 0);
                         if (CM_Get_Child(out uint childInst, devInst, 0) == 0)
-                            NameHidDevice(childInst, hidName);
+                            NameHidDevice(childInst, hidName, name);
                     }
                 }
             }
@@ -330,7 +337,7 @@ internal static partial class DeviceProperties
                     if (CM_Get_Child(out uint child, devInst, 0) == 0)
                     {
                         uint cur = child;
-                        do { NameHidDevice(cur, hidName); }
+                        do { NameHidDevice(cur, hidName, name); }
                         while (CM_Get_Sibling(out cur, cur, 0) == 0);
                     }
                 }
