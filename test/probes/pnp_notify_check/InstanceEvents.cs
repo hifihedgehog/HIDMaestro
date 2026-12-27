@@ -47,6 +47,22 @@ internal sealed class InstanceEvents : IDisposable
         _clock.Restart();
     }
 
+    /// <summary>Clears the events, and gives the interfaces of the pad with
+    /// <paramref name="token"/> and <paramref name="prefix"/> that were there
+    /// at that moment, of those that arrived since the clear before.</summary>
+    internal HashSet<string> Clear(string token, string prefix)
+    {
+        lock (_events)
+        {
+            var there = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var e in _events.Where(e => IsOf(e.Id, token, prefix)))
+                if (e.Action == Arrived) there.Add(e.Id);
+                else if (e.Action == Left) there.Remove(e.Id);
+            Clear();
+            return there;
+        }
+    }
+
     internal void Say(string line)
     {
         lock (_events) _lines.Add((_clock.Elapsed.TotalMilliseconds, line));
@@ -87,6 +103,20 @@ internal sealed class InstanceEvents : IDisposable
     internal List<string> Interfaces(int action, string token, string prefix)
     {
         lock (_events) return _events.Where(e => e.Action == action && IsOf(e.Id, token, prefix)).Select(e => e.Id).ToList();
+    }
+
+    /// <summary>The interfaces of the pad that arrived again since the last
+    /// clear: they were <paramref name="there"/> at the clear, or had left
+    /// since.</summary>
+    internal List<string> CameBack(HashSet<string> there, string token, string prefix)
+    {
+        var known = new HashSet<string>(there, StringComparer.OrdinalIgnoreCase);
+        var back = new List<string>();
+        lock (_events)
+            foreach (var e in _events.Where(e => IsOf(e.Id, token, prefix)))
+                if (e.Action == Left) known.Add(e.Id);
+                else if (e.Action == Arrived && known.Contains(e.Id)) back.Add(e.Id);
+        return back;
     }
 
     /// <summary>The device's events since the last clear, in order.</summary>

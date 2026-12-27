@@ -14,7 +14,10 @@
 // DualShock 4 over USB, over Bluetooth and without a product string, whose
 // device has no description. Windows' own events are read from before the
 // Dispose until the last device is gone. In them each device is removed
-// once, none is enumerated or started, and no interface of the pad arrives.
+// once, none is enumerated or started, and no interface of the pad arrives
+// again. An interface that arrives for the first time is none of the
+// device's own: Windows' GameInput service adds one to every pad a moment
+// after the pad has started, and that moment can fall into the Dispose.
 //
 // "once 10" makes ten rounds of each pad in place of two. A word after it is
 // a profile, or the start of the names of several, that takes the place of
@@ -91,8 +94,10 @@ internal static class Once
         var again = new List<string>();
         var arrived = new List<string>();
         var times = new List<double>();
+        int late = 0;
         for (int round = 1; round <= rounds; round++)
         {
+            events.Clear();
             HMController c;
             try { c = ctx.CreateController(profile, key); }
             catch (Exception ex)
@@ -106,7 +111,7 @@ internal static class Once
                 .Concat(Veto.Children(parent)).Where(DeviceManager.IsPresent).ToList();
             bool started = devices.Count > 1 && devices.All(Veto.WaitStarted);
 
-            events.Clear();
+            var there = events.Clear(token, prefix);
             var sw = Stopwatch.StartNew();
             SwdDeviceFactory.HelperPathForTest = helper;
             try { c.Dispose(); }
@@ -122,13 +127,15 @@ internal static class Once
             foreach (string d in devices)
                 if (events.Count(d, InstanceEvents.Removed) != 1 || events.Count(d, InstanceEvents.Enumerated) + events.Count(d, InstanceEvents.Started) > 0 || DeviceManager.IsPresent(d))
                     again.Add($"round {round}, {d}: {events.Of(d)}{(DeviceManager.IsPresent(d) ? ", still there" : "")}");
-            arrived.AddRange(events.Interfaces(InstanceEvents.Arrived, token, prefix).Select(i => $"round {round}, {i}"));
+            var back = events.CameBack(there, token, prefix);
+            arrived.AddRange(back.Select(i => $"round {round}, {i}"));
+            late += events.Interfaces(InstanceEvents.Arrived, token, prefix).Count - back.Count;
             if (before == 0 && again.Count + arrived.Count > 0) events.Print(token, prefix);
         }
         times.Sort();
         Check($"{profileId}: its Dispose removes each device once and starts none again", again.Count == 0,
               $"{devices.Count} devices, {rounds} rounds, Dispose {times[times.Count / 2]:0} ms (median, {times[0]:0} to {times[^1]:0}){string.Concat(again.Select(a => " | " + a))}");
-        Check($"{profileId}: no interface of it arrives during its Dispose", arrived.Count == 0,
-              arrived.Count == 0 ? $"{events.Interfaces(InstanceEvents.Left, token, prefix).Count} left in the last round" : string.Join(" | ", arrived));
+        Check($"{profileId}: no interface of it arrives again during its Dispose", arrived.Count == 0,
+              arrived.Count == 0 ? $"{events.Interfaces(InstanceEvents.Left, token, prefix).Count} left in the last round, {late} arrived for the first time in {rounds} rounds" : string.Join(" | ", arrived));
     }
 }
