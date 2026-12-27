@@ -97,9 +97,64 @@ public sealed partial class HMController : IDisposable
     internal HMProfile Presented { get; }
 
     // Indexed by a raw frame's length: true for a length only Profile's own
-    // form takes, when the device presents another form. Built once at
+    // form takes, when a USB/IP device presents another form. Built once at
     // create. Null otherwise, which is every other controller.
     private readonly bool[]? _otherFormRaw;
+
+    // On the UMDF2 backend, for a device that presents another form than its
+    // profile: the profile's own format and the length of a raw frame in it
+    // (SubmitOwnFormat).
+    private readonly HidReportBuilder? _ownFormat;
+    private readonly int _ownFrameLength;
+    [ThreadStatic] private static Dictionary<HMAxis, float>? t_ownAxes;
+
+    /// <summary>A raw frame in the profile's own format, on a UMDF2 device
+    /// that presents another form: the state it holds, sent in the
+    /// form's.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private void SubmitOwnFormat(ReadOnlySpan<byte> report)
+    {
+        var state = _ownFormat!.ReadState(report, t_ownAxes ??= new());
+        SubmitState(in state);
+    }
+
+    // The range HatRaw counts in: the hat of the profile the consumer fills
+    // the state for, or eight directions from 0. _hatRawIsAngle: that number
+    // means nothing to the encoders, which take 0 to 7, or to the presented
+    // form's hat field, which counts in another range, so they get the angle
+    // it stands for.
+    private readonly int _hatFirst, _hatLast = 7;
+    private readonly bool _hatRawIsAngle;
+
+    /// <summary>Whether a state gives its D-pad in one of the three finer
+    /// ways.</summary>
+    internal static bool GivesFineHat(in HMGamepadState state) =>
+        state.HatDegrees.HasValue || state.HatHundredths.HasValue || state.HatRaw.HasValue;
+
+    /// <summary><paramref name="state"/> with the direction HatDegrees,
+    /// HatHundredths or HatRaw gives in Hat as well. A descriptor's hat field
+    /// and a codec field marked <c>"dpad": "resolved"</c> read all four, and
+    /// every other encoder, the XUSB companion's among them, reads Hat alone.
+    /// HatRaw becomes the angle it stands for where its number would be read
+    /// in another range than the profile's.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    internal HMGamepadState WithHat(in HMGamepadState state)
+    {
+        var s = state;
+        if (s is { HatDegrees: null, HatHundredths: { } hundredths })
+        {
+            // Cut off, not rounded, as the descriptor's hat field takes it.
+            s.Hat = (HMHat)(((hundredths % 36000) + 36000) % 36000 * 8 / 36000 + 1);
+            return s;
+        }
+        if (_hatRawIsAngle && s is { HatDegrees: null, HatRaw: { } raw })
+        {
+            s.HatDegrees = (Math.Clamp((int)raw, _hatFirst, _hatLast) - _hatFirst) * 360f / (_hatLast - _hatFirst + 1);
+            s.HatRaw = null;
+        }
+        s.Hat = VendorBlobCodec.OctantOf(in s);
+        return s;
+    }
 
     /// <summary>The raw-frame lengths <paramref name="own"/>'s form takes
     /// and <paramref name="presented"/>'s does not: the data-lane report
@@ -754,7 +809,13 @@ public sealed partial class HMController : IDisposable
         IdentityKey = identityKey ?? Internal.DeviceIdentity.DefaultKey(index);
         Profile = profile;
         Presented = presented;
-        if (!ReferenceEquals(presented, profile)) _otherFormRaw = OtherFormRawLengths(profile.Inner, presented.Inner);
+        if (!ReferenceEquals(presented, profile) && usbipHandle == null && profile.Inner.HasDescriptor)
+        {
+            var (id, bytes, _) = Internal.DeviceOrchestrator.DriverInputReport(profile.Inner);
+            _ownFormat = profile.Inner.GetOrBuildReportBuilder();
+            _ownFrameLength = id == 0 ? bytes : bytes - 1;
+        }
+        else if (!ReferenceEquals(presented, profile)) _otherFormRaw = OtherFormRawLengths(profile.Inner, presented.Inner);
         UsbipHandle = usbipHandle;
         if (usbipHandle?.Device.Audio != null)
             UsbAudio = new HMUsbAudio(presented.Inner, usbipHandle.Device);
@@ -765,6 +826,12 @@ public sealed partial class HMController : IDisposable
         // re-parsing the descriptor on every ctor.
         _reportBuilder = presented.Inner.GetOrBuildReportBuilder();
         _reportBuffer = new byte[_reportBuilder.InputReportByteSize];
+        // HatRaw is a number in the range of the profile the consumer fills
+        // the state for.
+        if (profile.Inner.HasDescriptor && profile.Inner.GetOrBuildReportBuilder().HatSwitch is { } ownHat)
+            (_hatFirst, _hatLast) = (ownHat.LogicalMin, ownHat.LogicalMax);
+        _hatRawIsAngle = (_hatFirst, _hatLast) != (0, 7)
+            || _reportBuilder.HatSwitch is { } sent && (sent.LogicalMin, sent.LogicalMax) != (_hatFirst, _hatLast);
         // A USB/IP device built from the descriptor sends the report a pad
         // carries its Guide button in, when the descriptor declares one
         // outside the layout report.
@@ -1272,6 +1339,13 @@ public sealed partial class HMController : IDisposable
     /// _submitLock.</summary>
     private long SubmitStateCore(in HMGamepadState state, bool timed = false)
     {
+        if (!GivesFineHat(in state)) return EncodeStateLocked(in state, timed);
+        var whole = WithHat(in state);
+        return EncodeStateLocked(in whole, timed);
+    }
+
+    private long EncodeStateLocked(in HMGamepadState state, bool timed)
+    {
         long startTicks = timed ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
 
         // The arm flag is read once a frame, here: the output reader sets it
@@ -1736,8 +1810,10 @@ public sealed partial class HMController : IDisposable
     ///
     /// <para>A pad whose device has another form than its profile, such as
     /// the five Bluetooth Xbox profiles, takes the raw frames of that form,
-    /// which <see cref="HMProfile.FormOn"/> gives. A frame of a length only
-    /// the profile's own form has throws
+    /// which <see cref="HMProfile.FormOn"/> gives. On the UMDF2 backend it
+    /// takes a frame in the profile's own format as well, told by its length,
+    /// and sends the state it holds in the form's. On the USB/IP backend a
+    /// frame of a length only the profile's own form has throws
     /// <see cref="ArgumentException"/>.</para>
     ///
     /// <para>Tip: use <see cref="HMProfile.InputReportSize"/> and
@@ -1768,6 +1844,11 @@ public sealed partial class HMController : IDisposable
     public void SubmitRawReport(ReadOnlySpan<byte> report)
     {
         ThrowIfDisposed();
+        if (_ownFormat != null && report.Length == _ownFrameLength)
+        {
+            SubmitOwnFormat(report);
+            return;
+        }
         if (_rawFrameLength != 0 && report.Length != _rawFrameLength) ThrowRawFrameLength(report.Length);
         if (_otherFormRaw is { } other && (uint)report.Length < (uint)other.Length && other[report.Length]) ThrowIfOtherForm(report.Length);
         if (_stateBlockSpec != null && SubmitRawStateBlock(report)) return;
@@ -1918,6 +1999,11 @@ public sealed partial class HMController : IDisposable
     public void SubmitRawExtendedReport(ReadOnlySpan<byte> report)
     {
         ThrowIfDisposed();
+        if (_ownFormat != null && report.Length == _ownFrameLength)
+        {
+            SubmitOwnFormat(report);
+            return;
+        }
         if (_rawFrameLength != 0 && report.Length != _rawFrameLength) ThrowRawFrameLength(report.Length);
         if (_otherFormRaw is { } other && (uint)report.Length < (uint)other.Length && other[report.Length]) ThrowIfOtherForm(report.Length);
         if (_stateBlockSpec != null && SubmitRawStateBlock(report)) return;

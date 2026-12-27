@@ -261,7 +261,12 @@ public sealed class HMPortSet : IReadOnlyList<HMPort>
             _controller.ThrowIfDisposedInternal();
             _controller.ResolveSlots(in state, out float lx, out float ly, out float rx,
                                      out float ry, out float lt, out float rt);
-            SubmitLocked(port, in state, direct: true, lx, ly, rx, ry, lt, rt);
+            if (HMController.GivesFineHat(in state))
+            {
+                var whole = _controller.WithHat(in state);
+                SubmitLocked(port, in whole, direct: true, lx, ly, rx, ry, lt, rt);
+            }
+            else SubmitLocked(port, in state, direct: true, lx, ly, rx, ry, lt, rt);
         }
         if (latency != null)
             latency((System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1_000_000L / System.Diagnostics.Stopwatch.Frequency);

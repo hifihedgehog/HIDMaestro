@@ -477,6 +477,64 @@ public sealed class ControllerProfile
         return _bluetoothHidForm = p;
     }
 
+    /// <summary>The report format of the pad a copy made in code was made
+    /// from, when xinputhid reads that one: its descriptor and maps. Null
+    /// for every other profile. <see cref="XinputhidForm"/> takes
+    /// it.</summary>
+    [JsonIgnore]
+    internal (string Descriptor, int[]? ButtonMap, Dictionary<string, string>? AxisMap)? CopiedFormat { get; set; }
+
+    /// <summary>This profile's own format, or the one of the pad it was
+    /// copied from, whichever xinputhid reads.</summary>
+    internal (string Descriptor, int[]? ButtonMap, Dictionary<string, string>? AxisMap)? FormatForXinputhid() =>
+        HasDescriptor && XinputhidLayout.Reads(GetOrBuildReportBuilder()) ? (Descriptor!, ButtonMap, AxisMap) : CopiedFormat;
+
+    /// <summary>True when xinputhid would sit on this profile's HID device
+    /// on the UMDF2 backend and cannot read the profile's own descriptor
+    /// (<see cref="XinputhidLayout"/>). The device then takes a format it
+    /// reads, and a program's states and raw frames are carried over to
+    /// it.</summary>
+    [JsonIgnore]
+    internal bool PresentsXinputhidForm =>
+        HasDescriptor && !RequiresUsbipBackend && ExtendedReport == null && StateBlock == null && !PresentsBluetoothHidOnUmdf2
+        && XInputPresentation.Resolve(this).Xinputhid && !XinputhidLayout.Reads(GetOrBuildReportBuilder());
+
+    private ControllerProfile? _xinputhidForm;
+
+    /// <summary>The profile a device of this profile runs on the UMDF2
+    /// backend when <see cref="PresentsXinputhidForm"/> says so: a copy with
+    /// the format of the pad it was copied from, or the one Windows gives an
+    /// Xbox One pad. Checked as a profile load checks one, and
+    /// kept.</summary>
+    internal ControllerProfile XinputhidForm()
+    {
+        if (_xinputhidForm is { } built) return built;
+        var (descriptor, buttons, axes) = CopiedFormat ?? (XinputhidLayout.Descriptor, null, null);
+        var p = Clone();
+        p.Descriptor = descriptor;
+        p.ButtonMap = (int[]?)buttons?.Clone();
+        p.AxisMap = axes == null ? null : new Dictionary<string, string>(axes, StringComparer.Ordinal);
+        // What describes the replaced descriptor's reports.
+        p.InputReportSize = null;
+        p.DataReportId = null;
+        p.Layout = null;
+        p.TriggerMode = null;
+        p.TriggerButtons = null;
+        p.InputDefaults = null;
+        p.Registry = Registry;
+        p.OutsideCatalog = OutsideCatalog;
+        p.ValidateAtLoad();
+        p.ResolveForCreate();
+        return _xinputhidForm = p;
+    }
+
+    /// <summary>The profile a device of this profile runs on the UMDF2
+    /// backend: this one, the Bluetooth device of an Xbox pad
+    /// (<see cref="BluetoothHidForm"/>), or one xinputhid can read
+    /// (<see cref="XinputhidForm"/>).</summary>
+    internal ControllerProfile Umdf2Form() =>
+        PresentsBluetoothHidOnUmdf2 ? BluetoothHidForm() : PresentsXinputhidForm ? XinputhidForm() : this;
+
     /// <summary>v2.0.0: how the device behaves beyond its descriptors: its
     /// registers, the commands it takes and the replies they draw, when it
     /// reports and how often, its output decoders, and when it stops
@@ -1051,6 +1109,7 @@ public sealed class ControllerProfile
         UsbPresentationCache = null;
         GipFormCache = null;
         _bluetoothHidForm = null;
+        _xinputhidForm = null;
         _cachedReportMap = null;
         _cachedDescriptor = null;
         _descriptorCached = false;
@@ -1373,6 +1432,7 @@ public sealed class ControllerProfile
         copy.InputReports = InputReports;
         copy.LiveFeatureReports = LiveFeatureReports;
         copy.ProgramsTaken = ProgramsTaken;
+        copy.CopiedFormat = CopiedFormat;
         return copy;
     }
 
