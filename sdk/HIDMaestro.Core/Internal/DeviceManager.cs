@@ -1457,9 +1457,9 @@ public static partial class DeviceManager
     /// registration's hold (DeviceProperties). Its identity claim keeps
     /// other programs' removals off them.</item>
     /// <item>RestartDevice's CM_Disable_DevNode and CM_Enable_DevNode, on the
-    /// devnodes of a controller being created: its ROOT parent, and an XUSB
-    /// companion whose interface has not come. They
-    /// take the devnode's children out of the tree and bring them back, and
+    /// XUSB companion of a controller being created, when its interface has
+    /// not come. The companion has no device below it then: a pad's HID
+    /// parent is made after that wait. They
     /// create or delete no record. RestartDevice is public, and a program's
     /// own call of it takes no lock.</item>
     /// <item>The driver package removal's pnputil /delete-driver /uninstall
@@ -1514,10 +1514,11 @@ public static partial class DeviceManager
     /// decide on a devnode they do not own: the interface-class cleanup
     /// (DeviceOrchestrator.RemoveOwnedInterfaceEntries) and the ghost XUSB
     /// sweep. The rest are on a controller's own devnode: the orphan
-    /// instance key a ROOT registration deletes and the ParentIdPrefix it
-    /// writes, both inside its registration's hold, a gamepad companion's
-    /// ParentIdPrefix after its registration, the ControllerIndex value in
-    /// Device Parameters and the HID parent's UpperFilters. The Everything
+    /// instance key a ROOT registration deletes, the ParentIdPrefix it
+    /// writes and the xinputhid a software registration takes off the record
+    /// it takes over, each inside its registration's hold, a software
+    /// parent's ParentIdPrefix after its registration, and the
+    /// ControllerIndex value in Device Parameters. The Everything
     /// cleanup deletes every HIDMaestro instance's Device Parameters after
     /// its removals, since it removes every program's devices by
     /// design. One delete runs outside the lock: a running controller's
@@ -2313,6 +2314,38 @@ public static partial class DeviceManager
         return DeviceIdentity.IsIdentityToken(name) ? name : null;
     }
 
+    /// <summary>A controller's devnodes in the order they go
+    /// (<see cref="RemovalRank"/>). Every walk that removes more than one
+    /// device goes by it.</summary>
+    internal static IEnumerable<string> InRemovalOrder(IEnumerable<string> instanceIds) => instanceIds.OrderBy(RemovalRank);
+
+    /// <summary>When a devnode goes among its controller's: 0 for a ROOT
+    /// parent, 2 for a device that a pad's HID parent stands below, an Xbox
+    /// 360 pad's companion (<see cref="PresentationPlan.CompanionAbove"/>)
+    /// and the device above a wired Xbox pad's parent
+    /// (<see cref="PresentationPlan.GipParentEnumerator"/>), and 1 for every
+    /// other. A software device leaves by its own close, which keeps its
+    /// record and the ParentIdPrefix in it for the identity's next life. When
+    /// the device above it closes first, Windows takes it out of the tree
+    /// with that one, and its removal as a child deletes the
+    /// record.</summary>
+    internal static int RemovalRank(string instanceId) =>
+        instanceId.StartsWith(@"ROOT\", StringComparison.OrdinalIgnoreCase) ? 0
+        : instanceId.StartsWith(@"SWD\HIDMAESTRO\", StringComparison.OrdinalIgnoreCase)
+          || instanceId.StartsWith($@"SWD\{PresentationPlan.GipParentEnumerator}\", StringComparison.OrdinalIgnoreCase) ? 2
+        : 1;
+
+    /// <summary>The software devices of the same controller among the
+    /// children of <paramref name="instanceId"/>: a pad's HID parent below
+    /// the device above it. Both have the identity's token as their instance
+    /// name.</summary>
+    static List<string> SoftwareDevicesBelow(string instanceId, IReadOnlyList<string> childIds)
+    {
+        string name = instanceId[instanceId.LastIndexOf('\\')..];
+        return childIds.Where(id => id.StartsWith(@"SWD\", StringComparison.OrdinalIgnoreCase)
+                                    && id.EndsWith(name, StringComparison.OrdinalIgnoreCase)).ToList();
+    }
+
     /// <summary>The instance ids of a present devnode's direct children,
     /// none when it is not present.</summary>
     internal static List<string> ChildIdsOf(string instanceId) =>
@@ -2996,6 +3029,25 @@ public static partial class DeviceManager
             DeviceOrchestrator.LogDiag($"      {instanceId} stays with its record: its close failed before, and the retry closes it again on its schedule");
             parent.Begin();
             return KeepLeft(parent, out removed);
+        }
+        // A pad's HID parent below this device closes before it
+        // (RemovalRank). The walks have it so, and a caller that removes this
+        // device alone, as the registration gate does with a prior life,
+        // meets it here. One whose close failed, or that waits for its
+        // retry, keeps this device too.
+        if (isSwdParent && SoftwareDevicesBelow(instanceId, childIds) is { Count: > 0 } below)
+        {
+            foreach (string id in below)
+            {
+                DeviceOrchestrator.LogDiag($"      {id} is below {instanceId}, so it is closed first");
+                long left = t_removalsLeft;
+                RemoveDeviceLocked(id, timeoutMs, fast, forceFallbacks, out _, failDevice: null, refusals);
+                if (Find(id, 0) != CR_SUCCESS || (t_removalsLeft == left && CloseFailureOf(id) == null)) continue;
+                DeviceOrchestrator.LogDiag($"      {instanceId} stays with its record: {id} is still below it");
+                parent.Begin();
+                return KeepLeft(parent, out removed);
+            }
+            childIds = childIds.Except(below).ToList();
         }
 
         // For SWD parents that are PHANTOM-only (registry residue, no live

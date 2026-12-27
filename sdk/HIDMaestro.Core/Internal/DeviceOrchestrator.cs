@@ -2205,7 +2205,8 @@ internal static partial class DeviceOrchestrator
     /// when it starts, and a restart cannot reach it while a process that
     /// called XInput holds it open, as this one does after its first Xbox
     /// create: Windows does not stop a device with an open handle. A removal
-    /// takes it down, and the create makes it again on the new index.</summary>
+    /// takes it down, with the HID parent an Xbox 360 pad has below it, and
+    /// the create makes both again on the new index.</summary>
     private static void RemoveCompanionOnOtherIndex(string token, int controllerIndex)
     {
         string id = $@"SWD\HIDMAESTRO\{token}";
@@ -3125,11 +3126,10 @@ internal static partial class DeviceOrchestrator
             // failed to tear down in default-mode and the Xbox UI's Guide
             // haptic kept poking its XUSB interface).
             //
-            // SwD-enumerated parents (an xinputhid pad's and a plain
-            // device's) go through SwdDeviceFactory.Remove
+            // SwD-enumerated parents (every device's but a digitizer's) go
+            // through SwdDeviceFactory.Remove
             // (lifetime-downgrade + SwDeviceClose) inside RemoveDevice's SWD\
-            // branch. ROOT parents (Xbox 360 wired main HID, digitizers) take
-            // the DIF_REMOVE path.
+            // branch. A digitizer's ROOT parent takes the DIF_REMOVE path.
             //
             // timeoutMs=120000: per the SDK README, xinputhid filter unload
             // for BT typically takes 5-11 seconds, but on heavily loaded or
@@ -3171,46 +3171,8 @@ internal static partial class DeviceOrchestrator
             }
         }
 
-        // The XUSB companion, which has an Xbox 360 pad's HID parent below it
-        // until here, and a backstop: scan and remove HIDMAESTRO devices by
-        // ControllerIndex.
-        // Sweep BOTH the SWD enumerator (post-slot-1-skip-fix path) and the
-        // legacy ROOT enumerator (devices created by older versions still on
-        // a pre-SWD install). Belt-and-suspenders against any path where
-        // the per-controller teardown above missed an instance (e.g.,
-        // crash recovery from a previous session, or hand-installed
-        // legacy companions still on a pre-SWD layout).
-        foreach (var enumRoot in new[] { "SWD", "ROOT" })
-        {
-            try
-            {
-                using var hmEnum = Registry.LocalMachine.OpenSubKey(
-                    $@"SYSTEM\CurrentControlSet\Enum\{enumRoot}\HIDMAESTRO");
-                if (hmEnum == null) continue;
-                foreach (var inst in hmEnum.GetSubKeyNames())
-                {
-                    string candidate = $@"{enumRoot}\HIDMAESTRO\{inst}";
-                    using var dp = hmEnum.OpenSubKey($@"{inst}\Device Parameters");
-                    if (dp?.GetValue("ControllerIndex") is int ci && ci == controllerIndex)
-                    {
-                        // 120s timeout: same generous budget as the
-                        // primary parent removal above, so SwDevice-
-                        // managed XUSB companions on slow machines have
-                        // time to fully cascade before the gate signals
-                        // SetupController to proceed.
-                        if (enumRoot == "SWD") software.Add(candidate);
-                        var sweepSw = Stopwatch.StartNew();
-                        bool sweepRemoved = false;
-                        try { sweepRemoved = DeviceManager.RemoveDevice(candidate, timeoutMs: 120_000, forceFallbacks: true); }
-                        catch (Exception ex) { LogDiag($"    HIDMAESTRO sweep EXCEPTION ({candidate}): {ex.Message}"); }
-                        LogDiag($"    HIDMAESTRO sweep RemoveDevice({candidate}) returned {sweepRemoved} after {sweepSw.ElapsedMilliseconds}ms");
-                    }
-                }
-            }
-            catch { }
-        }
-
-        // Also scan VID_*&IG_00 companions (xinputhid gamepad companions).
+        // Scan the parents of xinputhid pads and Xbox 360 pads (VID_*&IG_00)
+        // that the removal above missed.
         // Sweep SWD (new) + ROOT (legacy) + HID (xinputhid synthesizes
         // multiple top-level HID collections per parent: when one
         // survives the kernel cascade after SwDeviceClose, the surviving
@@ -3239,9 +3201,10 @@ internal static partial class DeviceOrchestrator
                         using var dp = vidKey.OpenSubKey($@"{instName}\Device Parameters");
                         if (dp?.GetValue("ControllerIndex") is int ci && ci == controllerIndex)
                         {
-                            // 120s timeout: same rationale as the HIDMAESTRO
-                            // sweep above: full cascade-complete on slow
-                            // machines must not race the gate.
+                            // 120s timeout: the same generous budget as the
+                            // primary parent removal above: full
+                            // cascade-complete on slow machines must not
+                            // race the gate.
                             if (enumRoot == "SWD") software.Add(candidate);
                             var igSw = Stopwatch.StartNew();
                             bool igRemoved = false;
@@ -3249,6 +3212,44 @@ internal static partial class DeviceOrchestrator
                             catch (Exception ex) { LogDiag($"    IG_00 sweep EXCEPTION ({candidate}): {ex.Message}"); }
                             LogDiag($"    IG_00 sweep RemoveDevice({candidate}) returned {igRemoved} after {igSw.ElapsedMilliseconds}ms");
                         }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        // The XUSB companion, once no HID parent is under it (an Xbox 360
+        // pad's is), and a backstop: scan and remove HIDMAESTRO devices by
+        // ControllerIndex.
+        // Sweep BOTH the SWD enumerator (post-slot-1-skip-fix path) and the
+        // legacy ROOT enumerator (devices created by older versions still on
+        // a pre-SWD install). Belt-and-suspenders against any path where
+        // the per-controller teardown above missed an instance (e.g.,
+        // crash recovery from a previous session, or hand-installed
+        // legacy companions still on a pre-SWD layout).
+        foreach (var enumRoot in new[] { "SWD", "ROOT" })
+        {
+            try
+            {
+                using var hmEnum = Registry.LocalMachine.OpenSubKey(
+                    $@"SYSTEM\CurrentControlSet\Enum\{enumRoot}\HIDMAESTRO");
+                if (hmEnum == null) continue;
+                foreach (var inst in hmEnum.GetSubKeyNames())
+                {
+                    string candidate = $@"{enumRoot}\HIDMAESTRO\{inst}";
+                    using var dp = hmEnum.OpenSubKey($@"{inst}\Device Parameters");
+                    if (dp?.GetValue("ControllerIndex") is int ci && ci == controllerIndex)
+                    {
+                        // 120s timeout: the same budget again, so SwDevice-
+                        // managed XUSB companions on slow machines have
+                        // time to fully cascade before the gate signals
+                        // SetupController to proceed.
+                        if (enumRoot == "SWD") software.Add(candidate);
+                        var sweepSw = Stopwatch.StartNew();
+                        bool sweepRemoved = false;
+                        try { sweepRemoved = DeviceManager.RemoveDevice(candidate, timeoutMs: 120_000, forceFallbacks: true); }
+                        catch (Exception ex) { LogDiag($"    HIDMAESTRO sweep EXCEPTION ({candidate}): {ex.Message}"); }
+                        LogDiag($"    HIDMAESTRO sweep RemoveDevice({candidate}) returned {sweepRemoved} after {sweepSw.ElapsedMilliseconds}ms");
                     }
                 }
             }
@@ -3864,13 +3865,14 @@ internal static partial class DeviceOrchestrator
         // Walk ROOT + SWD enumerators and remove HIDMaestro-owned devices.
         // Enumerators we always own: VID_*, XnaComposite, HIDMAESTRO, HID_IG_00
         // Shared enumerators (HIDCLASS, SYSTEM): verify hardware ID contains "HIDMaestro"
+        // The enumerators whose devices HID parents stand below come last.
         foreach (var enumRoot in new[] { "ROOT", "SWD" })
         try
         {
             using var enumKey = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\{enumRoot}");
             if (enumKey == null) continue;
 
-            foreach (var sub in enumKey.GetSubKeyNames())
+            foreach (var sub in enumKey.GetSubKeyNames().OrderBy(s => DeviceManager.RemovalRank($@"{enumRoot}\{s}\")))
             {
                 // Issue #28 (v1.3.16): HIDMAESTRO* is the only enumerator
                 // we own exclusively. VID_*, XnaComposite, HID_IG_00,
