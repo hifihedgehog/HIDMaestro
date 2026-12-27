@@ -272,6 +272,8 @@ internal static partial class VhciClient
         using var gate = UsbipDriverInstaller.HoldHubRestartGate(EndAttachesOfExitedPrograms);
         // A program on an SDK before 2.4.0 attaches without the gate.
         EndAttachesOfExitedPrograms();
+        // The imports of programs that are gone leave the list first.
+        WaitForDeadImports(port);
         using var h = Open();
         // The kept layout, which the create's census found, goes first. The
         // driver refuses a request of another layout's size before it acts
@@ -286,7 +288,7 @@ internal static partial class VhciClient
             int error = Marshal.GetLastWin32Error();
             Layout probed = kept == null ? layout : Keep(Probe(h.Handle, out _, out _));
             if (ReferenceEquals(probed, layout))
-                throw new Win32Exception(error, $"usbip-win2 {layout.Name} attach of {busid} at {host}:{port} failed.");
+                throw AttachFailed(error, layout.Name, busid, host, port);
             layout = probed;
             kept = null;
         }
@@ -339,15 +341,22 @@ internal static partial class VhciClient
     }
 
     /// <summary>Detach the device on a vhci port. portOrZero &lt;= 0
-    /// detaches every imported device (used only by explicit cleanup).</summary>
+    /// detaches every imported device (used only by explicit cleanup). The
+    /// host controller takes the request after the ones ahead of it, an
+    /// attach of a program that was killed among them, so such attaches are
+    /// ended first and while it waits. Throws
+    /// <see cref="HMResourceInUseException"/> when the request still waits
+    /// after <see cref="PlugoutWaitMs"/>.</summary>
     public static void Detach(int portOrZero)
     {
+        EndAttachesOfExitedPrograms();
         using var h = Open();
         var buf = new byte[PlugoutStructSize];
         BitConverter.GetBytes((uint)PlugoutStructSize).CopyTo(buf, 0);
         BitConverter.GetBytes(portOrZero).CopyTo(buf, 4);
-        DeviceIoControl(h.Handle, PLUGOUT_HARDWARE, buf, (uint)buf.Length,
-            IntPtr.Zero, 0, out _, IntPtr.Zero);
+        BoundedPlugout($"plug-out of port {portOrZero}", TimeoutScale.Apply(PlugoutWaitMs),
+            () => DeviceIoControl(h.Handle, PLUGOUT_HARDWARE, buf, (uint)buf.Length, IntPtr.Zero, 0, out _, IntPtr.Zero),
+            EndAttachesOfExitedPrograms);
     }
 
     /// <summary>Detach the imports of one exact location, wherever the
@@ -535,6 +544,8 @@ internal static partial class VhciClient
         if (locations.Count == 0) return 0;
         try
         {
+            // In the pause between two attempts, never beside one that runs.
+            WaitForAttemptsToRest(locations);
             using var h = Open();
             Layout layout = Volatile.Read(ref s_layout) ?? Keep(Probe(h.Handle, out _, out _));
             bool probed = false;

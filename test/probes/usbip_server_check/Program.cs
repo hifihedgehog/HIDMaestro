@@ -134,6 +134,15 @@ internal static partial class Program
             return s_failures == 0 ? 0 : 1;
         }
 
+        // "plugout" runs the end of an import alone.
+        if (args.Contains("plugout"))
+        {
+            Plugout(ctx, server);
+            HostControllerWaits();
+            Console.WriteLine($"\n=== {s_total - s_failures}/{s_total} checks passed ===");
+            return s_failures == 0 ? 0 : 1;
+        }
+
         // "teardown" runs the teardown checks alone.
         if (!args.Contains("teardown"))
         {
@@ -172,6 +181,7 @@ internal static partial class Program
         if (!args.Contains("teardown")) LongIsoUrbs(ctx, server);
         if (!args.Contains("teardown")) Arrivals(ctx, server);
         if (!args.Contains("teardown")) ReleaseOnExit();
+        if (!args.Contains("teardown")) { Plugout(ctx, server); HostControllerWaits(); }
         Teardown(ctx, server);
         if (!args.Contains("teardown")) DisposeWakesPump(ctx);
 

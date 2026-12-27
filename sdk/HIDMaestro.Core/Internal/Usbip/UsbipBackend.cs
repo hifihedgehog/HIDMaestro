@@ -91,8 +91,7 @@ internal static class UsbipBackend
             if (registered)
             {
                 device.Retire();
-                try { VhciClient.DetachLocation("127.0.0.1", server.Port, device.BusId); } catch { }
-                VhciClient.StopAttachAttempts("127.0.0.1", server.Port, device.BusId);
+                TryPlugOut(server, device);
                 server.Unregister(device);
             }
             device.Dispose();
@@ -121,14 +120,7 @@ internal static class UsbipBackend
         var server = UsbipServer.GetOrStart();
         var sw = System.Diagnostics.Stopwatch.StartNew();
         DuringStampReplug?.Invoke(device, "refused");
-        if (!device.UnlessRetired(() =>
-            {
-                using (VhciClient.HoldOpen())
-                {
-                    VhciClient.DetachLocation("127.0.0.1", server.Port, device.BusId);
-                    VhciClient.StopAttachAttempts("127.0.0.1", server.Port, device.BusId);
-                }
-            })) return TakenOff("the unplug");
+        if (!device.UnlessRetired(() => PlugOut(server, device))) return TakenOff("the unplug");
         int leave = TimeoutScale.Apply(10000);
         while (UsbRecords.Present(instanceId) && !device.Retired && sw.ElapsedMilliseconds < leave) Thread.Sleep(20);
         long awayMs = sw.ElapsedMilliseconds;
@@ -612,26 +604,144 @@ internal static class UsbipBackend
         return socket;
     }
 
-    /// <summary>This process's composites: stop the emulated devices, then
-    /// detach their imports and cancel any re-attach attempt against
-    /// them.</summary>
+    /// <summary>Plug <paramref name="device"/> out and cancel the attempts
+    /// for its location, on one open of the host controller, as a create's
+    /// steps share one (<see cref="VhciClient.HoldOpen"/>). Its transfers
+    /// come to rest first (<see cref="UsbipServer.QuietForPlugout"/>).
+    ///
+    /// <para>By location: after a dropped connection the device is plugged
+    /// in again on a new port, and the port it had may hold another
+    /// program's device. The cancel follows for an import that dropped while
+    /// the controller lived: no record names its location once the
+    /// controller's entry goes.</para>
+    ///
+    /// <para>A plug-out that failed, or found no import while the server
+    /// still serves one, ends the quiet connection, since nothing on it is
+    /// answered any more.</para></summary>
+    internal static void PlugOut(UsbipServer server, UsbipEmulatedDevice device)
+    {
+        using var vhci = VhciClient.HoldOpen();
+        server.QuietForPlugout(device);
+        int detached = 0;
+        try { detached = VhciClient.DetachLocation("127.0.0.1", server.Port, device.BusId); }
+        finally
+        {
+            if (detached == 0) server.PlugoutFailed(device);
+            VhciClient.StopAttachAttempts("127.0.0.1", server.Port, device.BusId);
+        }
+    }
+
+    /// <summary><see cref="PlugOut"/> for a teardown, which goes on when the
+    /// plug-out fails. The failure is in the diagnostic log.</summary>
+    internal static void TryPlugOut(UsbipServer server, UsbipEmulatedDevice device)
+    {
+        try { PlugOut(server, device); }
+        catch (Exception ex) { DeviceOrchestrator.LogDiag($"usbip {device.BusId}: the plug-out failed: {ex.GetType().Name}: {ex.Message}"); }
+    }
+
+    /// <summary>Plug <paramref name="device"/> in again after its import
+    /// ended without a plug-out of HIDMaestro's: its connection dropped, or
+    /// another program detached it. Waits until the host controller has let
+    /// go of the import and Windows of the device, up to ten seconds, and
+    /// attaches under the device's gate, so a Dispose or a re-plug under way
+    /// comes before it or after it. The host controller starts its own
+    /// attempt for a dropped connection 30 s after the end, and that attempt
+    /// is canceled in between.</summary>
+    internal static void PlugInAgain(UsbipServer server, UsbipEmulatedDevice device)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        int budget = TimeoutScale.Apply(10_000);
+        try
+        {
+            if (Evicted()) return;
+            string? id = device.Descriptors.UsbInstanceId;
+            while (!device.Retired && !server.Serves(device) && sw.ElapsedMilliseconds < budget
+                   && (VhciClient.FindLocation("127.0.0.1", server.Port, device.BusId) > 0 || (id != null && UsbRecords.Present(id))))
+                Thread.Sleep(20);
+            long awayMs = sw.ElapsedMilliseconds;
+            int port = 0;
+            while (true)
+            {
+                try
+                {
+                    if (!device.UnlessRetired(() =>
+                        {
+                            // A re-plug, or an attempt of the host
+                            // controller's, came first.
+                            if (server.Serves(device)) return;
+                            port = VhciClient.Attach("127.0.0.1", server.Port, device.BusId);
+                            device.SetVhciPortIfAttached(port);
+                        })) return;
+                    break;
+                }
+                catch (System.ComponentModel.Win32Exception) when (sw.ElapsedMilliseconds < 2 * budget) { Thread.Sleep(50); }
+            }
+            if (port == 0) return;
+            VhciClient.StopAttachAttempts("127.0.0.1", server.Port, device.BusId);
+            DeviceOrchestrator.LogDiag($"usbip {device.BusId}: its import ended unasked. Away after {awayMs} ms, plugged in again on port {port} after {sw.ElapsedMilliseconds} ms.");
+        }
+        catch (Exception ex)
+        {
+            DeviceOrchestrator.LogDiag($"usbip {device.BusId}: its import ended unasked and it was not plugged in again: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>The name, in <see cref="AdminNamespace"/>, of the event that
+    /// exists while a program takes every HIDMaestro device off the machine
+    /// (<see cref="DetachAllOwned"/>). The programs whose devices those are
+    /// leave them off.</summary>
+    internal const string EvictionObject = "UsbipEviction";
+
+    private static bool Evicted()
+    {
+        try
+        {
+            if (!EventWaitHandle.TryOpenExisting(AdminNamespace.Name(EvictionObject), out var e)) return false;
+            e.Dispose();
+            return true;
+        }
+        catch (UnauthorizedAccessException) { return true; }
+        catch { return false; }
+    }
+
+    /// <summary>This process's devices: plugged out together, then
+    /// stopped. The plug-out comes first, so no import ends by a closed
+    /// connection. A device no longer exported answers no import, and the
+    /// last listing takes off one that an attempt plugged in between.</summary>
+    private static void TakeOffOwn(UsbipServer server)
+    {
+        var devices = server.SnapshotDevices();
+        if (devices.Count == 0) return;
+        // The plug-outs and the cancel share one open of the host controller
+        // (VhciClient.HoldOpen).
+        using var vhci = VhciClient.HoldOpen();
+        foreach (var device in devices) device.Retire();
+        server.QuietForPlugout(devices.ToArray());
+        var locations = new List<(int, string)>();
+        foreach (var device in devices)
+        {
+            try { VhciClient.DetachLocation("127.0.0.1", server.Port, device.BusId); }
+            catch (Exception ex) { DeviceOrchestrator.LogDiag($"usbip {device.BusId}: the plug-out failed: {ex.GetType().Name}: {ex.Message}"); }
+            locations.Add((server.Port, device.BusId));
+        }
+        VhciClient.StopAttachAttempts("127.0.0.1", locations);
+        foreach (var device in devices) server.Unregister(device);
+        foreach (var row in VhciClient.GetImportedDevices())
+        {
+            if (row.Host != "127.0.0.1" || row.Service != server.Port.ToString() || !devices.Exists(d => d.BusId == row.BusId)) continue;
+            try { VhciClient.Detach(row.Port); } catch { }
+        }
+        foreach (var device in devices) { try { device.Dispose(); } catch { } }
+    }
+
+    /// <summary>This process's composites: plug their imports out, cancel
+    /// any re-attach attempt against them, then stop the emulated
+    /// devices.</summary>
     internal static void DetachOwn()
     {
         try
         {
-            var server = UsbipServer.Current;
-            if (server == null) return;
-            // The devices' plugouts and the cancel share one open of the host
-            // controller (VhciClient.HoldOpen).
-            using var vhci = VhciClient.HoldOpen();
-            var locations = new List<(int, string)>();
-            foreach (var device in server.SnapshotDevices())
-            {
-                try { server.Unregister(device); device.Dispose(); } catch { }
-                try { VhciClient.DetachLocation("127.0.0.1", server.Port, device.BusId); } catch { }
-                locations.Add((server.Port, device.BusId));
-            }
-            VhciClient.StopAttachAttempts("127.0.0.1", locations);
+            if (UsbipServer.Current is { } server) TakeOffOwn(server);
         }
         catch { }
     }
@@ -658,33 +768,33 @@ internal static class UsbipBackend
     {
         try
         {
-            // Stop this process's emulated devices FIRST. They take no part
-            // in the stop-event drain the UMDF2 controllers use, and a device
-            // left registered answers an import of the bus id the detach
-            // below removes. Disposing ends its pumps and audio. The sections
-            // they read stay mapped until their controller's own Dispose:
-            // the sweep's SharedMemoryIO.Cleanup leaves a live controller's
-            // sections alone.
-            var server = UsbipServer.Current;
-            if (server != null)
-            {
-                foreach (var device in server.SnapshotDevices())
-                {
-                    try { server.Unregister(device); device.Dispose(); } catch { }
-                }
-            }
+            // The programs whose devices go leave them off while this is
+            // there (PlugInAgain).
+            using var eviction = new EventWaitHandle(false, EventResetMode.ManualReset, AdminNamespace.Name(EvictionObject));
+            // This process's own devices go first, plugged out and then
+            // stopped. They take no part in the stop-event drain the UMDF2
+            // controllers use, and a device left registered would answer an
+            // import of its bus id. Disposing ends its pumps and audio. The
+            // sections they read stay mapped until their controller's own
+            // Dispose: the sweep's SharedMemoryIO.Cleanup leaves a live
+            // controller's sections alone.
+            if (UsbipServer.Current is { } server) TakeOffOwn(server);
 
             if (!VhciClient.IsAvailable()) return;
             // The listing, each plugout and the cancel share one open of the
             // host controller (VhciClient.HoldOpen).
             using var vhci = VhciClient.HoldOpen();
             var recorded = RecordedPorts();
+            int others = 0;
             foreach (var row in VhciClient.GetImportedDevices())
             {
                 if (!IsOurLocation(row.Host, row.Service, recorded, out int port)) continue;
-                VhciClient.DetachLocation(row.Host, port, row.BusId);
+                try { others += VhciClient.DetachLocation(row.Host, port, row.BusId); }
+                catch (Exception ex) { DeviceOrchestrator.LogDiag($"usbip {row.BusId} on port {port}: the plug-out failed: {ex.GetType().Name}: {ex.Message}"); }
             }
             VhciClient.StopAttachAttempts("127.0.0.1", AttemptLocations(_ => true, deadOnly: false));
+            // The other programs see their connections end now.
+            if (others > 0) Thread.Sleep(250);
         }
         catch { /* best-effort: eviction must never throw out of a sweep */ }
     }
@@ -794,14 +904,8 @@ internal sealed class UsbipBackendHandle : IDisposable
     public int Replug(string instanceId, int leaveWaitMs, Action? whileAway = null, Action? undo = null)
     {
         if (Volatile.Read(ref _disposed) != 0) throw new ObjectDisposedException(nameof(UsbipBackendHandle));
-        if (!Device.UnlessRetired(() =>
-            {
-                using (VhciClient.HoldOpen())
-                {
-                    VhciClient.DetachLocation("127.0.0.1", _server.Port, Device.BusId);
-                    VhciClient.StopAttachAttempts("127.0.0.1", _server.Port, Device.BusId);
-                }
-            })) throw new ObjectDisposedException(nameof(UsbipBackendHandle));
+        if (!Device.UnlessRetired(() => UsbipBackend.PlugOut(_server, Device)))
+            throw new ObjectDisposedException(nameof(UsbipBackendHandle));
         try
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -880,20 +984,7 @@ internal sealed class UsbipBackendHandle : IDisposable
         // it plugged in, and nothing it does comes after the bus id is the
         // next controller's.
         Device.Retire();
-        // The listing, the plugout and the cancel share one open of the host
-        // controller, as a create's steps do (VhciClient.HoldOpen), closed
-        // before the device's own teardown.
-        using (VhciClient.HoldOpen())
-        {
-            // By location: after a dropped connection the driver plugs the
-            // device in again on a new port, and the port it had may hold
-            // another program's device.
-            try { VhciClient.DetachLocation("127.0.0.1", _server.Port, Device.BusId); } catch { }
-            // An import that dropped while the controller lived left an
-            // attempt for this location, and no record names it once the
-            // controller's entry goes.
-            VhciClient.StopAttachAttempts("127.0.0.1", _server.Port, Device.BusId);
-        }
+        UsbipBackend.TryPlugOut(_server, Device);
         _server.Unregister(Device);
         Device.Dispose();
     }

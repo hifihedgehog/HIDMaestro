@@ -37,7 +37,7 @@ namespace HIDMaestro.Internal.Usbip;
 /// an OP_REQ_DEVLIST. A listener on either range after HIDMaestro's server
 /// died is in practice another HIDMaestro server. The dynamic range can be
 /// moved with netsh, so this holds for the default range.</para></summary>
-internal sealed class UsbipServer : IDisposable
+internal sealed partial class UsbipServer : IDisposable
 {
     /// <summary>0x484D, "HM". Outside the IANA ephemeral range, no
     /// registered service on it, and never 3240 so a real usbipd on its
@@ -161,6 +161,7 @@ internal sealed class UsbipServer : IDisposable
     public void Unregister(UsbipEmulatedDevice device)
     {
         lock (_devices) _devices.Remove(device.BusId);
+        ForgetPlugIns(device);
     }
 
     private void AcceptLoop()
@@ -304,7 +305,7 @@ internal sealed class UsbipServer : IDisposable
     /// the command loop for the imported device. All sends serialize on
     /// <see cref="_sendLock"/> because the audio pacing thread, the input
     /// pump, and the reader thread all complete URBs.</summary>
-    internal sealed class Connection
+    internal sealed partial class Connection
     {
         private readonly UsbipServer _server;
         private readonly Socket _socket;
@@ -408,7 +409,7 @@ internal sealed class UsbipServer : IDisposable
                 // on every path out, a reply that fails to send included:
                 // a claim left on a dead connection answers every later
                 // import of the bus id ST_DEV_BUSY.
-                _device = device;
+                Volatile.Write(ref _device, device);
                 BeforeImportReply?.Invoke(busid);
 
                 UsbipProtocol.WriteOpCommon(reply, UsbipProtocol.OpRepImport, UsbipProtocol.StOk);
@@ -444,6 +445,7 @@ internal sealed class UsbipServer : IDisposable
             _device?.DetachConnection(this);
             _server.OnConnectionClosed(this);
             Close();
+            AfterEnd();
         }
 
         /// <summary>Find the vhci port the driver plugs this import into and
@@ -689,7 +691,7 @@ internal sealed class UsbipServer : IDisposable
                             iso[i] = UsbipProtocol.ReadIsoDescriptor(descs[(i * UsbipProtocol.IsoDescriptorSize)..]);
                     }
 
-                    device.HandleSubmit(in cmd, payload, iso);
+                    if (Takes(in cmd, isIsoch)) device.HandleSubmit(in cmd, payload, iso);
                 }
                 else if (cmd.Command == UsbipProtocol.CmdUnlink)
                 {
@@ -715,6 +717,7 @@ internal sealed class UsbipServer : IDisposable
             int total = UsbipProtocol.HeaderSize + inPayload.Length;
             lock (_sendLock)
             {
+                if (Keeps(seqnum)) return;
                 var buf = TxBuffer(total);
                 UsbipProtocol.WriteRetSubmit(buf, seqnum, status, actualLength, 0,
                     UsbipProtocol.NumberOfPacketsNonIsoch, 0);
@@ -748,6 +751,7 @@ internal sealed class UsbipServer : IDisposable
             int total = UsbipProtocol.HeaderSize + dataLen + n * UsbipProtocol.IsoDescriptorSize;
             lock (_sendLock)
             {
+                if (Keeps(p.Seqnum)) return;
                 var buf = TxBuffer(total);
                 int actual = p.IsIn ? perPacketActual * n : p.TransferBufferLength;
                 UsbipProtocol.WriteRetSubmit(buf, p.Seqnum, 0, actual, p.StartFrame, n, 0);
