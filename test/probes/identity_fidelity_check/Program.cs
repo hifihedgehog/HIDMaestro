@@ -58,7 +58,9 @@
 //                                 each profile (or the ids given) created on
 //                                 <backend> (umdf2, usbip, or auto for what
 //                                 Auto resolves to here), read, and compared
-//                                 with its pins. Elevated.
+//                                 with its pins. On umdf2 then the names
+//                                 of one HID device: Windows' own, and an
+//                                 older release's taken away. Elevated.
 //   record <backend> <SDL3 dir> <out file> [ids]
 //                                 the same creates, written as a pins file.
 //                                 Elevated.
@@ -491,6 +493,44 @@ internal static class Program
         return wrong;
     }
 
+    /// <summary>The profile <see cref="HidDeviceNames"/> creates: it has no
+    /// hidDeviceDescription.</summary>
+    const string NamesOf = "dualsense";
+
+    /// <summary>A HID device whose profile names none keeps the name Windows
+    /// gives it, the one Windows.Gaming.Input shows. Releases before 2.4.4
+    /// wrote the product's name as its friendly name and its description,
+    /// and a record of such a device can be there when this release makes it
+    /// again. So the names are written here as those releases wrote them,
+    /// and a naming pass has to give Windows' own back. A friendly name of
+    /// another program's stays.</summary>
+    static void HidDeviceNames(HMContext ctx)
+    {
+        var p = ctx.GetProfile(NamesOf)!;
+        using var c = ctx.CreateController(p, "fidelity:hid-names", HMBackend.Umdf2);
+        string? hid = c.InstanceId == null ? null : HIDMaestro.Internal.DeviceManager.GetHidChildId(c.InstanceId);
+        Check($"{p.Id}: its HID device has an instance id", hid != null, c.InstanceId ?? "");
+        if (hid == null) return;
+        var own = Nodes.Names(hid);
+        Check($"{p.Id}: its HID device carries a description of Windows' and no other name",
+              own.Friendly == null && own.Bus == null && own.Description != null && own.Description != p.ProductString, own.ToString());
+
+        string old = "Name of an older release";
+        HIDMaestro.Internal.DeviceProperties.SetAllNamingProperties(c.InstanceId!, p.ProductString, old);
+        var written = Nodes.Names(hid);
+        Check($"{p.Id}: control: written as a release before 2.4.4 wrote it, the name is the friendly name and the description",
+              written.Friendly == old && written.Description == old, written.ToString());
+        ctx.FinalizeNames();
+        var back = Nodes.Names(hid);
+        Check($"{p.Id}: a naming pass takes that name away and gives the driver's description back",
+              back.Friendly == null && back.Bus == null && back.Description != null && back.Description == back.Driver, back.ToString());
+
+        Nodes.SetFriendlyName(hid, "Name of another program");
+        ctx.FinalizeNames();
+        var kept = Nodes.Names(hid);
+        Check($"{p.Id}: a friendly name another program gave stays", kept.Friendly == "Name of another program" && kept.Description == back.Description, kept.ToString());
+    }
+
     static void Live(HMBackend backend, string sdlDir, string[] ids, string? record)
     {
         Chromium.Load(Beside("chromium-gamepad-ids.txt"));
@@ -663,6 +703,7 @@ internal static class Program
             before = Readers.Take();
         }
         Sdl.Stop();
+        if (record == null && backend == HMBackend.Umdf2 && (ids.Length == 0 || ids.Contains(NamesOf, StringComparer.OrdinalIgnoreCase))) HidDeviceNames(ctx);
         Console.WriteLine($"  {profiles.Count} profiles in {total.Elapsed.TotalSeconds:N0} s" + (record == null ? $", {matched} gave the pinned reading" : "") +
                           (uncompared > 0 ? $", {uncompared} not compared" : ""));
         if (record == null && s_tableNames + s_tableDrops > 0)

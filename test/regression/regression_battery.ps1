@@ -3467,11 +3467,14 @@ function Scenario-Backend-Parity {
 # default hints, and the id Chrome builds, computed with Chromium's own rules
 # and tables. Each HID device gives the profile's manufacturer string, or
 # none where Windows' own driver of the real device gives none, and on UMDF2
-# the strings by index. A pinned line holds for both backends unless it
-# names one, and on every Windows unless it names the build it holds from.
-# A line that names either follows a comment that says why. A profile whose
-# device a driver package from outside Windows and HIDMaestro drives on the
-# machine is named and not compared. Offline: the pins cover every deployable
+# the strings by index. On UMDF2 the HID device of a profile without a
+# hidDeviceDescription keeps the name Windows gives it, a name written there
+# as releases before 2.4.4 wrote it goes at the next naming pass, and a
+# friendly name of another program's stays. A pinned line holds for both
+# backends unless it names one, and on every Windows unless it names the
+# build it holds from. A line that names either follows a comment that says
+# why. A profile whose device a driver package from outside Windows and
+# HIDMaestro drives on the machine is named and not compared. Offline: the pins cover every deployable
 # profile, no reader is pinned to another device's IDs without a reason,
 # the USB/IP pins read what the real devices on record read
 # (real-devices.txt), and every profile whose IDs and connection an inbox

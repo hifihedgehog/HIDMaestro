@@ -78,17 +78,14 @@ internal static partial class Program
         Check($"its HID collections enumerate (serial {serial})", all.Count > 0, $"{all.Count}");
         if (all.Count == 0) return;
 
-        // The bus hidapi reads. A Bluetooth profile reads as Bluetooth on
-        // either backend. A USB control reads as USB on USB/IP, and on UMDF2,
-        // where its root-enumerated node carries no compatible IDs, as no
-        // bus at all, which SDL takes as not Bluetooth
-        // (SDL_hidapijoystick.c:937).
+        // The bus hidapi reads: Bluetooth for a Bluetooth profile and USB for
+        // the USB control, on either backend.
         bool wantBt = string.Equals(profile.Connection, "bluetooth", StringComparison.OrdinalIgnoreCase);
         var buses = all.Select(c => (c.DevicePath, Ids: ParentCompatibleIds(c.DevicePath))).ToList();
         var read = buses.Select(b => HidapiBus(b.Ids)).Distinct().ToArray();
         Check(wantBt ? $"hidapi reads the bus as Bluetooth for each of its {all.Count} collection(s)"
-                     : $"hidapi reads no Bluetooth bus for its {all.Count} collection(s), the USB control",
-            read.All(r => (r == "bluetooth") == wantBt), $"read {string.Join(", ", read)}. Parent compatible IDs: {string.Join(" | ", buses[0].Ids)}");
+                     : $"hidapi reads the bus as USB for each of its {all.Count} collection(s), the USB control",
+            read.All(r => r == (wantBt ? "bluetooth" : "usb")), $"read {string.Join(", ", read)}. Parent compatible IDs: {string.Join(" | ", buses[0].Ids)}");
 
         ushort wantVersion = profile.Inner.VersionNumber ?? 0x0100;
         var offVersion = all.Where(c => c.VersionNumber != wantVersion).Select(c => $"0x{c.VersionNumber:X4}").Distinct().ToArray();

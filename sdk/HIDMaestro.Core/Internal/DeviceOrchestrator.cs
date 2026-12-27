@@ -2023,7 +2023,7 @@ internal static partial class DeviceOrchestrator
         if (xusbInstId != null)
         {
             string companionName = profile.DeviceDescription ?? profile.ProductString ?? "Controller";
-            string hidName = profile.HidDeviceDescription ?? companionName;
+            string? hidName = profile.HidDeviceDescription;
             DeviceProperties.SetBusReportedDeviceDesc(xusbInstId, companionName, hidName);
             DeviceProperties.SetDeviceFriendlyName(xusbInstId, companionName, hidName);
         }
@@ -2365,13 +2365,14 @@ internal static partial class DeviceOrchestrator
         }
         // The device node's name, which the parent and any XUSB companion
         // take, and the HID device's, which the HID child takes: the
-        // profile's hidDeviceDescription, else the device node's. The HID
-        // child is the node Windows.Gaming.Input names the controller by.
+        // profile's hidDeviceDescription, and without one the name Windows
+        // gives it, as a real device's HID device has. The HID child is the
+        // node Windows.Gaming.Input names the controller by.
         // A real Bluetooth Xbox pad's node is xinputhid.inf's "Bluetooth
         // XINPUT compatible input device" and its HID child input.inf's
         // "HID-compliant game controller".
         string displayName = profile.DeviceDescription ?? profile.ProductString ?? "Controller";
-        string hidName = profile.HidDeviceDescription ?? displayName;
+        string? hidName = profile.HidDeviceDescription;
 
         // Apply names directly to the parent we just created. We already have
         // the instance ID from CreateDeviceNode/CreateGamepadCompanion, so the

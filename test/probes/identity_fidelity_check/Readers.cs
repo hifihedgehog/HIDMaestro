@@ -360,6 +360,49 @@ internal static class Nodes
     [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
     static extern int CM_Get_DevNode_PropertyW(uint dn, ref DEVPROPKEY key, out uint type, byte[]? buf, ref uint size, uint flags);
 
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+    static extern int CM_Set_DevNode_PropertyW(uint dn, ref DEVPROPKEY key, uint type, byte[] buf, uint size, uint flags);
+
+    static DEVPROPKEY NameKey(uint pid) => new() { fmtid = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), pid = pid };
+    static readonly DEVPROPKEY s_busReportedDesc = new() { fmtid = new Guid("540b947e-8b40-45bc-a8a2-6a0b894cbda2"), pid = 4 };
+    static readonly DEVPROPKEY s_driverDesc = new() { fmtid = new Guid("a8b865dd-2e3d-4094-ad97-e593a70c75d6"), pid = 4 };
+
+    /// <summary>The names a devnode carries, each null when it has none:
+    /// the friendly name, the description, the bus-reported description,
+    /// and the description of the driver that binds it.</summary>
+    public sealed record Named(string? Friendly, string? Description, string? Bus, string? Driver)
+    {
+        public override string ToString() => $"friendly {Q(Friendly)}, description {Q(Description)}, bus-reported {Q(Bus)}, driver {Q(Driver)}";
+        static string Q(string? s) => s == null ? "none" : $"\"{s}\"";
+    }
+
+    public static Named Names(string instanceId)
+    {
+        if (CM_Locate_DevNodeW(out uint dn, instanceId, 0) != 0) return new(null, null, null, null);
+        return new(Text(dn, NameKey(14)), Text(dn, NameKey(2)), Text(dn, s_busReportedDesc), Text(dn, s_driverDesc));
+
+        static string? Text(uint dn, DEVPROPKEY key)
+        {
+            uint size = 0;
+            CM_Get_DevNode_PropertyW(dn, ref key, out _, null, ref size, 0);
+            if (size == 0) return null;
+            var buf = new byte[size];
+            if (CM_Get_DevNode_PropertyW(dn, ref key, out _, buf, ref size, 0) != 0) return null;
+            string s = Encoding.Unicode.GetString(buf, 0, (int)size).TrimEnd('\0');
+            return s.Length > 0 ? s : null;
+        }
+    }
+
+    /// <summary>Gives a devnode a friendly name alone, as another program's
+    /// INF can.</summary>
+    public static void SetFriendlyName(string instanceId, string name)
+    {
+        if (CM_Locate_DevNodeW(out uint dn, instanceId, 0) != 0) return;
+        var key = NameKey(14);
+        var bytes = Encoding.Unicode.GetBytes(name + "\0");
+        CM_Set_DevNode_PropertyW(dn, ref key, 0x12, bytes, (uint)bytes.Length, 0);
+    }
+
     static readonly DEVPROPKEY s_instanceId = new() { fmtid = new Guid("78c34fc8-104a-4aca-9ea4-524d52996e57"), pid = 256 };
     static readonly DEVPROPKEY s_compatibleIds = new() { fmtid = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), pid = 4 };
 

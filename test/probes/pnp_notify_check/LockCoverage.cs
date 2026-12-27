@@ -76,6 +76,7 @@ internal static class LockCoverage
         ("CM_Set_DevNode_PropertyW(", "SetBusReportedDeviceDesc", "naming writes"),
         ("CM_Set_DevNode_PropertyW(", "SetDeviceFriendlyName", "naming writes"),
         ("CM_Set_DevNode_PropertyW(", "SetAllNamingProperties", "naming writes"),
+        ("CM_Set_DevNode_PropertyW(", "NameHidDevice", "naming writes"),
         ("CM_Set_DevNode_PropertyW(", "FixHidChildNames", "naming writes"),
         ("CM_Set_DevNode_PropertyW(", "ApplyFriendlyNameForController", "naming writes"),
         // RestartDevice's disable and enable.

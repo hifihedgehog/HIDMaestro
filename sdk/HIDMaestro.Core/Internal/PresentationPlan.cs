@@ -104,6 +104,19 @@ internal sealed class PresentationPlan
     public string? ParentId(string token) =>
         Enumerator == null ? null : $@"{(Path == CreatePath.Root ? "ROOT" : "SWD")}\{Enumerator}\{token}";
 
+    /// <summary>The compatible ID that names a USB profile's bus. hidapi and
+    /// SDL's copy of it take the bus from the first of the parent's
+    /// compatible IDs with USB, BTHENUM or BTHLEDEVICE in it
+    /// (hid_internal_detect_bus_type, hid.c:741-816 at 3.4.18), and the
+    /// parent of a real USB pad's HID device has
+    /// <c>USB\Class_03&amp;SubClass_00&amp;Prot_00</c>, the same without the
+    /// protocol, and <c>USB\Class_03</c>. input.inf lists the last, so the ID
+    /// here is <c>USB\Class_03</c> with a suffix of this library's: no INF
+    /// matches it, and it moves no driver ranking. The USB/IP devices'
+    /// Bluetooth markers are made the same way
+    /// (<c>UsbNodeStamp</c>).</summary>
+    internal const string UsbBusMarker = @"USB\Class_03_HIDMAESTRO";
+
     /// <summary>The plan for <paramref name="profile"/>, from its resolved
     /// <c>xinput</c> block. Throws <see cref="InvalidOperationException"/>
     /// naming the JSON path of a block that does not validate.</summary>
@@ -152,6 +165,7 @@ internal sealed class PresentationPlan
         {
             var compat = new List<string>();
             if (bluetooth) compat.AddRange(bt.Compatible);
+            else compat.Add(UsbBusMarker);
             compat.Add("root\\HIDMaestroGamepad");
             compat.Add("root\\HIDMaestro");
             return new PresentationPlan
@@ -204,11 +218,8 @@ internal sealed class PresentationPlan
                        : ownContainer ? $"VID_{vid}&PID_{pid}"
                        : "HIDClass";
             hwId = $"root\\VID_{vid}&PID_{pid}";
-            if (bluetooth)
-            {
-                btHardware = bt.Hardware;
-                compatIds = bt.Compatible;
-            }
+            btHardware = bluetooth ? bt.Hardware : Array.Empty<string>();
+            compatIds = bluetooth ? bt.Compatible : new[] { UsbBusMarker };
         }
         // root\HIDMaestro, which this driver's INF matches, comes before the
         // Bluetooth hardware IDs, so no INF that lists one of those can

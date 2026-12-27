@@ -401,13 +401,12 @@ internal static partial class DeviceNodeCreator
             // same devnode we already have: pure overhead. SetAllNamingProperties
             // is a strict superset (BusReportedDeviceDesc + FriendlyName +
             // DeviceDesc on root + first HID child) and skips the walk. The
-            // root takes the device node's name, the HID child the HID
-            // device's, which is the device node's unless the profile names
-            // it (hidDeviceDescription).
+            // root takes the device node's name. The HID child takes the
+            // profile's hidDeviceDescription, and without one keeps the name
+            // Windows gives it.
             string displayName = profile.DeviceDescription ?? profile.ProductString;
-            string hidName = profile.HidDeviceDescription ?? displayName;
             if (devInstId != null)
-                try { DeviceProperties.SetAllNamingProperties(devInstId, displayName, hidName); }
+                try { DeviceProperties.SetAllNamingProperties(devInstId, displayName, profile.HidDeviceDescription); }
                 catch { }
 
             return new Result(true, devInstId);

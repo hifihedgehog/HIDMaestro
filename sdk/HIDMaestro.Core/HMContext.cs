@@ -1265,13 +1265,13 @@ public sealed class HMContext : IDisposable
 
         foreach (var c in all)
         {
-            // The device node's name for the nodes a create made, the HID
-            // device's for every node under them.
+            // The device node's name for the nodes a create made, and the HID
+            // device's for every node under them, which is Windows' own
+            // unless the profile has one.
             string name = c.Profile.Inner.DeviceDescription
                           ?? c.Profile.Inner.ProductString
                           ?? "Controller";
-            string hidName = c.Profile.Inner.HidDeviceDescription ?? name;
-            try { Internal.DeviceProperties.ApplyFriendlyNameForController(c.Index, name, hidName); }
+            try { Internal.DeviceProperties.ApplyFriendlyNameForController(c.Index, name, c.Profile.Inner.HidDeviceDescription); }
             catch { /* per-controller failure shouldn't break the whole pass */ }
         }
     }

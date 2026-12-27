@@ -13,7 +13,9 @@ namespace HIDMaestro.Internal;
 /// <para>Each setter takes two names: one for the node it is given, the
 /// device node a create made, and one for the nodes under it, which are the
 /// device's HID device (a profile's deviceDescription and
-/// hidDeviceDescription).</para>
+/// hidDeviceDescription). A profile without a hidDeviceDescription passes
+/// null for the second, and the HID device keeps the name Windows gives it,
+/// as a real device's does (<see cref="NameHidDevice"/>).</para>
 ///
 /// <para>The HID class driver tends to override <c>FriendlyName</c> and
 /// <c>DeviceDesc</c> after device install (it pulls them from the INF), so
@@ -55,14 +57,23 @@ internal static partial class DeviceProperties
         pid = 4
     };
 
+    // DEVPKEY_Device_DriverDesc = {a8b865dd-2e3d-4094-ad97-e593a70c75d6}, 4
+    private static DEVPROPKEY DEVPKEY_DriverDesc = new()
+    {
+        fmtid = new Guid(0xa8b865dd, 0x2e3d, 0x4094, 0xad, 0x97, 0xe5, 0x93, 0xa7, 0x0c, 0x75, 0xd6),
+        pid = 4
+    };
+
+    private const uint DEVPROP_TYPE_EMPTY = 0x00;
     private const uint DEVPROP_TYPE_STRING = 0x12;
 
     // ── public helpers ───────────────────────────────────────────────────
 
     /// <summary>Set the bus-reported device description on the given device
     /// instance to <paramref name="description"/> and on its first HID child
-    /// (if present) to <paramref name="hidDescription"/>.</summary>
-    public static void SetBusReportedDeviceDesc(string instanceId, string description, string hidDescription)
+    /// (if present) to <paramref name="hidDescription"/>, or leaves the child
+    /// Windows' own with null.</summary>
+    public static void SetBusReportedDeviceDesc(string instanceId, string description, string? hidDescription)
     {
         if (CM_Locate_DevNodeW(out uint devInst, instanceId, 0) != 0) return;
 
@@ -72,6 +83,7 @@ internal static partial class DeviceProperties
 
         if (CM_Get_Child(out uint childInst, devInst, 0) == 0)
         {
+            if (hidDescription == null) { NameHidDevice(childInst, null); return; }
             byte[] hidBytes = Encoding.Unicode.GetBytes(hidDescription + "\0");
             CM_Set_DevNode_PropertyW(childInst, ref DEVPKEY_BusReportedDeviceDesc,
                 DEVPROP_TYPE_STRING, hidBytes, (uint)hidBytes.Length, 0);
@@ -80,9 +92,9 @@ internal static partial class DeviceProperties
 
     /// <summary>Set FriendlyName + DeviceDesc on the given root device instance
     /// to <paramref name="name"/> and on its first HID child to
-    /// <paramref name="hidName"/>. Returns false if the device couldn't be
-    /// located.</summary>
-    public static bool SetDeviceFriendlyName(string rootInstanceId, string name, string hidName)
+    /// <paramref name="hidName"/>, or leaves the child Windows' own with
+    /// null. Returns false if the device couldn't be located.</summary>
+    public static bool SetDeviceFriendlyName(string rootInstanceId, string name, string? hidName)
     {
         if (CM_Locate_DevNodeW(out uint devInst, rootInstanceId, 0) != 0)
             return false;
@@ -96,6 +108,7 @@ internal static partial class DeviceProperties
 
         if (CM_Get_Child(out uint childInst, devInst, 0) == 0)
         {
+            if (hidName == null) { NameHidDevice(childInst, null); return true; }
             byte[] hidBytes = Encoding.Unicode.GetBytes(hidName + "\0");
             CM_Set_DevNode_PropertyW(childInst, ref DEVPKEY_FriendlyName,
                 DEVPROP_TYPE_STRING, hidBytes, (uint)hidBytes.Length, 0);
@@ -111,9 +124,9 @@ internal static partial class DeviceProperties
     /// twice. Saves 2 CM_Locate_DevNodeW + 2 CM_Get_Child kernel transitions
     /// per controller: small but called per-CreateController on the
     /// critical path. The root gets <paramref name="name"/> and its first HID
-    /// child <paramref name="hidName"/>. Returns false if the root devnode
-    /// wasn't located.</summary>
-    public static bool SetAllNamingProperties(string rootInstanceId, string name, string hidName)
+    /// child <paramref name="hidName"/>, or Windows' own name with null.
+    /// Returns false if the root devnode wasn't located.</summary>
+    public static bool SetAllNamingProperties(string rootInstanceId, string name, string? hidName)
     {
         if (CM_Locate_DevNodeW(out uint devInst, rootInstanceId, 0) != 0)
             return false;
@@ -131,23 +144,62 @@ internal static partial class DeviceProperties
 
         // HID child (if any): the same triple, with the HID device's name
         if (CM_Get_Child(out uint childInst, devInst, 0) == 0)
-        {
-            byte[] hidBytes = Encoding.Unicode.GetBytes(hidName + "\0");
-            uint hidLen = (uint)hidBytes.Length;
-            CM_Set_DevNode_PropertyW(childInst, ref DEVPKEY_BusReportedDeviceDesc,
-                DEVPROP_TYPE_STRING, hidBytes, hidLen, 0);
-            CM_Set_DevNode_PropertyW(childInst, ref DEVPKEY_FriendlyName,
-                DEVPROP_TYPE_STRING, hidBytes, hidLen, 0);
-            CM_Set_DevNode_PropertyW(childInst, ref DEVPKEY_DeviceDesc,
-                DEVPROP_TYPE_STRING, hidBytes, hidLen, 0);
-        }
+            NameHidDevice(childInst, hidName);
         return true;
+    }
+
+    /// <summary>Names one HID device: <paramref name="hidName"/>, or, with
+    /// null, the name Windows gives it.
+    ///
+    /// <para>Windows gives a HID device a description alone, the one of the
+    /// INF that binds it ("HID-compliant game controller" from input.inf),
+    /// and no friendly name. Read on the HID devices of the development
+    /// laptop, 2026-12-27. Windows.Gaming.Input shows that description as
+    /// the controller's name, for a real pad and for a USB/IP one. Releases
+    /// before 2.4.4 wrote the product's name as its friendly name and as its
+    /// description, so a HID device with one text in both gets Windows' own
+    /// back. Any other is left alone, so a friendly name that another
+    /// program's INF gave stays. The bus-reported description is no mark of
+    /// those releases: Windows refuses that write with CR_ACCESS_DENIED
+    /// (read on build 26200).</para></summary>
+    private static void NameHidDevice(uint inst, string? hidName)
+    {
+        if (hidName != null)
+        {
+            byte[] bytes = Encoding.Unicode.GetBytes(hidName + "\0");
+            Set(ref DEVPKEY_BusReportedDeviceDesc, bytes);
+            Set(ref DEVPKEY_FriendlyName, bytes);
+            Set(ref DEVPKEY_DeviceDesc, bytes);
+            return;
+        }
+        string? friendly = ReadString(inst, ref DEVPKEY_FriendlyName);
+        if (string.IsNullOrEmpty(friendly) || friendly != ReadString(inst, ref DEVPKEY_DeviceDesc)) return;
+        CM_Set_DevNode_PropertyW(inst, ref DEVPKEY_FriendlyName, DEVPROP_TYPE_EMPTY, null, 0, 0);
+        CM_Set_DevNode_PropertyW(inst, ref DEVPKEY_BusReportedDeviceDesc, DEVPROP_TYPE_EMPTY, null, 0, 0);
+        if (ReadString(inst, ref DEVPKEY_DriverDesc) is { Length: > 0 } driver && driver != friendly)
+            Set(ref DEVPKEY_DeviceDesc, Encoding.Unicode.GetBytes(driver + "\0"));
+
+        void Set(ref DEVPROPKEY key, byte[] value) =>
+            CM_Set_DevNode_PropertyW(inst, ref key, DEVPROP_TYPE_STRING, value, (uint)value.Length, 0);
+    }
+
+    /// <summary>A string property of a devnode, or null when it has
+    /// none.</summary>
+    private static string? ReadString(uint inst, ref DEVPROPKEY key)
+    {
+        uint size = 0;
+        CM_Get_DevNode_PropertyW(inst, ref key, out _, null, ref size, 0);
+        if (size == 0) return null;
+        var buf = new byte[size];
+        return CM_Get_DevNode_PropertyW(inst, ref key, out uint type, buf, ref size, 0) == 0 && type == DEVPROP_TYPE_STRING
+            ? Encoding.Unicode.GetString(buf, 0, (int)size).TrimEnd('\0') : null;
     }
 
     /// <summary>Sets FriendlyName + DeviceDesc on every <c>ROOT\VID_*</c>
     /// HIDMaestro root device whose <c>Device Parameters\ControllerIndex</c>
     /// matches <paramref name="controllerIndex"/> to <paramref name="name"/>,
-    /// and on the device's first HID child to <paramref name="hidName"/>.
+    /// and on the device's first HID child to <paramref name="hidName"/>, or
+    /// leaves the child Windows' own with null.
     /// With <paramref name="controllerIndex"/> = -1 (legacy single-
     /// controller behavior) updates ALL HIDMaestro VID_ devices regardless
     /// of index: used only by paths that don't need filtering.
@@ -155,10 +207,9 @@ internal static partial class DeviceProperties
     /// <para>Multi-controller setups MUST pass an explicit index, otherwise
     /// naming controller N will clobber controller N-1's name.</para>
     /// </summary>
-    public static void FixHidChildNames(string name, string hidName, int controllerIndex = -1)
+    public static void FixHidChildNames(string name, string? hidName, int controllerIndex = -1)
     {
         byte[] strBytes = Encoding.Unicode.GetBytes(name + "\0");
-        byte[] hidBytes = Encoding.Unicode.GetBytes(hidName + "\0");
 
         // Sweep BOTH SWD\ (post-slot-1-skip-fix) and ROOT\ (legacy) enumerator
         // roots: multi-controller setups after the migration have HIDMAESTRO
@@ -203,12 +254,7 @@ internal static partial class DeviceProperties
                         CM_Set_DevNode_PropertyW(devInst, ref DEVPKEY_DeviceDesc,
                             DEVPROP_TYPE_STRING, strBytes, (uint)strBytes.Length, 0);
                         if (CM_Get_Child(out uint childInst, devInst, 0) == 0)
-                        {
-                            CM_Set_DevNode_PropertyW(childInst, ref DEVPKEY_FriendlyName,
-                                DEVPROP_TYPE_STRING, hidBytes, (uint)hidBytes.Length, 0);
-                            CM_Set_DevNode_PropertyW(childInst, ref DEVPKEY_DeviceDesc,
-                                DEVPROP_TYPE_STRING, hidBytes, (uint)hidBytes.Length, 0);
-                        }
+                            NameHidDevice(childInst, hidName);
                     }
                 }
             }
@@ -224,11 +270,11 @@ internal static partial class DeviceProperties
     /// and matches by <c>Device Parameters\ControllerIndex</c>, applying
     /// FriendlyName + DeviceDesc + BusReportedDeviceDesc to the root device
     /// as <paramref name="name"/> and to every HID child/grandchild as
-    /// <paramref name="hidName"/>.</summary>
-    public static void ApplyFriendlyNameForController(int controllerIndex, string name, string hidName)
+    /// <paramref name="hidName"/>, or leaves those Windows' own with
+    /// null.</summary>
+    public static void ApplyFriendlyNameForController(int controllerIndex, string name, string? hidName)
     {
         byte[] strBytes = Encoding.Unicode.GetBytes(name + "\0");
-        byte[] hidBytes = Encoding.Unicode.GetBytes(hidName + "\0");
 
         void Apply(uint inst, byte[] bytes)
         {
@@ -284,7 +330,7 @@ internal static partial class DeviceProperties
                     if (CM_Get_Child(out uint child, devInst, 0) == 0)
                     {
                         uint cur = child;
-                        do { Apply(cur, hidBytes); }
+                        do { NameHidDevice(cur, hidName); }
                         while (CM_Get_Sibling(out cur, cur, 0) == 0);
                     }
                 }
@@ -312,5 +358,8 @@ internal static partial class DeviceProperties
     private static partial uint CM_Get_Sibling(out uint pdnDevInst, uint dnDevInst, uint ulFlags);
 
     [LibraryImport("CfgMgr32.dll", SetLastError = true)]
-    private static partial uint CM_Set_DevNode_PropertyW(uint dnDevInst, ref DEVPROPKEY propertyKey, uint propertyType, byte[] propertyBuffer, uint propertyBufferSize, uint ulFlags);
+    private static partial uint CM_Set_DevNode_PropertyW(uint dnDevInst, ref DEVPROPKEY propertyKey, uint propertyType, byte[]? propertyBuffer, uint propertyBufferSize, uint ulFlags);
+
+    [LibraryImport("CfgMgr32.dll", SetLastError = true)]
+    private static partial uint CM_Get_DevNode_PropertyW(uint dnDevInst, ref DEVPROPKEY propertyKey, out uint propertyType, [Out] byte[]? propertyBuffer, ref uint propertyBufferSize, uint ulFlags);
 }

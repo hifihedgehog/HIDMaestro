@@ -123,10 +123,9 @@ public sealed class ControllerProfile
 
     /// <summary>The name of the device node: on UMDF2 the root devnode, the
     /// xinputhid path's SWD parent and the XUSB companion, as Device Manager
-    /// shows them. Null means <see cref="ProductString"/>. The HID child and
-    /// the Game Controllers entry take this name too unless
-    /// <see cref="HidDeviceDescription"/> or <see cref="JoystickName"/> gives
-    /// another.</summary>
+    /// shows them. Null means <see cref="ProductString"/>. The Game
+    /// Controllers entry takes this name too unless <see cref="JoystickName"/>
+    /// gives another.</summary>
     [JsonPropertyName("deviceDescription")]
     public string? DeviceDescription { get; set; }
 
@@ -136,8 +135,10 @@ public sealed class ControllerProfile
     /// reports this name for the controller, so a profile whose real device's
     /// Windows.Gaming.Input name differs from its HID node's Device Manager
     /// name sets the Windows.Gaming.Input name. On USB/IP Windows names the
-    /// HID node from its own INF. Null means the device node's name
-    /// (<see cref="DisplayName"/>).</summary>
+    /// HID node from its own INF. Null leaves it the name Windows gives it on
+    /// UMDF2 too, "HID-compliant game controller" for a game controller, as a
+    /// real device's HID node has. Before 2.4.4 null meant the device node's
+    /// name.</summary>
     [JsonPropertyName("hidDeviceDescription")]
     public string? HidDeviceDescription { get; set; }
 

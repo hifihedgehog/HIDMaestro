@@ -160,8 +160,8 @@ public sealed class HMProfileBuilder
     /// under the device node on UMDF2, which Windows.Gaming.Input reports for
     /// the controller there. A device whose Windows.Gaming.Input name differs
     /// from its HID node's Device Manager name takes the Windows.Gaming.Input
-    /// name (falls back to DeviceDescription, then ProductString, if
-    /// null).</summary>
+    /// name. With null the node keeps the name Windows gives it, as a real
+    /// device's does.</summary>
     public HMProfileBuilder HidDeviceDescription(string? desc) { _hidDeviceDescription = desc; return this; }
 
     /// <summary>Set the name Game Controllers (joy.cpl) shows for the device,

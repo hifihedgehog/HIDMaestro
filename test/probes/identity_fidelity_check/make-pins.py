@@ -1,11 +1,11 @@
 # Writes identity_fidelity_check's pins file from two records of the same
 # machine, one per backend. A reading both backends give is one line. A
 # reading only one gives is a line that names the backend, under a comment
-# that says why the backends differ there, chosen by the kind of profile
-# and the shape of the difference. A difference no rule here covers stops
-# the run, so every one is looked at once.
+# that says why the backends differ there, chosen by the kind of profile.
+# A difference no rule here covers stops the run, so every one is looked at
+# once.
 #   python -I make-pins.py <umdf2 record> <usbip record> <profiles dir> <out> [<umdf2 later record> <usbip later record>]
-import glob, json, os, re, sys
+import glob, json, os, sys
 from collections import defaultdict
 
 sys.stdout.reconfigure(encoding='utf-8', errors='backslashreplace')
@@ -15,13 +15,15 @@ over_a, over_b = (sys.argv[5:7] + [None, None])[:2]
 READERS = ('create', 'hid', 'xinput', 'wgi', 'sdl', 'chrome')
 
 def load(path):
-    pins, cur, head = {}, None, ''
+    # The comment lines a record opens with say where it comes from.
+    pins, cur, head = {}, None, []
     for raw in open(path, encoding='utf-8'):
         line = raw.rstrip('\n')
         if not line.strip():
             continue
         if line.startswith('#'):
-            head = head or line
+            if cur is None:
+                head.append('#   ' + line.lstrip('# '))
             continue
         if not line.startswith(' '):
             cur = pins.setdefault(line.strip(), defaultdict(list))
@@ -62,21 +64,20 @@ def kind(pid):
         return 'xbox-bt' if bt else 'xbox-wired'
     return 'bt' if bt else 'usb'
 
+# Why the backends differ, by the kind of profile. A kind without an entry
+# reads the same on both, and a difference there stops the run.
 REASON = {
-    'bus': "A UMDF2 device sits on a root-enumerated node, which carries no USB compatible ID, so hidapi's rule "
-           "names no bus there. SDL reads the pad as USB on both, as it reads every pad that is not Bluetooth.",
-    'wginame': "On UMDF2 the SDK gives the HID child the profile's product name, where a USB device's child keeps "
-               "Windows' own description, and Windows.Gaming.Input reads that name.",
     'xbox360': "On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID "
                "version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB "
                "companion answers XInput and the HID device is HIDMaestro's own.",
-    'xbox-wired': "On USB/IP Windows' GIP driver makes the pad's HID device as 045E:02FF, as it does for a real pad "
-                  "on a cable, and names it. On UMDF2 the HID device carries the profile's own IDs and name.",
+
+    'xbox-wired': "Windows.Gaming.Input reads the HID device's IDs on UMDF2, which the profile's hidPid makes "
+                  "045E:02FF, and on USB/IP the GIP device's, the pad's own.",
+
     'xbox-bt': "On USB/IP xinputhid sits on the device's own node, as on a real Bluetooth pad's, and XInput and "
                "Windows.Gaming.Input report the pad wireless, with the pad's own descriptor and its collections. "
                "On UMDF2 xinputhid sits on the HID child, the arrangement of a pad on a cable, and they report it wired.",
-    'chrome': "Chrome builds the id from the name Windows.Gaming.Input or the HID device gives, which differs as "
-              "the line above says.",
+
     'usbip-only': "Only the USB/IP backend presents this profile.",
 }
 
@@ -88,6 +89,20 @@ OTHER_IDS = {
     ('xbox-360-wireless', 'wgi'): "Windows gives the pad behind the Xbox 360 wireless receiver no product ID of its own, "
                                   "so Windows.Gaming.Input reports 045E:0000 for it.",
 }
+
+# The same for every profile of a kind, by kind and reader.
+GIP_HID = ("Windows' GIP driver makes a wired pad's HID device as 045E:02FF, version 0000, and on UMDF2 the profile's "
+           "hidPid and hidVersionNumber give the driver's HID device the same. ")
+OTHER_IDS_OF_KIND = {
+    ('xbox-wired', 'hid'): "Windows' GIP driver makes a wired pad's HID device as 045E:02FF, version 0000, and names it, "
+                           "and on UMDF2 the profile's hidPid, hidVersionNumber and hidProductString give the driver's "
+                           "HID device the same.",
+    ('xbox-wired', 'xinput'): GIP_HID + "XInput reports the HID device's IDs.",
+    ('xbox-wired', 'sdl'): GIP_HID + "SDL reads the pad through XInput, which reports the HID device's IDs.",
+}
+
+def other_ids(pid, reader):
+    return OTHER_IDS.get((pid, reader)) or OTHER_IDS_OF_KIND.get((kind(pid), reader))
 
 # Readings a Windows gives only from a build on, by profile, reader and a
 # part of the line, and why. The records are of a newer Windows, so they
@@ -109,22 +124,9 @@ def pinned(pid, tag, reader, v):
             return ['  # ' + why, f'  {head}>={build} {v}']
     return [f'  {head} {v}']
 
-def unquoted(v):
-    return re.sub(r'"[^"]*"', '"?"', v)
-
-def classify(pid, reader, va, vb):
+def classify(pid, reader):
     k = kind(pid)
-    if k in ('xbox360', 'xbox-wired', 'xbox-bt'):
-        return k
-    if reader == 'hid':
-        if sorted(x.replace('bus unknown', 'bus USB') for x in va) == sorted(vb):
-            return 'bus'
-    if reader == 'wgi':
-        if sorted(unquoted(x) for x in va) == sorted(unquoted(x) for x in vb):
-            return 'wginame'
-    if reader == 'chrome':
-        return 'chrome'
-    return None
+    return k if k in REASON and (k != 'xbox-wired' or reader == 'wgi') else None
 
 lines = [
     '# identity_fidelity_check pins: what each reader names every deployable profile, on each backend.',
@@ -133,8 +135,8 @@ lines = [
     '# why, and so does a line that carries IDs other than the profile\'s own. A comment holds for the',
     '# lines of the same reader, backend and build after it. Written by make-pins.py beside this file',
     '# from two records:',
-    '#   ' + head_a.lstrip('# '),
-    '#   ' + head_b.lstrip('# '),
+    *head_a,
+    *head_b,
     '',
 ]
 unknown = []
@@ -149,8 +151,8 @@ for pid in sorted(set(a) | set(b)):
         va = sorted(a[pid].get(reader, [])) if in_a else []
         vb = sorted(b[pid].get(reader, [])) if in_b else []
         if in_a and in_b and va == vb:
-            if va and (pid, reader) in OTHER_IDS:
-                lines.append('  # ' + OTHER_IDS[(pid, reader)])
+            if va and other_ids(pid, reader):
+                lines.append('  # ' + other_ids(pid, reader))
             for v in va:
                 lines.extend(pinned(pid, '', reader, v))
             continue
@@ -165,7 +167,7 @@ for pid in sorted(set(a) | set(b)):
                 lines.extend(own)
                 again = len(own) > 1
             continue
-        reason = classify(pid, reader, va, vb)
+        reason = classify(pid, reader)
         if reason is None:
             unknown.append((pid, reader, va, vb))
             continue
