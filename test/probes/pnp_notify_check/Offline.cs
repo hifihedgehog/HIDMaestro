@@ -2468,12 +2468,14 @@ internal static class Offline
             // One after another, the second and third would each be handed
             // the whole budget for their wait on the machine-wide lock. Spent
             // together, the first is handed it and the others what is left of
-            // it once that wait is charged, nothing: the bounds the stand-in
-            // lock is handed sum to the budget once, whatever the load.
+            // it once that wait is charged. That is what a timed wait ends
+            // before its bound, less than TimerSlack, so the bounds the
+            // stand-in lock is handed sum to the budget once and that much
+            // for each take.
             var b10 = ConcurrentInExit(threads: 3, exitBudgetMs: 300, workMs: 0, otherHoldMs: Timeout.Infinite);
             Check("exit signal: another program holds the lock until the removals have returned, three removals of this process at once, a 300 ms exit budget -> all three refused once it is spent, the budget handed out once, not once a removal",
                   b10.Removed == 0 && b10.Refused == 3 && b10.Ms.All(ms => ms >= 300 - TimerSlack)
-                  && b10.Bounds.Count > 0 && b10.Bounds.Sum() <= 300 + b10.Bounds.Count,
+                  && b10.Bounds.Count > 0 && b10.Bounds.Sum() <= 300 + TimerSlack * b10.Bounds.Count,
                   $"{b10.Removed} removed, {b10.Refused} refused, after [{string.Join(", ", b10.Ms)}] ms, wait bounds handed out [{string.Join(", ", b10.Bounds)}] ms");
             var b11 = BoundBehindOwnThread(boundMs: 300, ownWorkMs: 0, otherHoldMs: Timeout.Infinite);
             Check("a 300 ms bound, behind a thread of this process that waits for another program's hold until the bounded removal has returned -> refused once the bound is spent, that wait counted",

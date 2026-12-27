@@ -458,8 +458,9 @@ public sealed class HMProfile
     /// <summary>The analog trigger-shaped axes the profile exposes, the
     /// left trigger first: two on a gamepad, one on a handbrake, none on a
     /// stick-only device. A wheel lists its accelerator and its brake, a
-    /// flight stick its throttle and its rudder, and a device's further
-    /// pedals are in its layout (<see cref="AsPedals"/>). A program writes
+    /// flight stick its throttle and its rudder, rudder pedals the rudder and
+    /// one toe brake, and a device's further pedals are in its layout
+    /// (<see cref="AsPedals"/>). A program writes
     /// each to <see cref="HMGamepadState.Axes"/> at the entry's
     /// <c>Axis</c>. Each rests at 0, released, and a rudder at its center,
     /// 0.5.</summary>

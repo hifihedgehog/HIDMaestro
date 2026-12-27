@@ -94,7 +94,7 @@ internal static class Controls
         thrustmaster-t300rs          X/Y       -      Rx        Ry  X,Z,Rz
         thrustmaster-t80             X/None    -      Ry        Rx  X,Y,Z,Rz
         steelseries-srws1            Steering/None - Throttle   Brake Steering
-        thrustmaster-t-rudder-pedals -         -      X         -   Z
+        thrustmaster-t-rudder-pedals -         -      Z         X   Z
         thrustmaster-t-flight-hotas-4 X/Y      -      Z         Rz  X,Y,Rz
         thrustmaster-t-flight-hotas-one X/Y    -      Z         Rz  X,Y,Rz,Slider,Dial
         saitek-x52                   X/Y       MoveRightLeft/MoveUpDown  Z  Rz  X,Y,Rz,MoveRightLeft,MoveUpDown

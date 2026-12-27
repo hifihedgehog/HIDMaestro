@@ -536,8 +536,8 @@ public class HidReportBuilder
     /// <item>wheel: wheel.axis → LeftStickX, pedal[role=clutch] → LeftStickY,
     ///       pedal[role=accelerator|throttle] → LeftTrigger,
     ///       pedal[role=brake] → RightTrigger</item>
-    /// <item>pedals: pedal[role=accelerator|throttle] → LeftTrigger,
-    ///       pedal[role=brake] → RightTrigger</item>
+    /// <item>pedals: pedal[role=accelerator|throttle] → LeftTrigger, or
+    ///       pedal[role=rudder] on rudder pedals, pedal[role=brake] → RightTrigger</item>
     /// <item>handbrake / single_axis_accessory: axis → LeftTrigger</item>
     /// <item>arcade_stick / dance_pad / guitar / motion_wand / remote /
     ///       controller_adapter / shifter: none (these devices don't fit
@@ -618,7 +618,8 @@ public class HidReportBuilder
                 break;
 
             case HMPedalsLayout p:
-                LeftTrigger  = FindPedal(p.Pedals, HMAxisRole.Accelerator, HMAxisRole.Throttle);
+                LeftTrigger  = FindPedal(p.Pedals, HMAxisRole.Accelerator, HMAxisRole.Throttle)
+                               ?? FindPedal(p.Pedals, HMAxisRole.Rudder);
                 RightTrigger = FindPedal(p.Pedals, HMAxisRole.Brake);
                 break;
 
