@@ -1,0 +1,301 @@
+// One answer at a time on each IN endpoint (UsbipEmulatedDevice.Answers.cs),
+// what a new import is sent first, and the audio engine's streams apart from
+// each other. In process, with the fake host of Program.Wake.cs.
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+using HIDMaestro;
+using HIDMaestro.Internal;
+using HIDMaestro.Internal.Usbip;
+
+internal static partial class Program
+{
+    static void AnswersOffline(ControllerProfile ds)
+    {
+        Console.WriteLine("\n-- One answer at a time on an endpoint, and streams apart --");
+        int hold = UsbipEmulatedDevice.AnswerHoldMicros;
+        try
+        {
+            // Long enough to look at what waits before its time is over.
+            UsbipEmulatedDevice.AnswerHoldMicros = 400_000;
+            Contained("a second report behind one on its way", () => SecondReportWaits(ds));
+            Contained("a keyboard's reports behind one on its way", KeyboardReportsWaitInOrder);
+            Contained("a host with one read", () => SingleReadHost(ds));
+        }
+        finally { UsbipEmulatedDevice.AnswerHoldMicros = hold; }
+        Contained("two reads and a burst", () => BurstOverTwoReads(ds));
+        Contained("a new import of a pad that reports on change", NewImportGetsLastReport);
+        Contained("a stream open as its import drops", () => StreamEndsWithImport(ds));
+        Contained("a stream that closes beside another", () => StreamsApart(ds));
+        Contained("a recording's start", () => RecordingStartsNow(ds));
+        Contained("a microphone packet's size", () => MicrophonePacketSize(ds));
+        Contained("an audio event after Dispose", () => NoFramesAfterDispose(ds));
+        Contained("a transfer's start frame", () => StartFrameOnTheBusClock(ds));
+    }
+
+    /// <summary>Two reads parked and two frames right after each other: the
+    /// first frame goes to the older read. The second waits until the host's
+    /// next read, which says the first arrived, and goes to the read that
+    /// waited, not to the new one. A newer frame replaces one that waits.
+    /// With no further read of the host's the frame goes out once the hold is
+    /// over.</summary>
+    static void SecondReportWaits(ControllerProfile ds)
+    {
+        using var rig = new HandoffRig(ds, HandoffIndex + 40);
+        uint a = rig.SubmitIn(rig.PrimaryIn, 64), b = rig.SubmitIn(rig.PrimaryIn, 64);
+        rig.Frame(61);
+        var ra = rig.Next();
+        rig.Frame(62);
+        bool waits = WaitUntil(() => rig.NewestHeldMark == 62, Hang) && rig.ParkedReads == 1 && rig.Available == 0;
+        rig.Frame(63);
+        bool replaced = WaitUntil(() => rig.NewestHeldMark == 63, Hang) && rig.QueuedFrames == 1;
+        uint c = rig.SubmitIn(rig.PrimaryIn, 64);
+        // Sent on this thread by the read that came.
+        bool atOnce = rig.Available > 0;
+        var rb = rig.Next();
+        Check("a report right behind another waits for the host's next read, then the read before that one gets the newest",
+              ra.IsFrame(a, 61) && waits && replaced && atOnce && rb.IsFrame(b, 63) && rig.ParkedReads == 1,
+              $"first read {ra}, second frame waits {waits}, newer one took its place {replaced}, sent as the read came {atOnce}, second read {rb}, {rig.ParkedReads} parked");
+        long from = Stopwatch.GetTimestamp();
+        rig.Frame(64);
+        bool waitsAgain = WaitUntil(() => rig.NewestHeldMark == 64, Hang);
+        var rc = rig.NextWithin(Hang);
+        double ms = Stopwatch.GetElapsedTime(from).TotalMilliseconds;
+        Check("a report whose host sends no read meanwhile goes out once the hold is over",
+              waitsAgain && rc.IsFrame(c, 64) && ms >= 300, $"waits {waitsAgain}, {rc} after {ms:F0} ms");
+    }
+
+    /// <summary>Every report of a keyboard goes out, in order, one for each
+    /// read the host sends.</summary>
+    static void KeyboardReportsWaitInOrder()
+    {
+        using var rig = new HandoffRig(KeyboardCopy("s43-keyboard-answers-in-order"), HandoffIndex + 41);
+        uint a = rig.SubmitIn(rig.PrimaryIn, 64), b = rig.SubmitIn(rig.PrimaryIn, 64);
+        rig.Frame(61);
+        var ra = rig.Next();
+        bool two = rig.FrameQueued(62) && rig.FrameQueued(63) && rig.Available == 0 && rig.QueuedFrames == 2;
+        uint c = rig.SubmitIn(rig.PrimaryIn, 64);
+        var rb = rig.Next();
+        bool one = rig.QueuedFrames == 1 && rig.Available == 0;
+        rig.SubmitIn(rig.PrimaryIn, 64);
+        var rc = rig.Next();
+        Check("a keyboard's reports behind one on its way go out in order, one for each read",
+              ra.IsFrame(a, 61) && two && rb.IsFrame(b, 62) && one && rc.IsFrame(c, 63) && rig.QueuedFrames == 0,
+              $"{ra}, two wait {two}, {rb}, one waits {one}, {rc}");
+    }
+
+    /// <summary>A host that keeps a single read has no answer on its way
+    /// when that read is parked, so a report goes to it at once, however soon
+    /// after the last.</summary>
+    static void SingleReadHost(ControllerProfile ds)
+    {
+        using var rig = new HandoffRig(ds, HandoffIndex + 42);
+        uint a = rig.SubmitIn(rig.PrimaryIn, 64);
+        // Past the time in which a host adds its second read.
+        Thread.Sleep(40);
+        rig.Frame(61);
+        var ra = rig.Next();
+        long from = Stopwatch.GetTimestamp();
+        uint b = rig.SubmitIn(rig.PrimaryIn, 64);
+        rig.Frame(62);
+        var rb = rig.NextWithin(Hang);
+        double ms = Stopwatch.GetElapsedTime(from).TotalMilliseconds;
+        Check("a host with one read gets the next report without the hold",
+              ra.IsFrame(a, 61) && rb.IsFrame(b, 62) && ms < 300, $"{ra}, then {rb} after {ms:F1} ms");
+    }
+
+    /// <summary>The hold at its shipped length, over a host that keeps two
+    /// reads and sends the next one as an answer arrives: 2,000 pairs of
+    /// frames written back to back. The reads are answered in the order they
+    /// came, no frame comes twice or behind a newer one, and the last frame
+    /// written is the last one read.</summary>
+    static void BurstOverTwoReads(ControllerProfile ds)
+    {
+        using var rig = new HandoffRig(ds, HandoffIndex + 43);
+        var expected = new Queue<uint>();
+        expected.Enqueue(rig.SubmitIn(rig.PrimaryIn, 64));
+        expected.Enqueue(rig.SubmitIn(rig.PrimaryIn, 64));
+        const int Pairs = 2000;
+        int last = 0, got = 0, wrongRead = 0, wrongOrder = 0;
+        void Take(HandoffRig.Message m)
+        {
+            int mark = m.Data![1] | m.Data[2] << 8;
+            if (m.Seq != expected.Dequeue()) wrongRead++;
+            if (mark <= last) wrongOrder++;
+            last = mark;
+            got++;
+            expected.Enqueue(rig.SubmitIn(rig.PrimaryIn, 64));
+        }
+        for (int i = 1; i <= Pairs; i++)
+        {
+            rig.FrameMarked((ushort)(2 * i - 1));
+            rig.FrameMarked((ushort)(2 * i));
+            while (rig.Available > 0) Take(rig.Next());
+        }
+        while (last != 2 * Pairs)
+        {
+            var m = rig.NextWithin(Hang);
+            if (m.Data == null) break;
+            Take(m);
+        }
+        Check("back-to-back frames reach the reads in their order, none twice, and the last frame last",
+              last == 2 * Pairs && wrongRead == 0 && wrongOrder == 0,
+              $"{got} reports for {2 * Pairs} frames, last {last}, {wrongRead} on another read, {wrongOrder} out of order");
+    }
+
+    /// <summary>A pad that sends a report only on a change has sent a new
+    /// import nothing, so the import's first read gets the report the pad
+    /// sent last, with what is held down.</summary>
+    static void NewImportGetsLastReport()
+    {
+        // As USB/IP presents a Bluetooth Xbox pad.
+        var bt = ControllerProfile.Parse(Encoding.UTF8.GetBytes(CatalogJson("xbox-series-xs-bt")))!.BluetoothHidForm();
+        using var rig = new HandoffRig(bt, HandoffIndex + 44);
+        uint a = rig.SubmitIn(rig.PrimaryIn, 64);
+        rig.Frame(5);
+        var ra = rig.NextWithin(Hang);
+        rig.Device.DetachConnection(rig.Connection);
+        bool claimed = rig.Device.TryClaimConnection(rig.Connection);
+        uint b = rig.SubmitIn(rig.PrimaryIn, 64);
+        var rb = rig.NextWithin(Hang);
+        rig.SubmitIn(rig.PrimaryIn, 64);
+        Thread.Sleep(20);
+        bool once = rig.Available == 0;
+        Check("a new import of a pad that reports on change gets its last report at the first read, once",
+              ra.Seq == a && ra.Data is { Length: > 1 } && claimed && rb.Seq == b && rb.Data != null && rb.Data.SequenceEqual(ra.Data!) && once,
+              $"before {ra}, claimed {claimed}, after {rb}, nothing more {once}");
+    }
+
+    /// <summary>An import that drops takes its streams with it: IsStreaming
+    /// reads false and StreamingChanged says so at once.</summary>
+    static void StreamEndsWithImport(ControllerProfile ds)
+    {
+        using var rig = new HandoffRig(ds, HandoffIndex + 45);
+        var engine = AudioOf(rig.Device);
+        var audio = new HMUsbAudio(ds, engine);
+        var raised = new System.Collections.Concurrent.ConcurrentQueue<bool>();
+        audio.Output.StreamingChanged += (_, on) => raised.Enqueue(on);
+        engine.SetAltSetting(InterfaceOf(ds, "audioStreamingOut"), 1);
+        bool open = audio.Output.IsStreaming && WaitUntil(() => raised.Count == 1, Hang);
+        rig.Device.DetachConnection(rig.Connection);
+        bool closed = !audio.Output.IsStreaming;
+        bool told = WaitUntil(() => raised.Count == 2, Hang) && raised.SequenceEqual(new[] { true, false });
+        Check("a stream ends with its import, and the program hears of it", open && closed && told,
+              $"open {open}, closed {closed}, raised {string.Join(", ", raised)}");
+    }
+
+    static byte InterfaceOf(ControllerProfile profile, string function) =>
+        UsbPresentation.Resolve(profile).Spec.Interfaces.First(i => i.Function == function).InterfaceNumber;
+
+    /// <summary>Each direction keeps its own time: a stream that closes
+    /// leaves the other's cursor where it is.</summary>
+    static void StreamsApart(ControllerProfile ds)
+    {
+        using var engine = new UsbAudioEngine(ds, (_, _, _) => { });
+        var t = typeof(UsbAudioEngine);
+        FieldInfo speaker = t.GetField("_outCursor", Private)!, microphone = t.GetField("_inCursor", Private)!;
+        byte outs = InterfaceOf(ds, "audioStreamingOut"), ins = InterfaceOf(ds, "audioStreamingIn");
+        (long, long) After(byte closes)
+        {
+            speaker.SetValue(engine, 1000L);
+            microphone.SetValue(engine, 2000L);
+            engine.SetAltSetting(closes, 0);
+            return ((long)speaker.GetValue(engine)!, (long)microphone.GetValue(engine)!);
+        }
+        var mic = After(ins);
+        var spk = After(outs);
+        Check("a stream that closes leaves the other stream's time alone", mic == (1000, 0) && spk == (0, 2000),
+              $"microphone closed: speaker {mic.Item1}, microphone {mic.Item2}. Speaker closed: {spk.Item1}, {spk.Item2}");
+    }
+
+    /// <summary>What was fed while nobody recorded is gone when a recording
+    /// starts, in whole frames, and what is fed while one runs stays.</summary>
+    static void RecordingStartsNow(ControllerProfile ds)
+    {
+        using var engine = new UsbAudioEngine(ds, (_, _, _) => { });
+        byte ins = InterfaceOf(ds, "audioStreamingIn");
+        engine.SubmitMicSamples(new byte[4000]);
+        int before = engine.MicBufferedBytes;
+        engine.SetAltSetting(ins, 1);
+        int opened = engine.MicBufferedBytes;
+        engine.SubmitMicSamples(new byte[400]);
+        engine.SetAltSetting(ins, 1);
+        int again = engine.MicBufferedBytes;
+        engine.SetAltSetting(ins, 0);
+        engine.SubmitMicSamples(new byte[6]);
+        engine.SetAltSetting(ins, 1);
+        int partial = engine.MicBufferedBytes;
+        Check("a recording starts without the sound from before it, and a frame cut in two keeps its place",
+              before == 4000 && opened == 0 && again == 400 && partial == 2,
+              $"{before} bytes before, {opened} once open, {again} after a second open, {partial} of a cut frame");
+    }
+
+    static void MicrophonePacketSize(ControllerProfile ds)
+    {
+        using var engine = new UsbAudioEngine(ds, (_, _, _) => { });
+        int Of(params uint[] lengths)
+        {
+            var urb = engine.RentUrb(lengths.Length, 0);
+            for (int i = 0; i < lengths.Length; i++) urb.Packets[i] = ((uint)(i * 200), lengths[i]);
+            return UsbAudioEngine.MicBytesPerPacket(urb, 192);
+        }
+        int even = Of(196, 196, 196), last = Of(196, 196, 100), first = Of(100, 196);
+        Check("a microphone packet carries one interval and never more than the transfer's shortest packet holds",
+              even == 192 && last == 100 && first == 100, $"{even}, {last}, {first}");
+    }
+
+    /// <summary>A transfer that completes after Dispose raises nothing.</summary>
+    static void NoFramesAfterDispose(ControllerProfile ds)
+    {
+        var engine = new UsbAudioEngine(ds, (_, _, _) => { });
+        int raised = 0;
+        engine.OutFrames += _ => raised++;
+        engine.OutSubmitted += _ => raised++;
+        var complete = typeof(UsbAudioEngine).GetMethod("CompleteIso", Private)!;
+        complete.Invoke(engine, new object[] { OutUrb(engine, 1, 1, new byte[] { 1, 0, 0, 0 }) });
+        int before = raised;
+        engine.Dispose();
+        complete.Invoke(engine, new object[] { OutUrb(engine, 2, 1, new byte[] { 2, 0, 0, 0 }) });
+        Check("no audio event comes after Dispose", before == 2 && raised == 2, $"{before} before, {raised} in all");
+    }
+
+    [DllImport("kernelbase.dll")]
+    static extern void QueryInterruptTime(out ulong interruptTime);
+
+    /// <summary>A transfer says it began as many milliseconds ago as it has
+    /// packets, on Windows' interrupt time, which is the bus time the root
+    /// hub's filter gives. Beside a filter that counts otherwise it says
+    /// 0.</summary>
+    static void StartFrameOnTheBusClock(ControllerProfile ds)
+    {
+        using var engine = new UsbAudioEngine(ds, (_, _, _) => { });
+        var clock = typeof(UsbAudioEngine).GetField("_frameClock", Private)!;
+        var complete = typeof(UsbAudioEngine).GetMethod("CompleteIso", Private)!;
+        (int Frame, long From, long To) One(bool isIn, int packets)
+        {
+            var urb = OutUrb(engine, 9, packets, new byte[packets * 4]);
+            urb.IsIn = isIn;
+            QueryInterruptTime(out ulong a);
+            complete.Invoke(engine, new object[] { urb });
+            QueryInterruptTime(out ulong b);
+            return (urb.StartFrame, (long)(a / 10_000), (long)(b / 10_000));
+        }
+        static bool Fits((int Frame, long From, long To) x, int packets) =>
+            x.Frame >= unchecked((int)(uint)x.From) - packets && x.Frame <= unchecked((int)(uint)x.To) - packets;
+        clock.SetValue(engine, 1);
+        var mic = One(true, 10);
+        var speaker = One(false, 10);
+        clock.SetValue(engine, 2);
+        var other = One(true, 10);
+        Check("a transfer's start frame is on the bus clock of the root hub's filter, and 0 where the hub counts otherwise",
+              Fits(mic, 10) && Fits(speaker, 10) && other.Frame == 0,
+              $"microphone {mic.Frame} at {mic.To}, speaker {speaker.Frame} at {speaker.To}, other filter {other.Frame}");
+    }
+}

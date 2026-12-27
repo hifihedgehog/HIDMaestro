@@ -422,7 +422,9 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
     /// length its URB asked for. Caller holds <see cref="_hidLock"/>.</summary>
     private void ParkInLocked(byte epAddr, uint seqnum, int transferLength)
     {
-        PendingFor(epAddr).Enqueue(seqnum);
+        var parked = PendingFor(epAddr);
+        parked.Enqueue(seqnum);
+        NoteParkedLocked(epAddr, parked.Count);
         _parkedInLength[seqnum] = Math.Max(0, transferLength);
     }
 
@@ -706,6 +708,9 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
             if (_startMessages is { Length: > 0 } start)
                 foreach (var m in start) QueueMessage(_primaryInEndpoint, m);
         }
+        // A pad that reports on change has sent this import nothing yet.
+        lock (_hidLock)
+            if (_lastSharedSeqNo != 0 && _frameQueue.Count == 0) QueueLastReportLocked();
         // Set before the import's reply goes out, on the reader that then
         // serves the import's requests.
         _loggedSetups = DeviceOrchestrator.DiagEnabled ? new HashSet<ulong>() : null;
@@ -726,11 +731,14 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
         // queued for them and the protocol state go while the connection
         // still holds the device: a new import claims it only once it is
         // let go, so nothing the new import parks is cleared here.
+        // Its audio streams end with it, and the program hears of it now.
         Audio?.Clear();
+        ResetAltSettings();
         lock (_hidLock)
         {
             foreach (var q in _pendingInterruptIn.Values) q.Clear();
             _parkedInLength.Clear();
+            ForgetReadsLocked();
             ClearFrameQueue();
             _ackPending = false;
         }
@@ -778,7 +786,9 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                     // with no event, then reads the section all the same.
                     // The error is read before the test hook runs.
                     BeforeInputWait?.Invoke(this);
-                    uint woke = WaitForSingleObject(_inputWaitEvent, 500);
+                    // An answer that waits for the one before it goes out
+                    // from here if the host sends no read in the meantime.
+                    uint woke = WaitForSingleObject(_inputWaitEvent, Volatile.Read(ref _answersHeld) != 0 ? 1u : 500u);
                     int waitError = woke == WAIT_FAILED ? Marshal.GetLastPInvokeError() : 0;
                     AfterInputWait?.Invoke(this, woke);
                     if (woke == WAIT_FAILED)
@@ -834,6 +844,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                     if (_stop) break;
                     fresh = TryReadInputFrame(_pumpReport, out length, out extended);
                 }
+                if (Volatile.Read(ref _answersHeld) is int held and not 0) DeliverHeld(held);
                 if (!fresh) continue;
                 var report = new ReadOnlySpan<byte>(_pumpReport, 0, length);
 
@@ -878,7 +889,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                 uint seq = 0;
                 int send = length;
                 bool answer = false;
-                bool followed = false;
+                bool behind = false;
                 UsbipServer.Connection? conn = null;
                 lock (_hidLock)
                 {
@@ -900,22 +911,28 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                         _diagLastId = report[0];
                         DiagLine($"pump: frame seq {_lastSharedSeqNo} starts {Convert.ToHexString(report[..Math.Min(2, length)])}, {(pending.Count > 0 ? "answers a parked read" : _frameQueue.Count > 0 ? "replaces the frame no read took" : "waits for a read")}");
                     }
-                    if (pending.Count > 0)
+                    // A message goes ahead of any report, and a keyboard's
+                    // or mouse's reports go in order. On any other device
+                    // this frame replaces one that still waits.
+                    bool ahead = _messages?[_primaryInEndpoint & 0x0F] is { Count: > 0 } || (_deliverEvery && _frameQueue.Count > 0);
+                    if (!ahead && MayAnswerLocked(_primaryInEndpoint, pending.Count))
                     {
-                        seq = pending.Dequeue();
+                        ClearFrameQueue();
+                        seq = TakeReadLocked(_primaryInEndpoint, pending);
                         send = TakeInLengthLocked(seq, length);
                         answer = true;
                         CountPrimaryCompletionLocked();
                         NoteCarriedLocked(_lastSharedSeqNo);
                         conn = HoldSendLocked();
-                        followed = FollowWithGuideLocked();
+                        behind = FollowWithGuideLocked();
                     }
                     else
                     {
-                        // No read parked. The frame takes over the buffer of
-                        // the frame no read took, which it replaces, or for a
-                        // keyboard or mouse the buffer of the oldest frame a
-                        // full queue drops.
+                        // No read may be answered now. The frame takes over
+                        // the buffer of the frame no read took, which it
+                        // replaces, or for a keyboard or mouse the buffer of
+                        // the oldest frame a full queue drops.
+                        behind = pending.Count > 0;
                         byte[] buffer = _frameQueue.Count >= (_deliverEvery ? MaxFrameQueue : 1) ? _frameQueue.Dequeue().Buffer
                             : _spareFrames.Count > 0 ? _spareFrames.Pop()
                             : new byte[_reportCapacity];
@@ -924,9 +941,9 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                     }
                 }
                 if (answer) SendHeld(conn, seq, 0, send, report[..send]);
-                // The Guide report queued behind this layout report goes to
-                // the other read Windows keeps parked.
-                if (followed) DeliverMessages(_primaryInEndpoint);
+                // What waits for its turn behind this report, or this report
+                // itself behind another.
+                if (behind) DeliverWaiting(_primaryInEndpoint, onPump: true);
             }
             catch (Exception e)
             {
@@ -1157,7 +1174,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
 
     /// <summary>Called under _hidLock as a layout report goes to the host:
     /// while the button is down the Guide report is queued behind it. True
-    /// when it was, and the caller then calls <see cref="DeliverMessages"/>
+    /// when it was, and the caller then calls <see cref="DeliverWaiting"/>
     /// once it has left the lock and sent the layout report.</summary>
     private bool FollowWithGuideLocked()
     {
@@ -1174,48 +1191,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
     {
         if (endpoint == 0 || _messages?[endpoint & 0x0F] is not { } q) return;
         lock (_hidLock) q.Enqueue(message);
-        DeliverMessages(endpoint);
-    }
-
-    /// <summary>Gives the reads parked on IN endpoint
-    /// <paramref name="endpoint"/> the messages that wait for it, oldest
-    /// first. Every message goes through the endpoint's queue, so none
-    /// passes an older one: Windows keeps two reads parked on a HID
-    /// interrupt endpoint, and a message handed straight to the second
-    /// would arrive before one queued a moment earlier for the read
-    /// after.</summary>
-    private void DeliverMessages(byte endpoint)
-    {
-        if (_messages?[endpoint & 0x0F] is not { } q) return;
-        while (true)
-        {
-            uint seq;
-            int send, parkedAfter, waitingAfter;
-            byte[] message;
-            UsbipServer.Connection? conn;
-            lock (_hidLock)
-            {
-                if (q.Count == 0) return;
-                var parked = PendingFor(endpoint);
-                if (parked.Count == 0)
-                {
-                    if (DeviceOrchestrator.DiagEnabled)
-                        DeviceOrchestrator.LogDiag($"usbip message {BusId}: endpoint 0x{endpoint:X2}, {q.Count} wait for a read, the oldest {Convert.ToHexString(q.Peek())}");
-                    return;
-                }
-                seq = parked.Dequeue();
-                message = q.Dequeue();
-                // No more than the read's URB asked for, as a message the
-                // next read takes.
-                send = TakeInLengthLocked(seq, message.Length);
-                parkedAfter = parked.Count;
-                waitingAfter = q.Count;
-                conn = HoldSendLocked();
-            }
-            SendHeld(conn, seq, 0, send, message.AsSpan(0, send));
-            if (DeviceOrchestrator.DiagEnabled)
-                DeviceOrchestrator.LogDiag($"usbip message {BusId}: endpoint 0x{endpoint:X2} {Convert.ToHexString(message)} sent to a parked read, {parkedAfter} more parked, {waitingAfter} messages wait");
-        }
+        DeliverWaiting(endpoint);
     }
 
     private void PublishOutput(byte source, byte reportId, ReadOnlySpan<byte> data)
@@ -1326,12 +1302,8 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                     return;
                 }
 
-                QueuedFrame frame = default;
-                byte[]? message = null;
-                UsbipServer.Connection? conn = null;
                 uint delivered = 0;
                 bool ack = false;
-                bool followed = false;
                 lock (_hidLock)
                 {
                     // The host's next read on the endpoint: the report the
@@ -1349,41 +1321,10 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                     // off: those pipes go quiet rather than reporting.
                     if (DiagPath != null)
                         _readsPerEp[epAddr] = _readsPerEp.TryGetValue(epAddr, out var rc) ? rc + 1 : 1;
-                    // A message the device answers with goes ahead of any
-                    // report (XusbFunction's replies and start messages).
-                    if (_messages?[epAddr & 0x0F] is { Count: > 0 } waiting)
-                    {
-                        message = waiting.Dequeue();
-                        conn = HoldSendLocked();
-                    }
-                    else if (epAddr == _primaryInEndpoint && _frameQueue.Count > 0)
-                    {
-                        frame = _frameQueue.Dequeue();
-                        NoteCarriedLocked(frame.Seq);
-                        followed = FollowWithGuideLocked();
-                        // In order with the frames the input pump answers.
-                        conn = HoldSendLocked();
-                    }
-                    else
-                        ParkInLocked(epAddr, cmd.Seqnum, cmd.TransferBufferLength);
+                    ParkInLocked(epAddr, cmd.Seqnum, cmd.TransferBufferLength);
                 }
                 if (ack) SharedMemoryIO.StoreDeviceDelivered(_index, _ackGeneration, delivered, _ackSignal);
-                if (message != null)
-                {
-                    SendHeld(conn, cmd.Seqnum, 0, Math.Min(message.Length, cmd.TransferBufferLength), message.AsSpan(0, Math.Min(message.Length, cmd.TransferBufferLength)));
-                    if (DeviceOrchestrator.DiagEnabled)
-                        DeviceOrchestrator.LogDiag($"usbip message {BusId}: endpoint 0x{epAddr:X2} {Convert.ToHexString(message)} sent to the next read");
-                }
-                if (frame.Buffer != null)
-                {
-                    // The buffer is this thread's until it goes back, and the
-                    // read takes no more of it than its URB asked for.
-                    int send = Math.Min(frame.Length, Math.Max(0, cmd.TransferBufferLength));
-                    SendHeld(conn, cmd.Seqnum, 0, send, frame.Buffer.AsSpan(0, send));
-                    lock (_hidLock) _spareFrames.Push(frame.Buffer);
-                    // As after a layout report the input pump sends.
-                    if (followed) DeliverMessages(_primaryInEndpoint);
-                }
+                DeliverWaiting(epAddr);
                 return;
             }
 
@@ -1475,8 +1416,9 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                 // Queue<T> has no random removal, so the queue is rebuilt
                 // without the victim.
                 Queue<uint>? holder = null;
-                foreach (var q in _pendingInterruptIn.Values)
-                    if (q.Contains(victimSeqnum)) { holder = q; break; }
+                byte at = 0;
+                foreach (var kv in _pendingInterruptIn)
+                    if (kv.Value.Contains(victimSeqnum)) { holder = kv.Value; at = kv.Key; break; }
                 if (holder != null)
                 {
                     var keep = new List<uint>(holder.Count);
@@ -1488,6 +1430,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                     }
                     _parkedInLength.Remove(victimSeqnum);
                     foreach (var s in keep) holder.Enqueue(s);
+                    NoteUnlinkedLocked(at, holder.Count);
                 }
                 if (_parkedBulkLength.Remove(victimSeqnum)) _bulkReadsCanceled++;
             }
@@ -2045,26 +1988,29 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
         {
             foreach (var q in _pendingInterruptIn.Values) q.Clear();
             _parkedInLength.Clear();
+            ForgetReadsLocked();
             ClearFrameQueue();
             _ackPending = false;
-            // A pad that reports on change has sent the host nothing since
-            // the reset, and sends nothing more until its state changes: the
-            // report it last sent goes to the host's first read, as a pad
-            // reports its state when it connects.
-            if (_reportsOnChange)
-            {
-                int slot = _inputSlot[_inputReportIds ? _dataReportId : 0];
-                if (slot >= 0 && _inputReportLength[slot] > 0)
-                {
-                    int length = _inputReportLength[slot];
-                    byte[] buffer = _spareFrames.Count > 0 ? _spareFrames.Pop() : new byte[_reportCapacity];
-                    _inputReports[slot].AsSpan(0, length).CopyTo(buffer);
-                    _frameQueue.Enqueue(new QueuedFrame(buffer, length, _lastSharedSeqNo));
-                }
-            }
+            QueueLastReportLocked();
         }
         ResetLayoutState();
         ResetProtocolState(portReset: true);
+    }
+
+    /// <summary>A pad that reports on change has sent the host nothing since
+    /// the port reset or the new import, and sends nothing more until its
+    /// state changes: the report it last sent goes to the host's first read,
+    /// as a pad reports its state when it connects. Caller holds
+    /// <see cref="_hidLock"/>.</summary>
+    private void QueueLastReportLocked()
+    {
+        if (!_reportsOnChange) return;
+        int slot = _inputSlot[_inputReportIds ? _dataReportId : 0];
+        if (slot < 0 || _inputReportLength[slot] <= 0) return;
+        int length = _inputReportLength[slot];
+        byte[] buffer = _spareFrames.Count > 0 ? _spareFrames.Pop() : new byte[_reportCapacity];
+        _inputReports[slot].AsSpan(0, length).CopyTo(buffer);
+        _frameQueue.Enqueue(new QueuedFrame(buffer, length, _lastSharedSeqNo));
     }
 
     /// <summary>Drop the queued reports and keep their buffers: the reads

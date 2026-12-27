@@ -132,11 +132,16 @@ internal sealed partial class UsbipEmulatedDevice
                 if (!engine.InputOpenSince(out long since) || since != run) return;
                 if (RepliesOnLayoutEndpoint && engine.HasTimers) engine.RunTimers(System.Diagnostics.Stopwatch.GetTimestamp());
                 var pending = PendingFor(_layoutInEndpoint);
-                if (pending.Count == 0)
+                if (!MayAnswerLocked(_layoutInEndpoint, pending.Count))
                 {
+                    // No read to answer, or the answer before this one is
+                    // still on its way: the host's next read gets it.
+                    if (pending.Count > 0) SetHeldLocked(_layoutInEndpoint, true);
                     if (engine.TickWouldSend(ref set)) _reportOwed = true;
                     return;
                 }
+                bool held = HeldLocked(_layoutInEndpoint);
+                SetHeldLocked(_layoutInEndpoint, false);
                 if (RepliesOnLayoutEndpoint && engine.ReplyWaiting
                     && (length = engine.TakeReply(_layoutReply!.Length, _layoutReply)) >= 0)
                 {
@@ -147,8 +152,10 @@ internal sealed partial class UsbipEmulatedDevice
                 {
                     length = engine.BuildNext(ref set, _layoutReport);
                     if (length == 0) return;
+                    // This is the report a held tick left owed.
+                    if (held) _reportOwed = false;
                 }
-                seq = pending.Dequeue();
+                seq = TakeReadLocked(_layoutInEndpoint, pending);
                 length = TakeInLengthLocked(seq, length);
                 CountCompletion();
                 conn = HoldSendLocked();
@@ -159,9 +166,10 @@ internal sealed partial class UsbipEmulatedDevice
 
     /// <summary>Replies a command left on the input endpoint of a device
     /// that builds its reports go to the reads parked there, oldest of each
-    /// first, after the command's own answer. Only the connection's reader
-    /// thread calls this.</summary>
-    private void CompleteLayoutReplies(ProtocolEngine.Effect effect)
+    /// first, after the command's own answer, each once the answer before it
+    /// has arrived. The connection's reader thread calls this, and the input
+    /// pump for replies that were held (<see cref="DeliverHeld"/>).</summary>
+    private void CompleteLayoutReplies(ProtocolEngine.Effect effect, bool onPump = false)
     {
         if ((effect & ProtocolEngine.Effect.Reply) == 0 || !RepliesOnLayoutEndpoint) return;
         var engine = _engine!;
@@ -175,10 +183,19 @@ internal sealed partial class UsbipEmulatedDevice
                 lock (_hidLock)
                 {
                     var pending = PendingFor(_layoutInEndpoint);
-                    if (pending.Count == 0 || !engine.HasReply) return;
+                    if (pending.Count == 0 || !engine.HasReply)
+                    {
+                        if (!_reportOwed || pending.Count == 0) SetHeldLocked(_layoutInEndpoint, false);
+                        return;
+                    }
+                    if (!MayAnswerLocked(_layoutInEndpoint, pending.Count))
+                    {
+                        SetHeldLocked(_layoutInEndpoint, true);
+                        break;
+                    }
                     n = engine.TakeReply(_layoutReply!.Length, _layoutReply);
                     if (n < 0) return;
-                    seq = pending.Dequeue();
+                    seq = TakeReadLocked(_layoutInEndpoint, pending);
                     n = TakeInLengthLocked(seq, n);
                     CountCompletion();
                     conn = HoldSendLocked();
@@ -186,6 +203,18 @@ internal sealed partial class UsbipEmulatedDevice
                 SendHeld(conn, seq, 0, n, _layoutReply!.AsSpan(0, n));
             }
         }
+        if (!onPump) WakeInputPump();
+    }
+
+    /// <summary>The input pump's turn at what the reporting endpoint holds:
+    /// its replies, then a report a submit left owed. One a tick left owed
+    /// goes with the next tick.</summary>
+    private void DeliverHeldLayout()
+    {
+        CompleteLayoutReplies(ProtocolEngine.Effect.Reply, onPump: true);
+        bool owed;
+        lock (_hidLock) owed = HeldLocked(_layoutInEndpoint) && _reportOwed;
+        if (owed && _engine!.SendsOnSubmit) SubmitLayoutReport();
     }
 
     private void CountCompletion()
@@ -204,43 +233,59 @@ internal sealed partial class UsbipEmulatedDevice
         var engine = _engine!;
         lock (_streamSendLock)
         {
+            uint seq;
             int length;
+            UsbipServer.Connection? conn;
             bool reply = false;
             lock (_hidLock)
             {
                 if (DiagPath != null)
                     _readsPerEp[_layoutInEndpoint] =
                         _readsPerEp.TryGetValue(_layoutInEndpoint, out var rc) ? rc + 1 : 1;
+                var pending = PendingFor(_layoutInEndpoint);
                 // A reply waiting on this endpoint goes to the first read
                 // that finds none parked before it, ahead of an owed report.
-                if (RepliesOnLayoutEndpoint && PendingFor(_layoutInEndpoint).Count == 0 && engine.ReplyWaiting
-                    && (length = engine.TakeReply(_layoutReply!.Length, _layoutReply)) >= 0)
+                // One that waited for the answer before it goes to the
+                // oldest read.
+                bool replies = RepliesOnLayoutEndpoint && (pending.Count == 0 || HeldLocked(_layoutInEndpoint));
+                ParkInLocked(_layoutInEndpoint, seqnum, transferLength);
+                bool replyWaits = replies && engine.ReplyWaiting;
+                if (!replyWaits && (!_reportOwed || !engine.InputOpenSince(out _))) return;
+                if (!MayAnswerLocked(_layoutInEndpoint, pending.Count))
                 {
-                    CountCompletion();
+                    SetHeldLocked(_layoutInEndpoint, true);
+                    return;
+                }
+                if (replyWaits && (length = engine.TakeReply(_layoutReply!.Length, _layoutReply)) >= 0)
+                {
                     reply = true;
                 }
                 else if (!_reportOwed || !engine.InputOpenSince(out _))
                 {
-                    ParkInLocked(_layoutInEndpoint, seqnum, transferLength);
+                    SetHeldLocked(_layoutInEndpoint, false);
                     return;
                 }
                 else
                 {
                     _reportOwed = false;
                     length = BuildOwedReport();
+                    // The report changed back to the one last sent, or the
+                    // layout turned to one that goes out on submit: the read
+                    // stays parked.
                     if (length == 0)
                     {
-                        // The report changed back to the one last sent, or the
-                        // layout turned to one that goes out on submit.
-                        ParkInLocked(_layoutInEndpoint, seqnum, transferLength);
+                        SetHeldLocked(_layoutInEndpoint, false);
                         return;
                     }
-                    CountCompletion();
                 }
+                SetHeldLocked(_layoutInEndpoint, pending.Count > 1 && (_reportOwed || (RepliesOnLayoutEndpoint && engine.ReplyWaiting)));
+                CountCompletion();
+                seq = TakeReadLocked(_layoutInEndpoint, pending);
+                // No more than the URB asked for.
+                length = TakeInLengthLocked(seq, length);
+                conn = HoldSendLocked();
             }
-            // No more than the URB asked for.
-            length = Math.Min(length, Math.Max(0, transferLength));
-            SendRetSubmitSpan(seqnum, 0, length, (reply ? _layoutReply! : _layoutReport).AsSpan(0, length));
+            SendHeld(conn, seq, 0, length, (reply ? _layoutReply! : _layoutReport).AsSpan(0, length));
         }
     }
 
@@ -260,14 +305,21 @@ internal sealed partial class UsbipEmulatedDevice
             {
                 if (!engine.InputOpenSince(out _)) return;
                 var pending = PendingFor(_layoutInEndpoint);
-                if (pending.Count == 0)
+                if (!MayAnswerLocked(_layoutInEndpoint, pending.Count))
                 {
+                    // As for a tick (ClockReport).
+                    if (pending.Count > 0) SetHeldLocked(_layoutInEndpoint, true);
                     _reportOwed = true;
                     return;
                 }
+                if (HeldLocked(_layoutInEndpoint))
+                {
+                    _reportOwed = false;
+                    SetHeldLocked(_layoutInEndpoint, false);
+                }
                 length = _layoutRunner!.Visit(_submitReport!);
                 if (length == 0) return;
-                seq = pending.Dequeue();
+                seq = TakeReadLocked(_layoutInEndpoint, pending);
                 length = TakeInLengthLocked(seq, length);
                 CountCompletion();
                 conn = HoldSendLocked();
@@ -352,10 +404,25 @@ internal sealed partial class UsbipEmulatedDevice
             {
                 var pending = PendingFor(endpoint);
                 if (pending.Count == 0 || !engine.HasReply) return;
-                seq = pending.Dequeue();
-                _parkedBulkLength.Remove(seq, out int capacity);
-                n = engine.TakeReply(Math.Min(capacity, chunk.Length), chunk);
-                if (n < 0) n = 0;
+                if (MayAnswerLocked(endpoint, pending.Count))
+                {
+                    seq = TakeReadLocked(endpoint, pending);
+                    _parkedBulkLength.Remove(seq, out int capacity);
+                    n = engine.TakeReply(Math.Min(capacity, chunk.Length), chunk);
+                    if (n < 0) n = 0;
+                }
+                else
+                {
+                    seq = 0;
+                    n = -1;
+                }
+            }
+            // The answer before this one is on its way, and this thread would
+            // be the one to see the host's next read: a millisecond at most.
+            if (n < 0)
+            {
+                Thread.SpinWait(50);
+                continue;
             }
             if (DeviceOrchestrator.DiagEnabled)
                 DeviceOrchestrator.LogDiag($"usbip bulk in {BusId}: read {seq} gets {n} bytes {Convert.ToHexString(chunk[..n])}");
@@ -370,7 +437,9 @@ internal sealed partial class UsbipEmulatedDevice
     {
         lock (_hidLock)
         {
-            PendingFor(_engine!.Protocol.ReplyEndpoint).Enqueue(seqnum);
+            var parked = PendingFor(_engine!.Protocol.ReplyEndpoint);
+            parked.Enqueue(seqnum);
+            NoteParkedLocked(_engine.Protocol.ReplyEndpoint, parked.Count);
             _parkedBulkLength[seqnum] = Math.Max(0, length);
         }
         if (DeviceOrchestrator.DiagEnabled)

@@ -100,6 +100,7 @@ internal static partial class Program
         Contained("a read the poll clock answers, unlinked before the answer goes", PollAnswerBeforeUnlink);
         Contained("a bulk command on a poll clock", BulkCommandWakesPollClock);
         Contained("bulk replies to other command paths", RepliesReachParkedBulkRead);
+        AnswersOffline(ds);
     }
 
     /// <summary>A scenario that throws fails its own check, and the run
@@ -402,7 +403,10 @@ internal static partial class Program
         int ua = rig.Unlink(a);
         uint b = rig.SubmitIn(p.InputEndpoint, 64);
         // The tick runs on this thread, and anything it sends is on the
-        // host's end of the connection when it returns.
+        // host's end of the connection when it returns. The device's own
+        // clock ticks each 4 ms, longer than an answer waits for the one
+        // before it, and so do these.
+        Thread.Sleep(4);
         clock.TickNow();
         bool quiet = rig.Available == 0;
         // Button B down: byte 0 of the state block.

@@ -137,6 +137,7 @@ internal sealed partial class UsbipEmulatedDevice
                 _readsPerEp[_engine!.Protocol.InputEndpoint] =
                     _readsPerEp.TryGetValue(_engine.Protocol.InputEndpoint, out var rc) ? rc + 1 : 1;
             _protocolReads.AddLast(node);
+            NoteParkedLocked(_engine!.Protocol.InputEndpoint, _protocolReads.Count);
         }
         WakeProtocolClock();
     }
@@ -252,6 +253,7 @@ internal sealed partial class UsbipEmulatedDevice
             if (node.Value.Seq != victim) continue;
             _protocolReads.Remove(node);
             RecycleRead(node);
+            NoteUnlinkedLocked(_engine!.Protocol.InputEndpoint, _protocolReads.Count);
             return true;
         }
         return false;
@@ -261,7 +263,8 @@ internal sealed partial class UsbipEmulatedDevice
     /// <paramref name="pollTicks"/>. The oldest parked read takes the next
     /// packet, if the device has one. A short packet or a full buffer ends
     /// the read. A packet with no room left in it is babble, and the read
-    /// fails with what it had.</summary>
+    /// fails with what it had. A poll that comes while the answer before it
+    /// is still on its way takes nothing, and the next one does.</summary>
     private void ProtocolPoll(long pollTicks)
     {
         var engine = _engine!;
@@ -274,6 +277,8 @@ internal sealed partial class UsbipEmulatedDevice
             {
                 var node = _protocolReads.First;
                 if (node == null) return;
+                if (!MayAnswerLocked(engine.Protocol.InputEndpoint, _protocolReads.Count,
+                                     Math.Min(AnswerHoldMicros, (int)Math.Min(int.MaxValue, engine.HostPollMicros) / 2))) return;
                 var read = node.Value;
                 var room = read.Buffer.AsSpan(read.Filled, read.Capacity - read.Filled);
                 var result = engine.Poll(pollTicks, Volatile.Read(ref _protocolClockOrigin), room,
@@ -297,7 +302,11 @@ internal sealed partial class UsbipEmulatedDevice
                         done = node;
                     }
                 }
-                if (done != null) conn = HoldSendLocked();
+                if (done != null)
+                {
+                    NoteAnsweredLocked(engine.Protocol.InputEndpoint);
+                    conn = HoldSendLocked();
+                }
             }
             if (done == null) return;
             var r = done.Value;
