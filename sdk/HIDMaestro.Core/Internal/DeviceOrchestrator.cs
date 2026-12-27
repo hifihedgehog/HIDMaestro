@@ -1841,7 +1841,9 @@ internal static partial class DeviceOrchestrator
     /// <c>SWD\&lt;plan.Enumerator&gt;\&lt;token&gt;</c> with the plan's hardware
     /// and compatible IDs, in the controller's own container
     /// (<see cref="DeviceIdentity.ContainerId"/>), and waits for its HID child
-    /// under the identity's ParentIdPrefix. The instance name is the
+    /// under the identity's ParentIdPrefix, or the next one when a record
+    /// without its driver lies on that path
+    /// (<see cref="DeviceManager.ChildPrefixFor"/>). The instance name is the
     /// identity's token, the same on every life (issue #60), and the only one
     /// the driver serves (driver.c, ChooseControllerIndex). An xinputhid pad's
     /// parent is made here, and a plain device's.
@@ -1867,13 +1869,14 @@ internal static partial class DeviceOrchestrator
         // parent has a HID child, so the one-parent-per-prefix rule
         // applies to it exactly as it does to a ROOT parent.
         string swdId = $@"SWD\{enumerator}\{identity.Token}";
+        string childPrefix = DeviceManager.ChildPrefixFor(enumerator, identity.ParentIdPrefix);
         string? above = plan.WgiOnCompanion ? CreateGipParent(controllerIndex, profile, identity) : null;
         string? CreateParent()
         {
             SwdDeviceFactory.Result result;
             using (var pnp = DeviceManager.EnterRegistrationGate(swdId, DeviceManager.RegistrationKind.Software,
                        () => DeviceManager.IsHidMaestroOwned(swdId) ? DeviceManager.RemovePriorLife(swdId, timeoutMs: 120_000) : null,
-                       remove => ClearGamepadParentRivals(enumerator, identity, remove),
+                       remove => ClearGamepadParentRivals(enumerator, identity, remove, childPrefix),
                        out _))
             {
                 if (pnp == null)
@@ -1967,16 +1970,16 @@ internal static partial class DeviceOrchestrator
         // arrives under it. The wait polls for the child (it replaced a fixed
         // 2000 ms sleep), and a failed start fails the create in step 4.
         CompanionPrefixWriteHook?.Invoke(id);
-        DeviceIdentity.ApplyParentIdPrefix(id, identity.ParentIdPrefix, createKey: false);
+        DeviceIdentity.ApplyParentIdPrefix(id, childPrefix, createKey: false);
         if (WaitForHidChild(id, controllerIndex, timeoutMs: 5000) == StartWait.Done
-            && HidChildOf(id) is string early && !CarriesPrefix(early, identity.ParentIdPrefix))
+            && HidChildOf(id) is string early && !CarriesPrefix(early, childPrefix))
         {
             LogDiag($"      {early} arrived before {id}'s ParentIdPrefix was written: " +
-                    $"removing the parent and creating it again under {identity.ParentIdPrefix}");
+                    $"removing the parent and creating it again under {childPrefix}");
             DeviceManager.RemoveDevice(id, timeoutMs: 120_000, forceFallbacks: true);
             id = CreateParent();
             if (id == null) return null;
-            DeviceIdentity.ApplyParentIdPrefix(id, identity.ParentIdPrefix, createKey: false);
+            DeviceIdentity.ApplyParentIdPrefix(id, childPrefix, createKey: false);
             WaitForHidChild(id, controllerIndex, timeoutMs: 5000);
         }
         return id;
@@ -2021,12 +2024,14 @@ internal static partial class DeviceOrchestrator
     }
 
     /// <summary>The registration gate's rival step for a gamepad
-    /// companion's or a plain device's SWD parent: its retained record is rewritten to the
-    /// identity's ParentIdPrefix first, since SwDeviceCreate starts the HID
+    /// companion's or a plain device's SWD parent: its retained record is
+    /// rewritten to <paramref name="childPrefix"/> first, the identity's
+    /// ParentIdPrefix when null, since SwDeviceCreate starts the HID
     /// child under the record's value, and no other parent may hold a prefix
     /// the child can arrive under (<see cref="DeviceManager.ClearParentIdPrefixRivals"/>).</summary>
-    internal static bool ClearGamepadParentRivals(string swdEnumerator, DeviceIdentity identity, bool remove)
-        => DeviceManager.ClearParentIdPrefixRivals("SWD", swdEnumerator, identity.Token, identity.ParentIdPrefix,
+    internal static bool ClearGamepadParentRivals(string swdEnumerator, DeviceIdentity identity, bool remove,
+                                                  string? childPrefix = null)
+        => DeviceManager.ClearParentIdPrefixRivals("SWD", swdEnumerator, identity.Token, childPrefix ?? identity.ParentIdPrefix,
                                                    remove, rewriteOwnRecord: true);
 
     // ════════════════════════════════════════════════════════════════════
