@@ -5,7 +5,8 @@
 // presentation-plan-changes.txt lists that profile, field and new value,
 // with the lane that made the change and its reason, and every listed
 // change must happen. The golden file is never written again to absorb a
-// change: an intended change goes in the change list.
+// change: an intended change goes in the change list. A field no plan has
+// any more goes in Retired.
 //
 //   LayoutAuditCheck --record-plan <file>   write the record, for the
 //                                           commit that lifts the decisions
@@ -111,6 +112,15 @@ internal static class PresentationPlanCheck
         }
     }
 
+    /// <summary>The golden record's fields that the plan has no longer, each
+    /// with the reason.</summary>
+    static readonly (string Field, string Why)[] s_retired =
+    {
+        ("upperFilterTripwire",
+         "it put the string xinputhid on the HID parent of a pad with an XUSB companion, so that Windows.Gaming.Input left the pad to the companion. " +
+         "Since 2.4.4 that parent is below the companion, whose setup class XnaComposite counts the HID device to it, and no plan asks for the string there"),
+    };
+
     internal static string Record(HMContext ctx) =>
         string.Concat(Cases(ctx).Select(c => PresentationPlan.Of(c.Profile.Inner).Describe(c.Id)));
 
@@ -149,7 +159,16 @@ internal static class PresentationPlanCheck
             }
 
         int fails = 0, changed = 0;
-        foreach (string key in golden.Keys.Union(now.Keys).OrderBy(k => k, StringComparer.Ordinal))
+        foreach (var (field, why) in s_retired)
+        {
+            var dropped = golden.Keys.Where(k => k.EndsWith(" " + field, StringComparison.Ordinal)).ToList();
+            foreach (string key in dropped) golden.Remove(key);
+            var left = now.Keys.Concat(listed.Keys).Where(k => k.EndsWith(" " + field, StringComparison.Ordinal)).ToList();
+            bool gone = dropped.Count > 0 && left.Count == 0;
+            if (!gone) fails++;
+            check($"plan field {field}: retired, and no plan or listed change has it", gone, gone ? why : string.Join(", ", left.Take(5)));
+        }
+        foreach (string key in golden.Keys.Union(now.Keys).Union(listed.Keys).OrderBy(k => k, StringComparer.Ordinal))
         {
             string was = golden.TryGetValue(key, out var g) ? g : "<absent>";
             string isNow = now.TryGetValue(key, out var n) ? n : "<absent>";
