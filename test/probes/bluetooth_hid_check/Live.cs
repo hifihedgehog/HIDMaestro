@@ -1,7 +1,7 @@
 // bluetooth_hid_check, the live part: each profile created on the USB/IP
 // backend, one at a time, and read through the device tree, HID, XInput and
 // Windows.Gaming.Input, then a second create on the same record and a plain
-// HID profile on it.
+// HID profile on it. Settle.cs adds the re-plug held at its steps.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -45,6 +45,8 @@ internal static partial class Program
         ctx.InstallDriver();
         WgiPins.Listen();
         foreach (var pad in pads) One(ctx, pad);
+        // One pad stands for all: the re-plug is the same code for each.
+        Settling(ctx, pads[^1]);
         return 0;
     }
 

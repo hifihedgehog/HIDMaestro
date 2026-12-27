@@ -121,6 +121,46 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
     /// verdict on the device.</summary>
     internal bool StampSettling => _stampSettling;
 
+    // Held across each step of a re-plug: the unplug, the write of the
+    // node's values, and each attach. The server finds a device by its bus
+    // id and Windows finds its record by its serial, and the next controller
+    // on the index has both, so a step that ran on after its device was
+    // taken off would plug in or unplug that controller's device, or write
+    // its record.
+    private readonly object _plugGate = new();
+    private bool _retired;
+
+    /// <summary>True once the device is being taken off for good
+    /// (<see cref="Retire"/>): no step of a re-plug starts any more.</summary>
+    internal bool Retired => Volatile.Read(ref _retired);
+
+    /// <summary>Runs one step of a re-plug. False, with the step not run,
+    /// once the device is being taken off.</summary>
+    internal bool UnlessRetired(Action step)
+    {
+        lock (_plugGate)
+        {
+            if (Volatile.Read(ref _retired)) return false;
+            step();
+            return true;
+        }
+    }
+
+    /// <summary>The device is being taken off for good. No step of a re-plug
+    /// starts from here on, and the one that runs has ended when this
+    /// returns, so the unplug that follows finds what it plugged in. An
+    /// attach waits up to 30 s for a hub restart and then for the host
+    /// controller (<see cref="VhciClient.Attach"/>), so this waits 45 s,
+    /// scaled as that is, before the teardown goes on beside it. A second
+    /// call returns.</summary>
+    internal void Retire()
+    {
+        Volatile.Write(ref _retired, true);
+        if (Monitor.TryEnter(_plugGate, TimeoutScale.Apply(45_000))) Monitor.Exit(_plugGate);
+        else if (DeviceOrchestrator.DiagEnabled)
+            DeviceOrchestrator.LogDiag($"usbip {BusId}: a step of its re-plug still ran 45 s into its teardown, which goes on beside it");
+    }
+
     /// <summary>The vhci port this device is attached on, 0 while it is
     /// not. The server sets it on every import, the driver's own re-attach
     /// included, which lands on a new port. Detaching goes by location,
@@ -1473,7 +1513,8 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
     /// no request of a start is answered from values its stack was not
     /// built with. Returns false to refuse. A record's first start under a
     /// profile is the one that differs, and a record another profile of the
-    /// same VID, PID and serial left behind.</summary>
+    /// same VID, PID and serial left behind. The re-plug ends where it is
+    /// when the device is taken off meanwhile (<see cref="Retire"/>).</summary>
     private bool TransportReady()
     {
         string? id = NodeId();
@@ -1501,7 +1542,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
         ThreadPool.QueueUserWorkItem(_ =>
         {
             bool plugged = false;
-            try { plugged = UsbipBackend.ReplugForStamp(this, id, wanted); }
+            try { plugged = UsbipBackend.ReplugForStamp(this, id, wanted) == true; }
             catch (Exception e)
             {
                 if (DeviceOrchestrator.DiagEnabled) DeviceOrchestrator.LogDiag($"usbip node stamp {id}: {e.GetType().Name}: {e.Message}");
@@ -1517,8 +1558,9 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
     /// values as its profile has them. The create's wait asks for this when
     /// the pad's game controller collection lost xinputhid's name to its
     /// first install (<see cref="DeviceOrchestrator.AwaitUsbipBluetoothHidStart"/>).
-    /// False when the device has no node to name, another re-plug runs, or
-    /// the device could not be plugged in again.</summary>
+    /// False when the device has no node to name, another re-plug runs, the
+    /// device is being taken off, or it could not be plugged in
+    /// again.</summary>
     internal bool Replug()
     {
         string? id = NodeId();
@@ -1528,8 +1570,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
         bool plugged = false;
         try
         {
-            UsbipBackend.ReplugForStamp(this, id, _stamp.Xinputhid);
-            plugged = true;
+            plugged = UsbipBackend.ReplugForStamp(this, id, _stamp.Xinputhid) != null;
         }
         catch (Exception e)
         {
@@ -2099,7 +2140,11 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
         try { import.SendRetUnlink(unlinkSeqnum, 0); } catch { }
     }
 
-    public void Dispose() => StopAndRelease(600);
+    public void Dispose()
+    {
+        Retire();
+        StopAndRelease(600);
+    }
 
     /// <summary>Stop every thread this device started and close what it
     /// opened. Dispose ends here, and so does a constructor that throws

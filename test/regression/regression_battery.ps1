@@ -2886,7 +2886,9 @@ function Scenario-GameCube-Protocol {
 # until it leaves. The package is x64's path. On a machine that refuses
 # HIDMaestro's driver package the binding comes from Microsoft OS
 # descriptors the persona serves, which the probe takes there by itself,
-# and on x64 --os-descriptors runs that path after the package sections.
+# and on x64 --os-descriptors runs that path after the package sections. A
+# controller disposed while its device is unplugged for that binding ends
+# the bind, and nothing is plugged in after it.
 function Scenario-GameCube-WinUsb {
     $a = if ((Get-MachineArch) -eq 'x64') { '--os-descriptors' } else { '' }
     Invoke-Probe -Dir 'gc_winusb_check' -Exe 'GcWinUsbCheck.exe' -Arguments $a `
@@ -3104,7 +3106,8 @@ function Scenario-Arith-Roundtrip {
 # each entry of an answer table matches by its own rule, the SDK writes
 # its half of the version contract and the HID device's attributes a
 # profile gives (hidPid, hidVersionNumber, hidProductString) reach the
-# driver's values, the deploy floor is 2.0.0,
+# driver's values, the deploy floor is 2.0.0, the start waits hold a failed
+# start while Windows installs or the device settles after one it refused,
 # FromProfile copies the whole profile, and HMProfile's maps, extended
 # reports and layout read as copies a program can change without changing
 # the profile. Offline.
@@ -3350,9 +3353,11 @@ function Scenario-Xusb-Persona {
 # parsers. Live: the device tree, XInput control by control, what XInput and
 # Windows.Gaming.Input report the pad as, the rumble packet, a second create
 # and a plain profile on the same record, whose name is left in neither the
-# user's nor the machine's joy.cpl key of the IDs. Then the Xbox button of a pad that
-# sends it in a report of its own, held through a moved stick and pressed
-# fifty times. Exit 2 when another program that embeds HIDMaestro is running.
+# user's nor the machine's joy.cpl key of the IDs. One pad's re-plug between
+# the two is held at each of its steps: a create waits out the start its
+# device refused, and a device taken off meanwhile leaves the next
+# controller's alone. Then the Xbox button of a pad that sends it in a
+# report of its own, held through a moved stick and pressed fifty times. Exit 2 when another program that embeds HIDMaestro is running.
 function Scenario-Bluetooth-Xbox-Hid {
     $failed = @()
     try {

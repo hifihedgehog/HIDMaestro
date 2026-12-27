@@ -505,6 +505,64 @@ internal static class Deploy
             long ms = sw.ElapsedMilliseconds;
             return (wait == DeviceOrchestrator.StartWait.Failed && polls <= 1, $"{wait} after {polls} poll(s), {ms} ms");
         });
+        // A USB/IP device refuses the start of a record that holds another
+        // profile's xinputhid values, is unplugged, and is plugged in again
+        // with its own (UsbipEmulatedDevice.TransportReady). Until then its
+        // failed start is no verdict. At f31d52a8 a plain profile's wait did
+        // not ask, so a look between the refusal and the unplug failed the
+        // create.
+        const string Kid = @"HID\HM_0003\1";
+        c.Run("a start the device refused itself does not end the wait while the device settles, and the child that then appears does", () =>
+        {
+            int polls = 0;
+            var wait = With(_ => polls < 4 ? (true, HasProblem, 10u) : (true, Started, 0u),
+                            _ => ++polls >= 5 ? Kid : null, _ => (0, 0, null, 0),
+                            () => DeviceOrchestrator.WaitForHidChild(Node, 3, 10_000, () => polls < 4));
+            return (wait == DeviceOrchestrator.StartWait.Done && polls == 5, $"{wait} after {polls} polls");
+        });
+        c.Run("nor does it end the wait for the child's start", () =>
+        {
+            int reads = 0;
+            var wait = With(id => id == Kid ? (++reads >= 6 ? (true, Started, 0u) : (true, 0u, 0u)) : (reads < 5 ? (true, HasProblem, 10u) : (true, Started, 0u)),
+                            _ => Kid, _ => (0, 0, null, 0),
+                            () => DeviceOrchestrator.WaitForDeviceStarted(Kid, Node, 3, 10_000, () => reads < 5));
+            return (wait == DeviceOrchestrator.StartWait.Done && reads >= 6, $"{wait} after {reads} reads of the child's status");
+        });
+        // The device settles before it refuses, so the answer read after the
+        // failure is true. A thread held up between the two reads for the
+        // whole re-plug reads false, and the second look finds the start.
+        c.Run("a refusal whose re-plug ends between the read of the failure and the answer does not end the wait", () =>
+        {
+            int reads = 0, polls = 0;
+            var wait = With(_ => ++reads == 1 ? (true, HasProblem, 10u) : (true, Started, 0u),
+                            _ => ++polls >= 3 ? Kid : null, _ => (0, 0, null, 0),
+                            () => DeviceOrchestrator.WaitForHidChild(Node, 3, 10_000, () => false));
+            return (wait == DeviceOrchestrator.StartWait.Done && polls == 3, $"{wait} after {polls} polls, {reads} status reads");
+        });
+        c.Run("the same failure on a device that refuses no start ends the wait at the first look", () =>
+        {
+            int reads = 0, polls = 0;
+            var wait = With(_ => ++reads == 1 ? (true, HasProblem, 10u) : (true, Started, 0u),
+                            _ => ++polls >= 3 ? Kid : null, _ => (0, 0, null, 0),
+                            () => DeviceOrchestrator.WaitForHidChild(Node, 3, 10_000));
+            return (wait == DeviceOrchestrator.StartWait.Failed && reads == 1, $"{wait} after {reads} status read(s)");
+        });
+        c.Run("a failed start of a device that settles no longer ends the wait at the second look, and at once when the time runs out", () =>
+        {
+            int reads = 0;
+            var wait = With(_ => { reads++; return (true, HasProblem, 10u); }, _ => null, _ => (0, 0, null, 0),
+                            () => DeviceOrchestrator.WaitForHidChild(Node, 3, 10_000, () => false));
+            int first = reads;
+            var last = With(_ => (true, HasProblem, 28u), _ => null, _ => (0, 0, null, 0),
+                            () => DeviceOrchestrator.WaitForHidChild(Node, 3, 300, () => false));
+            return (wait == DeviceOrchestrator.StartWait.Failed && first == 2 && last == DeviceOrchestrator.StartWait.Failed, $"{wait} after {first} status reads, then {last}");
+        });
+        c.Run("a device that still settles when the wait's time runs out is late, not failed", () =>
+        {
+            var wait = With(_ => (true, HasProblem, 10u), _ => null, _ => (0, 0, null, 0),
+                            () => DeviceOrchestrator.WaitForHidChild(Node, 3, 300, () => true));
+            return (wait == DeviceOrchestrator.StartWait.TimedOut, wait.ToString());
+        });
         // The queue is the hold's reason. A failure held for longer than any
         // fixed grace, then a start, ends the wait on the child, and the poll
         // at which the queue empties under a failure still showing ends it

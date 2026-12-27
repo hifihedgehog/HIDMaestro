@@ -85,9 +85,11 @@ internal static class UsbipBackend
             // have imported it ahead of this attach, which then failed
             // ST_DEV_BUSY. Remove that import with the device, the way the
             // handle's Dispose does, or it stays plugged in on a device
-            // that no longer answers.
+            // that no longer answers. An import that got as far as a refused
+            // start has a re-plug under way, which ends first.
             if (registered)
             {
+                device.Retire();
                 try { VhciClient.DetachLocation("127.0.0.1", server.Port, device.BusId); } catch { }
                 VhciClient.StopAttachAttempts("127.0.0.1", server.Port, device.BusId);
                 server.Unregister(device);
@@ -103,35 +105,76 @@ internal static class UsbipBackend
     /// Windows builds the node's stack from them. The device's own start
     /// asks for this, off its control thread, when the values it finds
     /// differ from its profile's (<see cref="UsbipEmulatedDevice"/>). True
-    /// when the device is plugged in again with the values written.</summary>
-    internal static bool ReplugForStamp(UsbipEmulatedDevice device, string instanceId, bool xinputhid)
+    /// when the device is plugged in again with the values written, false
+    /// when it is plugged in again without them.
+    ///
+    /// <para>Null when the device was taken off meanwhile. Each step asks
+    /// first (<see cref="UsbipEmulatedDevice.UnlessRetired"/>), since the
+    /// bus id and the record are the next controller's on the index from
+    /// then on. Until 2.4.4 the re-plug of a create that had failed went on
+    /// after its controller was gone and plugged in the next one's device
+    /// beside that one's own create (S113 on the Surface,
+    /// 2026-12-27).</para></summary>
+    internal static bool? ReplugForStamp(UsbipEmulatedDevice device, string instanceId, bool xinputhid)
     {
         var server = UsbipServer.GetOrStart();
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        using (VhciClient.HoldOpen())
-        {
-            VhciClient.DetachLocation("127.0.0.1", server.Port, device.BusId);
-            VhciClient.StopAttachAttempts("127.0.0.1", server.Port, device.BusId);
-        }
+        DuringStampReplug?.Invoke(device, "refused");
+        if (!device.UnlessRetired(() =>
+            {
+                using (VhciClient.HoldOpen())
+                {
+                    VhciClient.DetachLocation("127.0.0.1", server.Port, device.BusId);
+                    VhciClient.StopAttachAttempts("127.0.0.1", server.Port, device.BusId);
+                }
+            })) return TakenOff("the unplug");
         int leave = TimeoutScale.Apply(10000);
-        while (UsbRecords.Present(instanceId) && sw.ElapsedMilliseconds < leave) Thread.Sleep(20);
+        while (UsbRecords.Present(instanceId) && !device.Retired && sw.ElapsedMilliseconds < leave) Thread.Sleep(20);
         long awayMs = sw.ElapsedMilliseconds;
-        bool wrote = !UsbRecords.Present(instanceId)
-                     && (xinputhid ? UsbNodeStamp.WriteXinputhid(instanceId) : UsbNodeStamp.ClearXinputhid(instanceId));
+        DuringStampReplug?.Invoke(device, "away");
+        bool wrote = false;
+        if (!device.UnlessRetired(() =>
+            {
+                wrote = !UsbRecords.Present(instanceId)
+                        && (xinputhid ? UsbNodeStamp.WriteXinputhid(instanceId) : UsbNodeStamp.ClearXinputhid(instanceId));
+            })) return TakenOff("the values were written");
         // Plugged in again whether or not the write landed: never a
         // controller with no device. The device holds its old connection for
         // a moment after the unplug and refuses an import while it does.
-        int port;
+        DuringStampReplug?.Invoke(device, "attach");
+        int port = 0;
         while (true)
         {
-            try { port = VhciClient.Attach("127.0.0.1", server.Port, device.BusId); break; }
+            try
+            {
+                if (!device.UnlessRetired(() =>
+                    {
+                        port = VhciClient.Attach("127.0.0.1", server.Port, device.BusId);
+                        device.SetVhciPortIfAttached(port);
+                    })) return TakenOff("it was plugged in again");
+                break;
+            }
             catch (System.ComponentModel.Win32Exception) when (sw.ElapsedMilliseconds < 2 * leave) { Thread.Sleep(50); }
         }
-        device.SetVhciPortIfAttached(port);
         if (DeviceOrchestrator.DiagEnabled)
             DeviceOrchestrator.LogDiag($"usbip node stamp {instanceId}: away after {awayMs}ms, xinputhid values {(wrote ? (xinputhid ? "written" : "cleared") : "NOT written")}, plugged in on port {port} after {sw.ElapsedMilliseconds}ms");
         return wrote;
+
+        bool? TakenOff(string before)
+        {
+            if (DeviceOrchestrator.DiagEnabled)
+                DeviceOrchestrator.LogDiag($"usbip node stamp {instanceId}: the device was taken off before {before}, {sw.ElapsedMilliseconds}ms into its re-plug, which ends here");
+            return null;
+        }
     }
+
+    /// <summary>Called on the re-plug's thread before its steps: at
+    /// "refused" before the unplug, at "away" before the node's values are
+    /// written, and at "attach" before the device is plugged in again.
+    /// bluetooth_hid_check (S113) sets it to hold a re-plug there while a
+    /// create waits or a controller is disposed: each is over within a
+    /// millisecond or two otherwise. Null outside the probe.</summary>
+    internal static Action<UsbipEmulatedDevice, string>? DuringStampReplug;
 
     /// <summary>The USB 2.0 ports the host controller runs with: the count
     /// its root hub reports (<see cref="VhciClient.Usb20PortsFromRootHub"/>),
@@ -742,19 +785,27 @@ internal sealed class UsbipBackendHandle : IDisposable
     /// <paramref name="leaveWaitMs"/> (already scaled) for the devnode
     /// <paramref name="instanceId"/> to leave the device tree before the
     /// attach, and runs <paramref name="whileAway"/> between the two.
-    /// Returns the vhci port of the new import.</summary>
+    /// Returns the vhci port of the new import. Throws
+    /// <see cref="ObjectDisposedException"/> when the controller is disposed,
+    /// before or during the re-plug, and plugs nothing in from then
+    /// on: the location is the next controller's on the index
+    /// (<see cref="UsbipEmulatedDevice.UnlessRetired"/>).</summary>
     public int Replug(string instanceId, int leaveWaitMs, Action? whileAway = null, Action? undo = null)
     {
         if (Volatile.Read(ref _disposed) != 0) throw new ObjectDisposedException(nameof(UsbipBackendHandle));
-        using (VhciClient.HoldOpen())
-        {
-            VhciClient.DetachLocation("127.0.0.1", _server.Port, Device.BusId);
-            VhciClient.StopAttachAttempts("127.0.0.1", _server.Port, Device.BusId);
-        }
+        if (!Device.UnlessRetired(() =>
+            {
+                using (VhciClient.HoldOpen())
+                {
+                    VhciClient.DetachLocation("127.0.0.1", _server.Port, Device.BusId);
+                    VhciClient.StopAttachAttempts("127.0.0.1", _server.Port, Device.BusId);
+                }
+            })) throw new ObjectDisposedException(nameof(UsbipBackendHandle));
         try
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            while (UsbRecords.Present(instanceId) && sw.ElapsedMilliseconds < leaveWaitMs) Thread.Sleep(20);
+            while (UsbRecords.Present(instanceId) && !Device.Retired && sw.ElapsedMilliseconds < leaveWaitMs) Thread.Sleep(20);
+            if (Device.Retired) throw new ObjectDisposedException(nameof(UsbipBackendHandle));
             if (UsbRecords.Present(instanceId))
                 throw new InvalidOperationException($"{instanceId} did not leave within {leaveWaitMs / 1000} s of its unplug.");
             whileAway?.Invoke();
@@ -768,6 +819,8 @@ internal sealed class UsbipBackendHandle : IDisposable
             // put back (undo), and the device is plugged in again as it was.
             try { undo?.Invoke(); }
             catch (Exception ex) { DeviceOrchestrator.LogDiag($"    replug: the undo failed: {ex.GetType().Name}: {ex.Message}"); }
+            // A disposed controller has no device to come back.
+            if (Device.Retired) throw new ObjectDisposedException(nameof(UsbipBackendHandle), failed);
             try
             {
                 if (VhciClient.FindLocation("127.0.0.1", _server.Port, Device.BusId) <= 0)
@@ -775,6 +828,7 @@ internal sealed class UsbipBackendHandle : IDisposable
             }
             catch (Exception again)
             {
+                if (Device.Retired) throw new ObjectDisposedException(nameof(UsbipBackendHandle), again);
                 throw new InvalidOperationException(
                     $"The re-plug of {instanceId} failed ({failed.Message}), and plugging the device in again failed too ({again.Message}).", failed);
             }
@@ -786,7 +840,9 @@ internal sealed class UsbipBackendHandle : IDisposable
     /// <summary>Attach the device's location, retrying while the device
     /// still holds its old connection, for up to <paramref name="waitMs"/>.
     /// <paramref name="attach"/> stands in for the attach when a probe sets
-    /// it.</summary>
+    /// it. Each try asks whether the controller still has the device, and
+    /// throws <see cref="ObjectDisposedException"/> once it has
+    /// not.</summary>
     private int AttachWithin(int waitMs, Func<int>? attach)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -794,8 +850,12 @@ internal sealed class UsbipBackendHandle : IDisposable
         {
             try
             {
-                int port = attach?.Invoke() ?? VhciClient.Attach("127.0.0.1", _server.Port, Device.BusId);
-                Device.SetVhciPortIfAttached(port);
+                int port = 0;
+                if (!Device.UnlessRetired(() =>
+                    {
+                        port = attach?.Invoke() ?? VhciClient.Attach("127.0.0.1", _server.Port, Device.BusId);
+                        Device.SetVhciPortIfAttached(port);
+                    })) throw new ObjectDisposedException(nameof(UsbipBackendHandle));
                 return port;
             }
             catch (System.ComponentModel.Win32Exception) when (sw.ElapsedMilliseconds < waitMs)
@@ -815,6 +875,10 @@ internal sealed class UsbipBackendHandle : IDisposable
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        // A re-plug under way ends first, so the detach below takes off what
+        // it plugged in, and nothing it does comes after the bus id is the
+        // next controller's.
+        Device.Retire();
         // The listing, the plugout and the cancel share one open of the host
         // controller, as a create's steps do (VhciClient.HoldOpen), closed
         // before the device's own teardown.

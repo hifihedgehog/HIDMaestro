@@ -25,7 +25,11 @@
 //                    Windows.Gaming.Input report it as, the rumble packet a
 //                    program receives, a second create on the same record,
 //                    and a plain profile on that record, whose name is
-//                    left in neither joy.cpl key of the IDs. Elevated.
+//                    left in neither joy.cpl key of the IDs. Then the
+//                    re-plug of one pad held at its steps: a create waits
+//                    out the start its device refused, and a device taken
+//                    off meanwhile leaves the next controller's alone.
+//                    Elevated.
 //
 // The parsers: SDL 3.4.18 src/joystick/hidapi/SDL_hidapi_xboxone.c
 // (HIDAPI_DriverXboxOneBluetooth_HandleButtons16 at 1252,

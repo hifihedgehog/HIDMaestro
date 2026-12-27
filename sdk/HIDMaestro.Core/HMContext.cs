@@ -1077,7 +1077,7 @@ public sealed class HMContext : IDisposable
                     handle.Device.Descriptors.HidCollectionCount, () => handle.Device.StampSettling, () => handle.Device.Replug()));
             else if (handle.Device.Descriptors.UsbInstanceId is { } usbId && handle.Device.Derived)
                 handle.ResolveRecord(Internal.DeviceOrchestrator.AwaitUsbipStart(usbId, handle.Device.VhciPort, index,
-                    handle.Device.Descriptors.HidCollectionCount));
+                    handle.Device.Descriptors.HidCollectionCount, () => handle.Device.StampSettling));
             // The XUSB function's XUSB interface is there and its XInput slot
             // taken before the create returns, as the UMDF2 create's companion
             // is, the device found and named the same way.

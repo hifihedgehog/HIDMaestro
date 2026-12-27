@@ -197,4 +197,45 @@ internal static partial class Program
         var bound = a.BindWinUsb();
         Probe.Check("a bind after it binds", bound == HMWinUsbBinding.Bound, $"{bound}");
     }
+
+    /// <summary>A controller disposed while its device is away for the bind:
+    /// BindWinUsb ends with ObjectDisposedException and plugs nothing in, so
+    /// the next controller on the index has the location to itself. At
+    /// f31d52a8 the bind went on trying to plug the device in for 20 s, and
+    /// a controller created in that time could lose its own device to
+    /// it.</summary>
+    static void DisposedWhileAway(HMContext ctx, HMProfile gc)
+    {
+        Console.WriteLine("-- a controller disposed while its device is away for the bind");
+        Exception? thrown = null;
+        int port, away = -1;
+        string busId;
+        var clock = new System.Diagnostics.Stopwatch();
+        using (var a = ctx.CreateController(gc))
+        {
+            string? first = Arrived(a);
+            Probe.Check("the adapter arrives", first != null, first ?? "");
+            if (first == null) return;
+            Probe.WaitFor(() => Devnodes.Status(first) is { Problem: 10 } || Devnodes.Service(first) != null, Probe.HangMs(InstallBoundMs));
+            port = a.UsbipHandle!.ServerPort;
+            busId = a.UsbipHandle.Device.BusId;
+            WinUsbBinding.StepForProbe = s =>
+            {
+                if (s != "unplugged") return;
+                WinUsbBinding.StepForProbe = null;
+                a.Dispose();
+                clock.Start();
+            };
+            try { a.BindWinUsb(); }
+            catch (Exception ex) { thrown = ex; }
+            finally { WinUsbBinding.StepForProbe = null; }
+            away = HIDMaestro.Internal.Usbip.VhciClient.FindLocation("127.0.0.1", port, busId);
+        }
+        Probe.Check("BindWinUsb throws ObjectDisposedException", thrown is ObjectDisposedException,
+            $"{thrown?.GetType().Name ?? "no exception"} {clock.ElapsedMilliseconds} ms after the dispose: {thrown?.Message}");
+        Probe.Check("and leaves nothing plugged in at its location", away == 0, $"port {away}");
+        using var next = ctx.CreateController(gc);
+        string? arrived = Arrived(next);
+        Probe.Check("the next adapter arrives there", arrived != null, arrived ?? "");
+    }
 }

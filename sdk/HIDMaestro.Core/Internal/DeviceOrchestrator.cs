@@ -1054,18 +1054,28 @@ internal static partial class DeviceOrchestrator
     /// by the port instead of <paramref name="serialInstanceId"/> where a
     /// usbflags key says to ignore its serial. Returns the instance id
     /// Windows gave it, <paramref name="serialInstanceId"/> when none was
-    /// found in time.</summary>
-    internal static string AwaitUsbipStart(string serialInstanceId, int vhciPort, int controllerIndex, int hidCollections)
+    /// found in time.
+    ///
+    /// <para>A plain profile can take the record of a Bluetooth pad with the
+    /// same VID, PID and serial, and the first start there is refused until
+    /// the pad's xinputhid values are off it
+    /// (<see cref="Usbip.UsbipEmulatedDevice"/>). So a start that failed
+    /// while <paramref name="settling"/> answers true is no verdict here, as
+    /// it is none in <see cref="AwaitUsbipBluetoothHidStart"/>. Before
+    /// 2.4.4 this wait took it for one when its look fell between the
+    /// refusal and the unplug, a millisecond or two apart (S113 on the
+    /// Surface, 2026-12-27).</para></summary>
+    internal static string AwaitUsbipStart(string serialInstanceId, int vhciPort, int controllerIndex, int hidCollections, Func<bool> settling)
     {
         var sw = Stopwatch.StartNew();
         string? onPort = FindOnPort(serialInstanceId, vhciPort, sw);
         string usbInstanceId = onPort ?? serialInstanceId;
         int left = (int)Math.Max(0, 10000 - sw.ElapsedMilliseconds / TimeoutScale.Factor);
-        var child = WaitForHidChild(usbInstanceId, controllerIndex, timeoutMs: left);
+        var child = WaitForHidChild(usbInstanceId, controllerIndex, timeoutMs: left, settling);
         if (child == StartWait.Failed) throw StartError(usbInstanceId, controllerIndex);
         string? childId = child == StartWait.Done ? HidChildOf(usbInstanceId) : null;
         var started = childId != null
-            ? WaitForDeviceStarted(childId, usbInstanceId, controllerIndex, timeoutMs: 10000)
+            ? WaitForDeviceStarted(childId, usbInstanceId, controllerIndex, timeoutMs: 10000, settling)
             : StartWait.TimedOut;
         if (started == StartWait.Failed) throw StartError(usbInstanceId, controllerIndex, childId);
         // A started devnode is not yet an interface a program can open:
@@ -1400,12 +1410,12 @@ internal static partial class DeviceOrchestrator
         {
             pad = XinputCollectionOf(usbInstanceId);
             if (pad != null) break;
-            if (!settling() && StartFailed(usbInstanceId, controllerIndex)) throw StartError(usbInstanceId, controllerIndex);
+            if (StartVerdict(usbInstanceId, controllerIndex, settling)) throw StartError(usbInstanceId, controllerIndex);
             Thread.Sleep(25);
         }
-        if (pad == null && !settling() && StartFailed(usbInstanceId, controllerIndex, final: true) && !DeviceManager.InstallsPending())
+        if (pad == null && StartVerdict(usbInstanceId, controllerIndex, settling, final: true) && !DeviceManager.InstallsPending())
             throw StartError(usbInstanceId, controllerIndex);
-        var started = pad != null ? WaitForDeviceStarted(pad, usbInstanceId, controllerIndex, timeoutMs: 10000) : StartWait.TimedOut;
+        var started = pad != null ? WaitForDeviceStarted(pad, usbInstanceId, controllerIndex, timeoutMs: 10000, settling) : StartWait.TimedOut;
         if (started == StartWait.Failed) throw StartError(usbInstanceId, controllerIndex, pad);
         int replugs = 0;
         var left = CollectionInstall.Kept;
@@ -1418,7 +1428,7 @@ internal static partial class DeviceOrchestrator
             pad = null;
             var again = Stopwatch.StartNew();
             while (again.ElapsedMilliseconds < budget && (pad = XinputCollectionOf(usbInstanceId)) == null) Thread.Sleep(25);
-            started = pad != null ? WaitForDeviceStarted(pad, usbInstanceId, controllerIndex, timeoutMs: 10000) : StartWait.TimedOut;
+            started = pad != null ? WaitForDeviceStarted(pad, usbInstanceId, controllerIndex, timeoutMs: 10000, settling) : StartWait.TimedOut;
             if (started == StartWait.Failed) throw StartError(usbInstanceId, controllerIndex, pad);
         }
         long padMs = sw.ElapsedMilliseconds;
@@ -2699,6 +2709,29 @@ internal static partial class DeviceOrchestrator
             && !DeviceManager.InstallsPending();
     }
 
+    /// <summary><see cref="StartFailed"/> for a wait on a device that can
+    /// refuse a start itself. A USB/IP device whose record holds another
+    /// profile's xinputhid values refuses that start, is unplugged, and is
+    /// plugged in again with its own (<see cref="Usbip.UsbipEmulatedDevice"/>).
+    /// From the refusal to the start it then takes,
+    /// <paramref name="settling"/> answers true and a failed start is no
+    /// verdict. The devnode is read before the answer: the device settles
+    /// before it refuses, so the look that finds the refused start's problem
+    /// finds the answer true. A thread held up between the two reads can
+    /// miss the whole re-plug, so the verdict takes a second look 25 ms
+    /// later: a device whose start failed stays failed, and one plugged in
+    /// again has started by then or settles. Without
+    /// <paramref name="settling"/>, for a device that refuses no start, the
+    /// first look is the verdict.</summary>
+    private static bool StartVerdict(string instanceId, int controllerIndex, Func<bool>? settling, bool final = false)
+    {
+        if (!StartFailed(instanceId, controllerIndex, final)) return false;
+        if (settling == null) return true;
+        if (settling()) return false;
+        Thread.Sleep(25);
+        return StartFailed(instanceId, controllerIndex, final) && !settling();
+    }
+
     /// <summary>The ROOT path's wait for its HID child, inside
     /// <see cref="DeviceNodeCreator.CreateDeviceNode"/>: Windows' enumeration
     /// notification wakes it as the child appears, and a failed start ends it
@@ -2854,9 +2887,10 @@ internal static partial class DeviceOrchestrator
     /// Replaces fixed Thread.Sleep calls with an event-driven poll that exits
     /// as soon as the condition is met. On fast machines this returns in
     /// &lt;100ms; on slow machines it adapts up to the timeout. v2.0.0: it
-    /// also ends at once when the parent's driver failed its start.
+    /// also ends at once when the parent's driver failed its start, which
+    /// <paramref name="settling"/> can hold off (<see cref="StartVerdict"/>).
     /// </summary>
-    internal static StartWait WaitForHidChild(string parentInstanceId, int controllerIndex, int timeoutMs)
+    internal static StartWait WaitForHidChild(string parentInstanceId, int controllerIndex, int timeoutMs, Func<bool>? settling = null)
     {
         // v1.3.0 wip 12 kept this poll after the diag log showed
         // DeviceManager.WaitForHidChild returning False at once. That was
@@ -2871,11 +2905,11 @@ internal static partial class DeviceOrchestrator
         {
             if (HidChildOf(parentInstanceId) != null)
                 return StartWait.Done;
-            if (StartFailed(parentInstanceId, controllerIndex))
+            if (StartVerdict(parentInstanceId, controllerIndex, settling))
                 return StartWait.Failed;
             Thread.Sleep(25);
         }
-        return StartFailed(parentInstanceId, controllerIndex, final: true) ? StartWait.Failed : StartWait.TimedOut;
+        return StartVerdict(parentInstanceId, controllerIndex, settling, final: true) ? StartWait.Failed : StartWait.TimedOut;
     }
 
     /// <summary>
@@ -2883,9 +2917,11 @@ internal static partial class DeviceOrchestrator
     /// device functional). Replaces fixed Thread.Sleep calls that waited for
     /// xinputhid or other upper filters to finish binding. v2.0.0: it also
     /// ends at once on a failed start of the device or of its parent's
-    /// driver.
+    /// driver, which <paramref name="settling"/> can hold off
+    /// (<see cref="StartVerdict"/>).
     /// </summary>
-    internal static StartWait WaitForDeviceStarted(string instanceId, string parentInstanceId, int controllerIndex, int timeoutMs)
+    internal static StartWait WaitForDeviceStarted(string instanceId, string parentInstanceId, int controllerIndex, int timeoutMs,
+                                                   Func<bool>? settling = null)
     {
         // A poll loop. Windows does report a start
         // (CM_NOTIFY_ACTION_DEVICEINSTANCESTARTED), but this poll carries the
@@ -2900,11 +2936,11 @@ internal static partial class DeviceOrchestrator
             var (present, status, _) = DevnodeStatus(instanceId);
             if (present && (status & DN_STARTED) != 0)
                 return StartWait.Done;
-            if (StartFailed(instanceId, controllerIndex) || StartFailed(parentInstanceId, controllerIndex))
+            if (StartVerdict(instanceId, controllerIndex, settling) || StartVerdict(parentInstanceId, controllerIndex, settling))
                 return StartWait.Failed;
             Thread.Sleep(25);
         }
-        return StartFailed(instanceId, controllerIndex, final: true) || StartFailed(parentInstanceId, controllerIndex, final: true)
+        return StartVerdict(instanceId, controllerIndex, settling, final: true) || StartVerdict(parentInstanceId, controllerIndex, settling, final: true)
             ? StartWait.Failed : StartWait.TimedOut;
     }
 
