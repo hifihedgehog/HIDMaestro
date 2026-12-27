@@ -230,11 +230,13 @@ public sealed partial class HMController : IDisposable
     // Encoder built once from the profile descriptor at construction time;
     // SubmitState reuses it for every frame.
     private readonly HidReportBuilder _reportBuilder;
-    private readonly IntPtr _inputView;
+    // The section the device reads, until the exit handler lets this
+    // controller go (ReleaseAtExit). Changed only under _submitLock.
+    private IntPtr _inputView;
     // Named auto-reset event signaled by WriteInputFrame so the driver's
     // worker thread can wake immediately instead of busy-polling. Cached at
     // construction time alongside the view pointer.
-    private readonly IntPtr _inputEvent;
+    private IntPtr _inputEvent;
     // 2.1.0: the signal gate's view (SharedMemoryIO.GetSignalView), or zero.
     private readonly IntPtr _signalView;
     private uint _inputSeqNo;
@@ -308,7 +310,7 @@ public sealed partial class HMController : IDisposable
     // The frames and lists the packer works in, this controller's own.
     // Guarded by _submitLock.
     private KeyboardMouseBuffers? _kbmBuffers;
-    private readonly bool _deliverEvery;
+    private bool _deliverEvery;
     private uint _deliverySeq;
     private bool _deliveryPending;
     private int _deliveryMisses;
@@ -1017,6 +1019,7 @@ public sealed partial class HMController : IDisposable
         {
             _outputView = IntPtr.Zero;
         }
+        if (_deliverEvery) lock (s_deliverEvery) s_deliverEvery.Add(this);
     }
 
     /// <summary>Starts the protocol host's clock. The create calls it once
@@ -1926,7 +1929,8 @@ public sealed partial class HMController : IDisposable
     /// does it. On the USB/IP backend (<see cref="Backend"/>) a small process
     /// the SDK starts beside the first such device does, hmswd.exe, before
     /// the host controller unplugs the device. Without it a held key stays
-    /// down in Windows. <see cref="Dispose"/> sends the same release itself.
+    /// down in Windows. <see cref="Dispose"/> sends the same release itself,
+    /// and so does the SDK when the program exits normally without disposing.
     /// False once this program's own Everything sweep has removed the device,
     /// and on USB/IP when hmswd.exe could not be started or was ended by
     /// someone else.</summary>
@@ -2171,7 +2175,7 @@ public sealed partial class HMController : IDisposable
         if (!_deliverEvery) return;
         lock (_submitLock)
         {
-            if (_releaseFrames.Count == 0) return;
+            if (_disposed || _releaseFrames.Count == 0) return;
             foreach (var f in _releaseFrames.ToArray())
             {
                 AwaitPreviousDelivery();
@@ -2179,6 +2183,51 @@ public sealed partial class HMController : IDisposable
                 NoteFrameWritten();
             }
             AwaitPreviousDelivery();
+        }
+    }
+
+    // The controllers that send every report, from the end of their
+    // constructor until StopThreads.
+    private static readonly HashSet<HMController> s_deliverEvery = new();
+
+    // The longest an exit waits for Windows to take the release frames of
+    // all its controllers together. The rest are sent without a wait.
+    private const int ExitReleaseMs = 1000;
+
+    /// <summary>For the exit handler, before it removes the devices of a
+    /// program that did not dispose them (OwnerSweep.RemoveOwnDevicesAtExit):
+    /// every key and button the program holds goes up, as
+    /// <see cref="Dispose"/> sends it. The driver and hmswd.exe let go only
+    /// once the process has ended, and by then these devices are gone. Runs
+    /// again harmlessly.</summary>
+    internal static void ReleaseAllAtExit()
+    {
+        HMController[] all;
+        lock (s_deliverEvery)
+        {
+            all = new HMController[s_deliverEvery.Count];
+            s_deliverEvery.CopyTo(all);
+        }
+        long end = Environment.TickCount64 + Internal.TimeoutScale.Apply(ExitReleaseMs);
+        foreach (var c in all)
+            try { c.ReleaseAtExit(wait: Environment.TickCount64 < end); } catch { }
+    }
+
+    /// <summary>Send the release frames, then let the device go. The
+    /// program's other threads still run, and one that goes on submitting
+    /// would press the key again before the device is removed. So from here
+    /// this controller's frames go into memory no device reads, and wait for
+    /// no delivery.</summary>
+    private void ReleaseAtExit(bool wait)
+    {
+        lock (_submitLock)
+        {
+            if (_disposed || !_deliverEvery) return;
+            if (!wait) _deliveryMisses = 3;
+            try { SendReleaseFrames(); } catch { }
+            _inputView = SharedMemoryIO.UnreadInput();
+            _inputEvent = IntPtr.Zero;
+            _deliverEvery = false;
         }
     }
 
@@ -2880,8 +2929,14 @@ public sealed partial class HMController : IDisposable
     {
         if (_disposed) return;
         // Issue #67: a key or button still held goes up before the device
-        // goes away, as it would if the hardware were unplugged.
-        try { SendReleaseFrames(); } catch { }
+        // goes away, as it would if the hardware were unplugged. The
+        // controller ends in the same hold of the submit lock, so no other
+        // thread of the program presses it again in between.
+        lock (_submitLock)
+        {
+            try { SendReleaseFrames(); } catch { }
+            lock (_pidStateLock) _disposed = true;
+        }
         StopThreads();
         _context.OnControllerDisposing(this);
     }
@@ -2900,6 +2955,7 @@ public sealed partial class HMController : IDisposable
         // no path takes the submit lock while it holds the PID lock.
         lock (_submitLock)
             lock (_pidStateLock) _disposed = true;
+        lock (s_deliverEvery) s_deliverEvery.Remove(this);
         StopWorkers();
     }
 

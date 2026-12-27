@@ -2699,7 +2699,8 @@ function Scenario-Kbm-Descriptors {
 # no counts, absolute and extra-button mice, a keyboard's keys and LEDs, a
 # consumer usage, every catalog keyboard and mouse starts as its kind, and a
 # killed consumer's keys come up and its devices, keyboard included, go in
-# the cleanup. Moves the cursor and puts it back, and presses Scroll Lock
+# the cleanup. A key held by a consumer that exits and disposes nothing
+# comes up too. Moves the cursor and puts it back, and presses Scroll Lock
 # twice.
 #
 # Exit 3, a skip: the probe runs in session 0, as over SSH, where Raw Input

@@ -30,7 +30,10 @@
 //      consumer, sends them, and then the devices leave Raw Input. A child
 //      process of this probe is the consumer. The cleanup that follows
 //      removes all three of its devices, the keyboard included, which
-//      Windows will not disable.
+//      Windows will not disable. Then a consumer exits with F24 held and
+//      disposes nothing, while a second thread of it goes on submitting the
+//      key: F24 goes up before the SDK's exit handler removes the keyboard,
+//      and stays up.
 //   K. A left click right after a typed key arrives (issue #81,
 //      TypingGuard.cs): the mouse is in a container of its own. A mouse in
 //      the computer's own container is the control. It runs before J,
@@ -459,7 +462,7 @@ internal static class Program
         string[] argv = Environment.GetCommandLineArgs();
         // --typing-guard makes and disposes devices of its own only, so it
         // runs beside another program too.
-        string? consumer = argv.Contains("--hold-child") || argv.Contains("--held-shift-child") || argv.Contains("--typing-guard")
+        string? consumer = argv.Contains("--hold-child") || argv.Contains("--exit-child") || argv.Contains("--held-shift-child") || argv.Contains("--typing-guard")
             ? null : FindLiveSdkConsumer();
         if (consumer != null)
         {
@@ -584,6 +587,32 @@ internal static class Program
             Console.Out.Flush();
             Thread.Sleep(Timeout.Infinite);
             return 0;
+        }
+
+        if (Environment.GetCommandLineArgs().Contains("--exit-child"))
+        {
+            // Child of section J: hold F24 until the parent closes this
+            // program's input, then exit with nothing disposed and a thread
+            // that still submits the key.
+            var b0 = Names();
+            var k = ctx.CreateController(Custom(0xF0BC, "HIDMaestro Live Exit Keyboard", "keyboard",
+                new HidDescriptorBuilder().Keyboard()), "kbm-live-exit");
+            WaitNew(b0, d => d.Type == RawInputSink.RIM_TYPEKEYBOARD && Is(d.Name, Tag(0xBEEF, 0xF0BC)), 1, 15000);
+            Readable(k);
+            var f24 = new[] { HMKey.F24 };
+            k.SubmitKeyboard(HMKeyModifiers.None, f24);
+            new Thread(() =>
+            {
+                while (true)
+                {
+                    k.SubmitKeyboard(HMKeyModifiers.None, f24);
+                    Thread.Sleep(1);
+                }
+            }) { IsBackground = true }.Start();
+            Console.WriteLine($"HELD backend {k.Backend}");
+            Console.Out.Flush();
+            Console.In.ReadToEnd();
+            Environment.Exit(0);
         }
 
         if (Environment.GetCommandLineArgs().Contains("--timing"))
@@ -1541,6 +1570,51 @@ internal static class Program
               held.Count == 3 && left.Count == 0,
               left.Count > 0 ? "left: " + string.Join(", ", left) : $"{held.Count} devices, {cleanupMs} ms");
         WaitGone(Tag(0xBEEF, 0xF0B6), 10000);
+        ExitWithKeyHeld(sink);
+    }
+
+    /// <summary>A consumer that exits with F24 held and disposes nothing,
+    /// while a second thread of it goes on submitting the key.</summary>
+    static void ExitWithKeyHeld(RawInputSink sink)
+    {
+        sink.Clear();
+        using var child = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--exit-child")
+        {
+            RedirectStandardOutput = true, RedirectStandardInput = true, UseShellExecute = false, CreateNoWindow = true,
+        })!;
+        string? line;
+        while ((line = child.StandardOutput.ReadLine()) != null && !line.StartsWith("HELD")) { }
+        if (line == null)
+        {
+            Check("the child that exits holds F24", false, "it exited first");
+            return;
+        }
+        IntPtr hk = RawInputSink.Devices().FirstOrDefault(d => d.Type == RawInputSink.RIM_TYPEKEYBOARD && Is(d.Name, Tag(0xBEEF, 0xF0BC))).Handle;
+        // F24's events from this keyboard, true for down.
+        bool[] F24() => sink.Keys.Where(k => k.Device == hk && k.VKey == 0x87).Select(k => (k.Flags & 1) == 0).ToArray();
+        bool Within(bool down, long ms)
+        {
+            var wait = Stopwatch.StartNew();
+            while (!F24().Contains(down) && wait.ElapsedMilliseconds < ms) Thread.Sleep(10);
+            return F24().Contains(down);
+        }
+        bool held = hk != IntPtr.Zero && Within(true, HangMs), early = F24().Contains(false);
+        child.StandardInput.Close();
+        var exit = Stopwatch.StartNew();
+        bool ended = child.WaitForExit(HangMs);
+        long exitMs = exit.ElapsedMilliseconds;
+        if (!ended) { child.Kill(); child.WaitForExit(); }
+        WaitGone(Tag(0xBEEF, 0xF0BC), 10000);
+        bool up = Within(false, (long)(1000 * Scale));
+        bool[] events = F24();
+        int ups = events.Count(d => !d);
+        bool still = Bench.IsDown(0x87);
+        // One up, and nothing after it.
+        bool stays = up && ups == 1 && !events[^1] && !still;
+        Check("a consumer that exits with F24 held and disposes nothing lets it go, and no thread of it presses it again",
+              held && !early && ended && child.ExitCode == 0 && stays,
+              $"{line[5..]}, F24 down before the exit {YesNo(held)}, up before it {YesNo(early)}, ups after it {ups}, last event {(events.Length == 0 ? "none" : events[^1] ? "down" : "up")}, still down in Windows {YesNo(still)}, exit code {child.ExitCode} after {exitMs} ms");
+        if (!stays) Bench.LetGo(0x87);
     }
 
     // ── --ready-timing ───────────────────────────────────────────────────

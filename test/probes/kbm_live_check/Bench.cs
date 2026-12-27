@@ -351,10 +351,13 @@ internal static class Bench
         return ok ? 0 : 1;
     }
 
+    /// <summary>Whether Windows has the key down.</summary>
+    internal static bool IsDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
+
     /// <summary>Send the key's up when Windows has it down.</summary>
     internal static void LetGo(int vk)
     {
-        if ((GetAsyncKeyState(vk) & 0x8000) == 0) return;
+        if (!IsDown(vk)) return;
         Console.WriteLine($"  virtual key 0x{vk:X2} is still down, so this program sends its up");
         keybd_event((byte)vk, 0, 2, 0);
     }

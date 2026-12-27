@@ -488,6 +488,11 @@ internal static partial class SharedMemoryIO
         lock (s_held) s_held[controllerIndex] = deviceRemoved;
     }
 
+    /// <summary>Memory of an input section's size that no device reads, for
+    /// a controller whose device the exit handler is about to remove. The
+    /// process ends with it.</summary>
+    internal static unsafe IntPtr UnreadInput() => (IntPtr)NativeMemory.AllocZeroed(SHARED_INPUT_SIZE);
+
     private static bool IsHeld(int controllerIndex)
     {
         lock (s_held) return s_held.ContainsKey(controllerIndex);
