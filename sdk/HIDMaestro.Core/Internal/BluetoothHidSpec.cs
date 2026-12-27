@@ -14,7 +14,8 @@ namespace HIDMaestro.Internal;
 /// (<c>xinputhid.inf</c>, sections Bth_Bus and Btle_Bus), and the pad's game
 /// controller collection sits below it as a plain HID device whose path
 /// carries <c>&amp;IG_</c>. A profile with this block presents the same
-/// arrangement on both backends: one HID device with this descriptor and
+/// arrangement on both backends, or on USB/IP alone when
+/// <see cref="Backend"/> says so: one HID device with this descriptor and
 /// the profile's VID and PID, and xinputhid on the device's own transport
 /// node (<see cref="Usbip.UsbNodeStamp"/> on USB/IP,
 /// <see cref="PresentationPlan.XinputBusHardwareId"/> on UMDF2). Windows then
@@ -56,6 +57,19 @@ public sealed class BluetoothHidSpec
     [JsonPropertyName("productString")]
     public string? ProductString { get; set; }
 
+    /// <summary>The backend that presents the block's device: null for
+    /// both, <c>"usbip"</c> for the USB/IP backend alone. The UMDF2 backend
+    /// then presents the profile's own <c>descriptor</c> and maps, with
+    /// xinputhid on the HID child, as it did for every profile through
+    /// 2.4.3, and the pad reads as wired there.
+    /// <see cref="HIDMaestro.HMProfileBuilder.Build"/> sets it on a copy
+    /// whose descriptor or maps the program replaced.</summary>
+    [JsonPropertyName("backend")]
+    public string? Backend { get; set; }
+
+    /// <summary><see cref="Backend"/>'s one value.</summary>
+    internal const string UsbipAlone = "usbip";
+
     internal BluetoothHidSpec Clone() => new()
     {
         Descriptor = Descriptor,
@@ -63,5 +77,6 @@ public sealed class BluetoothHidSpec
         AxisMap = AxisMap == null ? null : new Dictionary<string, string>(AxisMap, StringComparer.Ordinal),
         VersionNumber = VersionNumber,
         ProductString = ProductString,
+        Backend = Backend,
     };
 }

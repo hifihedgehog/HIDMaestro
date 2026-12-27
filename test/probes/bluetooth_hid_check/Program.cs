@@ -14,7 +14,8 @@
 //                    version, where each button, stick, trigger and hat
 //                    direction lands in the report against the two public
 //                    parsers of these pads, the node values, the load
-//                    rules. No device.
+//                    rules, and what a copy with a descriptor or a map of
+//                    its own presents. No device.
 //   guide <id> [n]   the Xbox button pressed and released n times (50), each
 //                    read through XInputGetStateEx. Elevated.
 //   hold <id>        the Xbox button held through further submits and a moved
@@ -37,7 +38,8 @@
 //                    button held, what XInput and Windows.Gaming.Input
 //                    report it as, the rumble packet, the Share bit, XInput's
 //                    power-off request, what is left after the dispose, and
-//                    a second create, then two pads at once. Elevated.
+//                    a second create, then two pads at once, and a copy with
+//                    a descriptor of its own. Elevated.
 //
 // The parsers: SDL 3.4.18 src/joystick/hidapi/SDL_hidapi_xboxone.c
 // (HIDAPI_DriverXboxOneBluetooth_HandleButtons16 at 1252,
@@ -250,6 +252,8 @@ internal static partial class Program
             Check($"{id}: presents the GIP function on USB/IP", profile.FormOn(HMBackend.Usbip).Inner.ReportsOnGipInterface && profile.Inner.BluetoothHid == null);
         }
 
+        Copies(ctx);
+
         Console.WriteLine("\n=== offline: the load rules ===");
         string dir = Path.Combine(Path.GetTempPath(), $"hm-bthid-{Environment.ProcessId}");
         Directory.CreateDirectory(dir);
@@ -260,6 +264,7 @@ internal static partial class Program
             Refused(ctx, dir, "the block on a pad that is not a Bluetooth identity", "bthid-wired", o => o["connection"] = "usb", source, "$.bluetoothHid");
             Refused(ctx, dir, "the block on a profile that does not reach XInput through xinputhid", "bthid-plain", o => o.Remove("driverMode"), source, "$.bluetoothHid");
             Refused(ctx, dir, "the block with no descriptor", "bthid-empty", o => ((JsonObject)o["bluetoothHid"]!).Remove("descriptor"), source, "$.bluetoothHid");
+            Refused(ctx, dir, "the block for a backend it cannot name", "bthid-backend", o => o["bluetoothHid"]!["backend"] = "umdf2", source, "$.bluetoothHid.backend");
             // A Bluetooth pad with no block loads, runs on UMDF2 and is refused on USB/IP with the reason.
             var bare = (JsonObject)JsonNode.Parse(source)!;
             bare["id"] = "bthid-bare"; bare.Remove("bluetoothHid");
@@ -273,11 +278,68 @@ internal static partial class Program
                 string reason = UsbPresentation.NotPresentableReason(loaded.Inner) ?? "";
                 Check("the refusal names the missing block", reason.Contains("bluetoothHid", StringComparison.Ordinal), reason);
             }
+            var only = (JsonObject)JsonNode.Parse(source)!;
+            only["id"] = "bthid-usbip"; only["bluetoothHid"]!["backend"] = "usbip";
+            File.WriteAllText(Path.Combine(dir, "bthid-usbip.json"), only.ToJsonString());
+            ctx.LoadProfilesFromDirectory(dir);
+            if (ctx.GetProfile("bthid-usbip") is { } file) Presents(file, own: true, "a file whose block is for the USB/IP backend alone");
+            else Check("a file whose block is for the USB/IP backend alone loads", false, Issues(ctx, "bthid-usbip"));
         }
         finally
         {
             try { Directory.Delete(dir, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
+    }
+
+    /// <summary>A copy presents the pad's Bluetooth device on both backends
+    /// until its descriptor or a map is another one than the pad's. Then the
+    /// UMDF2 backend presents the copy's own, as it did through
+    /// 2.4.3.</summary>
+    static void Copies(HMContext ctx)
+    {
+        Console.WriteLine("\n=== offline: copies of the Bluetooth pads ===");
+        foreach (var pad in Pads)
+        {
+            var source = ctx.GetProfile(pad.Id)!;
+            HMProfile Copy(string what, Action<HMProfileBuilder> change)
+            {
+                var b = new HMProfileBuilder().FromProfile(source).Id($"{pad.Id}-{what}");
+                change(b);
+                return b.Build();
+            }
+            Presents(Copy("named", b => b.Name("My pad").ManufacturerString("My maker").ProductString("My pad")), own: false, $"{pad.Id}, a copy with another name");
+            Presents(Copy("same", b => b.DescriptorHex(source.DescriptorHex!)), own: false, $"{pad.Id}, a copy given the pad's descriptor again");
+            byte[] mine = OwnDescriptor();
+            var other = Copy("descriptor", b => b.Descriptor(mine));
+            Presents(other, own: true, $"{pad.Id}, a copy with a descriptor of its own");
+            Check($"{pad.Id}, a copy with a descriptor of its own: programs read that descriptor on UMDF2", other.FormOn(HMBackend.Umdf2).Inner.GetDescriptorBytes()!.AsSpan().SequenceEqual(mine));
+            var swapped = Enumerable.Range(0, 12).ToArray();
+            (swapped[0], swapped[1]) = (swapped[1], swapped[0]);
+            Presents(Copy("buttons", b => b.ButtonMap(swapped)), own: true, $"{pad.Id}, a copy with A and B swapped in its button map");
+            Presents(Copy("axes", b => b.AxisMap(new Dictionary<string, string> { ["0x33"] = "rightStickX", ["0x34"] = "rightStickY" })), own: true, $"{pad.Id}, a copy with an axis map of its own");
+        }
+    }
+
+    /// <summary>A program's own gamepad: two sticks, two triggers, a hat and
+    /// ten buttons.</summary>
+    static byte[] OwnDescriptor() => new HidDescriptorBuilder().Gamepad()
+        .AddStick("Left").AddStick("Right").AddTrigger("Left").AddTrigger("Right").AddHat().AddButtons(10).Build();
+
+    /// <summary>What <paramref name="p"/> presents on each backend: on
+    /// USB/IP the block's device, on UMDF2 that device or, with
+    /// <paramref name="own"/>, the profile's own descriptor with xinputhid
+    /// on the HID child.</summary>
+    static void Presents(HMProfile p, bool own, string what)
+    {
+        string block = p.Inner.BluetoothHid!.Descriptor!;
+        var umdf2 = p.FormOn(HMBackend.Umdf2);
+        var plan = PresentationPlan.Of(p.Inner);
+        bool onUsbip = string.Equals(p.FormOn(HMBackend.Usbip).DescriptorHex, block, StringComparison.OrdinalIgnoreCase);
+        bool onUmdf2 = own ? ReferenceEquals(umdf2, p) && !plan.XinputhidOnParent
+                           : string.Equals(umdf2.DescriptorHex, block, StringComparison.OrdinalIgnoreCase) && plan.XinputhidOnParent;
+        Check($"{what}: the pad's Bluetooth device on USB/IP, {(own ? "its own" : "that device")} on UMDF2",
+              onUsbip && onUmdf2 && plan.Path == PresentationPlan.CreatePath.XinputhidGamepad,
+              $"USB/IP {onUsbip}, UMDF2 {umdf2.DescriptorHex?.Length / 2} bytes, xinputhid on the {(plan.XinputhidOnParent ? "parent" : "HID child")}");
     }
 
     static int U16(byte[] r, int at) => r[at] | (r[at + 1] << 8);

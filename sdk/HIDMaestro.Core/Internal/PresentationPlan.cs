@@ -176,7 +176,7 @@ internal sealed class PresentationPlan
         // A Bluetooth Xbox pad's device is its Bluetooth HID form on this
         // driver too (HMProfile.FormOn), so the profile's plan is that
         // form's.
-        if (profile.PresentsBluetoothHid) profile = profile.BluetoothHidForm();
+        if (profile.PresentsBluetoothHidOnUmdf2) profile = profile.BluetoothHidForm();
         var xi = XInputPresentation.Resolve(profile);
         if (profile.RequiresUsbipBackend)
             return new PresentationPlan { Path = CreatePath.Usbip, HardwarePid = profile.ProductId, PresentationSource = xi.Source };
@@ -193,23 +193,28 @@ internal sealed class PresentationPlan
         // model line it matches (root\VID_045E&PID_0719&XI_00 for the
         // wireless pad behind its 02A1 HID child).
         string[] companionHw = Array.Empty<string>(), companionCompat = Array.Empty<string>();
-        // The version number of the pad's USB device, which XInput reads
-        // from the companion's answers and GameInput from its hardware IDs.
+        // The pad's version number, which XInput reads from the companion's
+        // answers.
         string companionRev = "";
         if (companion)
         {
             string infoVid = vid, infoPid = pid;
+            companionRev = $"&REV_{XusbAnswers.RevisionOf(xi.Spec) ?? 0x0100:X4}";
+            // The version number of the USB device, which GameInput reads
+            // from the first hardware ID. A wireless pad's USB device is the
+            // receiver.
+            string deviceRev = companionRev;
             if (xi.Spec!.Information is { } info)
             {
                 infoVid = $"{XInputPresentation.ParseId(info.Vid!, "$.xinput.information.vid"):X4}";
                 infoPid = $"{XInputPresentation.ParseId(info.Pid!, "$.xinput.information.pid"):X4}";
+                if (Usbip.XusbFunction.ReceiverVersion(profile) is { } receiver) deviceRev = $"&REV_{receiver:X4}";
             }
-            companionRev = $"&REV_{XusbAnswers.RevisionOf(xi.Spec) ?? 0x0100:X4}";
             // The last two are for a package before 2.4.4, which has no
             // section for a pad's own companion.
             companionHw = new[]
             {
-                $"root\\VID_{infoVid}&PID_{infoPid}{companionRev}&XI_00", XusbPadHardwareId,
+                $"root\\VID_{infoVid}&PID_{infoPid}{deviceRev}&XI_00", XusbPadHardwareId,
                 $"root\\VID_{infoVid}&PID_{infoPid}&XI_00", "root\\HIDMaestroXUSB",
             };
             companionCompat = new[] { "USB\\MS_COMP_XUSB10", "USB\\Class_FF&SubClass_5D&Prot_01", "USB\\Class_FF&SubClass_5D", "USB\\Class_FF" };
@@ -239,12 +244,17 @@ internal sealed class PresentationPlan
         // time.
         if (profile.XinputhidOnTransport)
         {
+            // The first of a real LE pad's IDs carries its revision, and no
+            // classic one's does. GameInput reads it on the node xinputhid
+            // is on.
+            var onTransport = new List<string> { $"root\\VID_{vid}&PID_{pid}", XinputBusHardwareId, "root\\HIDMaestroGamepad", "root\\HIDMaestro" };
+            if (profile.BluetoothTransport == "le") onTransport.Insert(0, $"{onTransport[0]}&REV_{profile.VersionNumber ?? 0x0100:X4}");
             return new PresentationPlan
             {
                 Path = CreatePath.XinputhidGamepad,
                 Enumerator = TransportSegment(profile, vid, pid),
                 HardwarePid = profile.ProductId,
-                HardwareIds = new[] { $"root\\VID_{vid}&PID_{pid}", XinputBusHardwareId, "root\\HIDMaestroGamepad", "root\\HIDMaestro" },
+                HardwareIds = onTransport,
                 CompatibleIds = bt.Compatible,
                 FunctionMode = 0,
                 WaitsForXInputSlot = true,
@@ -261,12 +271,20 @@ internal sealed class PresentationPlan
             compat.Add("root\\HIDMaestroGamepad");
             compat.Add("root\\HIDMaestro");
             bool wgi = !bluetooth && profile.HidPid != null && WindowsGamingInput.DropsGipDuplicates;
+            // The version number of the pad's USB device. GameInput reads it
+            // in the hardware IDs of the node xinputhid is on, the HID
+            // child, which takes them from its parent.
+            string rev = bluetooth ? "" : $"&REV_{Usbip.GipFunction.VersionOf(profile) ?? profile.VersionNumber ?? 0x0100:X4}";
+            var ids = new List<string> { $"root\\VID_{vid}&PID_{hwPid:X4}&IG_00", "root\\HIDMaestroGamepad", "root\\HIDMaestro" };
+            if (!bluetooth) ids.Insert(0, $"root\\VID_{vid}&PID_{hwPid:X4}{rev}&IG_00");
             return new PresentationPlan
             {
                 WgiOnCompanion = wgi,
                 XusbCompanion = wgi,
                 PacksGip = wgi,
-                CompanionHardwareIds = wgi ? new[] { $"root\\VID_{vid}&PID_{pid}&XI_00", "root\\HIDMaestroXUSB" } : Array.Empty<string>(),
+                CompanionHardwareIds = wgi
+                    ? new[] { $"root\\VID_{vid}&PID_{pid}{rev}&XI_00", $"root\\VID_{vid}&PID_{pid}&XI_00", "root\\HIDMaestroXUSB" }
+                    : Array.Empty<string>(),
                 CompanionCompatibleIds = wgi ? new[] { "USB\\MS_COMP_XUSB10" } : Array.Empty<string>(),
                 Path = CreatePath.XinputhidGamepad,
                 // Issue #80: a Bluetooth pad's child path carries its
@@ -275,7 +293,7 @@ internal sealed class PresentationPlan
                     : profile.HidPid != null ? CableSegment(vid, pid, $"{profile.HidProductId:X4}")
                     : $"HIDMAESTRO_VID_{vid}_PID_{hwPid:X4}&IG_00",
                 HardwarePid = hwPid,
-                HardwareIds = new[] { $"root\\VID_{vid}&PID_{hwPid:X4}&IG_00", "root\\HIDMaestroGamepad", "root\\HIDMaestro" },
+                HardwareIds = ids,
                 CompatibleIds = compat,
                 FunctionMode = 0,
                 WaitsForXInputSlot = true,

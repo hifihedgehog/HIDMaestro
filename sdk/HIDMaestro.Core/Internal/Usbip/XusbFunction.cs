@@ -325,6 +325,12 @@ internal static class XusbFunction
         return Model.Functions[^1];
     }
 
+    /// <summary>The version number of the receiver through which a wireless
+    /// pad reaches the PC, or null for a pad that is a USB device
+    /// itself.</summary>
+    internal static ushort? ReceiverVersion(ControllerProfile profile) =>
+        For(profile) is { WhenConnection: not null } f ? (ushort)(f.DeviceDescriptor[12] | (f.DeviceDescriptor[13] << 8)) : null;
+
     /// <summary>The resolved XInput subtype of <paramref name="profile"/>,
     /// the one the UMDF2 companion answers.</summary>
     internal static byte SubType(ControllerProfile profile)

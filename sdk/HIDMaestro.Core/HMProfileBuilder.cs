@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Linq;
 using HIDMaestro.Internal;
 
 namespace HIDMaestro;
@@ -210,6 +211,13 @@ public sealed class HMProfileBuilder
     /// (an <c>xusb</c> interface in its <c>usbConfiguration</c>): that
     /// interface is the copy's report format, and its first descriptor
     /// drops the same keys.</para>
+    /// <para>On the USB/IP backend an Xbox profile presents the pad's own USB
+    /// or Bluetooth device, and Windows' driver makes the HID device programs
+    /// read (<see cref="HMProfile.FormOn"/>). The descriptor and the maps of
+    /// a copy are its HID device on the UMDF2 backend. A Bluetooth Xbox pad
+    /// presents its Bluetooth device there too, until a copy has another
+    /// descriptor, button map or axis map than its source: that copy presents
+    /// its own, and XInput reads it as a wired pad.</para>
     /// </summary>
     public HMProfileBuilder Descriptor(byte[] bytes)
     {
@@ -275,6 +283,22 @@ public sealed class HMProfileBuilder
         _copy.UsbConfiguration = null;
         _copy.Backend = null;
         DropModelGroups(_copy);
+    }
+
+    /// <summary>Whether this builder's descriptor, or a key that says how its
+    /// reports are filled, is another one than the copied
+    /// profile's.</summary>
+    private bool ChangesReportFormat()
+    {
+        if (_copy == null) return false;
+        static bool Same(int[]? a, int[]? b) => a == null ? b == null : b != null && a.AsSpan().SequenceEqual(b);
+        bool sameAxes = _axisMap == null ? _copy.AxisMap == null
+            : _copy.AxisMap is { } axes && axes.Count == _axisMap.Count
+              && _axisMap.All(kv => axes.TryGetValue(kv.Key, out var v) && string.Equals(v, kv.Value, StringComparison.OrdinalIgnoreCase));
+        bool sameBytes = _descriptorHex == null || _copy.Descriptor == null ? _descriptorHex == _copy.Descriptor : SameBytes(_descriptorHex, _copy.Descriptor);
+        return !(sameBytes && sameAxes && Same(_buttonMap, _copy.ButtonMap) && Same(_triggerButtons, _copy.TriggerButtons)
+                 && string.Equals(_triggerMode, _copy.TriggerMode, StringComparison.OrdinalIgnoreCase)
+                 && _inputReportSize == _copy.InputReportSize && _dataReportId == _copy.DataReportId);
     }
 
     /// <summary>The model groups a profile's reports are built and answered
@@ -583,6 +607,10 @@ public sealed class HMProfileBuilder
         inner.HidProductString = keepHid ? _hidProductString : null;
         inner.FeatureStubs = _featureStubs == null ? null : CopyOf(_featureStubs);
         inner.ValueSources = _valueSources == null ? null : CopyOf(_valueSources);
+        // The block's descriptor and maps are the source pad's. A copy with
+        // a report format of its own keeps the block for the USB/IP backend
+        // and presents its own on UMDF2.
+        if (inner.BluetoothHid is { } bluetoothHid && ChangesReportFormat()) bluetoothHid.Backend = BluetoothHidSpec.UsbipAlone;
         inner.SourceFile = null;
         inner.MarkBuiltInCode(true);
         StampDeviceDescriptor(inner, _vid.Value, _pid.Value);

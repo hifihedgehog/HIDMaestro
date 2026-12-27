@@ -317,6 +317,26 @@ public sealed class HMContext : IDisposable
         Internal.Usbip.UsbipDriverInstaller.EnsureInstalled(progress);
     }
 
+    /// <summary>Whether the SDK may keep a helper process beside this
+    /// program on the USB/IP backend, true by default. A program that wants
+    /// none sets it to false before its first create.
+    ///
+    /// <para>A USB/IP device lives in the program that made it. A key, a
+    /// button or a finger the program holds when it is killed stays down in
+    /// Windows unless another process lets go of it, and hmswd.exe is that
+    /// process: one for all keyboards, mice, touch devices and pens of the
+    /// program, started with the first and ended with the last. With false
+    /// it is not started, <see cref="HMController.ReleasesOnConsumerExit"/>
+    /// is false on that backend, and what a killed program held stays down
+    /// until it is pressed and released again, as in 2.3.0 to 2.4.3.</para>
+    ///
+    /// <para><see cref="HMController.Dispose"/> and a program that ends
+    /// normally let go of everything either way. The UMDF2 driver does it for
+    /// a killed program itself. The value counts when a controller is
+    /// created: a later change leaves the controllers that exist as they
+    /// are.</para></summary>
+    public static bool AllowReleaseHelper { get; set; } = true;
+
     /// <summary>Install the driver of the context's backend: the context's
     /// own, or <see cref="MachineBackend"/> for <see cref="HMBackend.Auto"/>.
     ///
@@ -765,7 +785,10 @@ public sealed class HMContext : IDisposable
     /// it is passed. One identity is held by one live controller on the
     /// whole machine, in whichever program created it: dispose the first
     /// before creating the second. A different profile at the same key
-    /// keeps the identity and refreshes the descriptor.</para></summary>
+    /// keeps the container id and the parts of the paths that come from the
+    /// key. The paths of most devices also hold the vendor and product ID,
+    /// so with a profile whose IDs differ a program that goes by the path
+    /// sees another device.</para></summary>
     /// <exception cref="ArgumentNullException"><paramref name="profile"/> is null.</exception>
     /// <exception cref="HMProfileException">A defect of the profile itself:
     /// it has no descriptor, its descriptor's hex does not parse, its layout
@@ -873,7 +896,7 @@ public sealed class HMContext : IDisposable
         // The profile the device runs: the one asked for, or the form a pad
         // that reaches XInput through xinputhid presents (HMProfile.FormOn).
         var presented = profile;
-        if (resolved == HMBackend.Umdf2 && profile.Inner.PresentsBluetoothHid)
+        if (resolved == HMBackend.Umdf2 && profile.Inner.PresentsBluetoothHidOnUmdf2)
         {
             try { presented = new HMProfile(profile.Inner.BluetoothHidForm()); }
             catch (Exception e) when (Internal.ProfileDefects.IsDefect(e))

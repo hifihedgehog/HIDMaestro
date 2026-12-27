@@ -388,7 +388,8 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
     // For a keyboard, a mouse, a touch device or a pen: what hmswd.exe needs
     // to let go of the device's keys and buttons when this process ends
     // without disposing it (UsbipReleaseHelper). Null for every other device,
-    // and when there is no slot for it.
+    // when there is no slot for it, and when the program wants no helper
+    // (HMContext.AllowReleaseHelper).
     private readonly UsbipReleaseHelper.Slot? _release;
 
     /// <summary>The device's part of the release on exit, or
@@ -669,7 +670,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
             // A declared protocol that parks reads of its own answers them
             // on its own clock, and none of the catalog's keyboards or mice
             // declares one.
-            if (_deliverEvery && _primaryInEndpoint != 0 && _engine is not { Protocol.InputEndpoint: > 0 })
+            if (_deliverEvery && _primaryInEndpoint != 0 && _engine is not { Protocol.InputEndpoint: > 0 } && HMContext.AllowReleaseHelper)
                 _release = UsbipReleaseHelper.Rent(_primaryInEndpoint);
 
             var input = new Thread(InputPumpLoop)
