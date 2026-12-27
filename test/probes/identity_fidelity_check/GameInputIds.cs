@@ -30,6 +30,18 @@
 // gave no such name on the UMDF2 driver. (Read in GameInputRedist.dll and on
 // the development laptop on 2026-12-27.)
 //
+// An Xbox 360 pad's HID device stands below its XUSB device, and GameInput
+// makes one gamepad of the two, 045E:028E of the family Xbox 360 with two
+// motors, with the revision of the XUSB device. It takes an XUSB device with
+// the upper filter xinputhid for an Xbox One pad, which has a motor in each
+// trigger as well. The UMDF2 driver's XUSB companion had that filter up to
+// 2.4.3 and stood beside the HID device, in another container, so GameInput
+// listed the pad twice: the companion as an Xbox One pad, and the HID device.
+//
+// A wireless Xbox 360 pad's XUSB device is the receiver. With Windows' own
+// driver, on USB/IP, GameInput lists two: the receiver as 045E:028E, and the
+// pad's HID device under its own IDs, 045E:02A1. The UMDF2 driver's is one.
+//
 // GameInput needs no window for this. A Windows without it is left out with
 // a note.
 
@@ -37,6 +49,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Threading;
 using HIDMaestro;
@@ -70,11 +83,32 @@ internal static class GameInputIds
     /// ends.</summary>
     public const string ListArgument = "gameinput-list";
 
-    /// <summary>One device GameInput lists: its vendor and product IDs and
-    /// its revision.</summary>
-    readonly record struct Entry(ushort Vendor, ushort Product, ushort Revision)
+    // GameInputFamilyXboxOne, GameInputFamilyXbox360 and GameInputFamilyHid.
+    const int XboxOne = 1, Xbox360 = 2, Hid = 3;
+    // GameInputRumbleLowFrequency and HighFrequency, and those of the
+    // triggers with them.
+    const uint TwoMotors = 3, FourMotors = 0xF;
+
+    /// <summary>One device GameInput lists: its vendor and product IDs, its
+    /// revision, its family and an Xbox pad's motors. What a HID device's
+    /// driver says of motors is left out, 0.</summary>
+    readonly record struct Entry(ushort Vendor, ushort Product, ushort Revision, int Family, uint Motors)
     {
-        public override string ToString() => $"{Vendor:X4}:{Product:X4} rev {Revision}";
+        public override string ToString() => $"{Vendor:X4}:{Product:X4} rev {Revision}" + Family switch
+        {
+            XboxOne => $" (Xbox One, {BitOperations.PopCount(Motors)} motors)",
+            Xbox360 => $" (Xbox 360, {BitOperations.PopCount(Motors)} motors)",
+            Hid => "",
+            _ => $" (family {Family})",
+        };
+    }
+
+    /// <summary>The entry of a GameInputDeviceInfo.</summary>
+    static Entry Read(IntPtr info)
+    {
+        int family = Marshal.ReadInt32(info, 96);
+        return new Entry((ushort)Marshal.ReadInt16(info, 4), (ushort)Marshal.ReadInt16(info, 6), (ushort)Marshal.ReadInt16(info, 8),
+                         family, family is XboxOne or Xbox360 ? (uint)Marshal.ReadInt32(info, 108) : 0);
     }
 
     static readonly Dictionary<IntPtr, Entry> s_listed = new();
@@ -88,8 +122,7 @@ internal static class GameInputIds
             if (s_listed.ContainsKey(device)) return;
             // Held to the end of the process, so no later device gets its address.
             Marshal.AddRef(device);
-            IntPtr info = Method<GetDeviceInfo>(device, 3)(device);
-            s_listed[device] = new Entry((ushort)Marshal.ReadInt16(info, 4), (ushort)Marshal.ReadInt16(info, 6), (ushort)Marshal.ReadInt16(info, 8));
+            s_listed[device] = Read(Method<GetDeviceInfo>(device, 3)(device));
         }
     }
 
@@ -131,7 +164,7 @@ internal static class GameInputIds
             else if (sw.ElapsedMilliseconds - still >= 1000 * scale) break;
             Thread.Sleep(20);
         }
-        foreach (var e in Since(new())) Console.WriteLine($"ENTRY|{e.Vendor}|{e.Product}|{e.Revision}");
+        foreach (var e in Since(new())) Console.WriteLine($"ENTRY|{e.Vendor}|{e.Product}|{e.Revision}|{e.Family}|{e.Motors}");
         return 0;
     }
 
@@ -147,8 +180,8 @@ internal static class GameInputIds
             child.Kill();
             throw new TimeoutException($"{ListArgument} did not end");
         }
-        var entries = text.GetAwaiter().GetResult().Split('\n').Select(l => l.TrimEnd('\r').Split('|')).Where(f => f is ["ENTRY", _, _, _])
-                          .Select(f => new Entry(ushort.Parse(f[1]), ushort.Parse(f[2]), ushort.Parse(f[3]))).ToList();
+        var entries = text.GetAwaiter().GetResult().Split('\n').Select(l => l.TrimEnd('\r').Split('|')).Where(f => f is ["ENTRY", _, _, _, _, _])
+                          .Select(f => new Entry(ushort.Parse(f[1]), ushort.Parse(f[2]), ushort.Parse(f[3]), int.Parse(f[4]), uint.Parse(f[5]))).ToList();
         foreach (var e in machine) entries.Remove(e);
         return Sorted(entries);
     }
@@ -168,26 +201,43 @@ internal static class GameInputIds
     /// USB/IP they are USB devices to Windows, and it lists both.</summary>
     static readonly string[] s_oneVendor = { "dualshock-4-v2-bt", "dualsense-bt" };
 
-    /// <summary>The entry GameInput has to have for a profile: its VID and
-    /// PID, and the device's revision, bcdDevice of its USB device
-    /// descriptor. The IDs of a classic Bluetooth device on the UMDF2 driver
-    /// have no revision, as a real one's have none.</summary>
-    static Entry Own(HMProfile p, HMBackend backend)
+    /// <summary>Two Bluetooth LE Xbox pads, whose IDs carry a revision as a
+    /// real one's do, and a classic one, whose IDs carry none on the UMDF2
+    /// driver.</summary>
+    static readonly string[] s_xboxBluetooth = { "xbox-series-xs-bt", "xbox-elite-v2-bt-v2", "xbox-one-s-bt" };
+
+    /// <summary>What GameInput has to list for a profile: its VID and PID,
+    /// the device's revision, which is bcdDevice of its USB device
+    /// descriptor, and an Xbox pad's family and motors. The IDs of a classic
+    /// Bluetooth device on the UMDF2 driver have no revision, as a real one's
+    /// have none.</summary>
+    static IEnumerable<Entry> Own(HMProfile p, HMBackend backend)
     {
+        static ushort Digits(int version) => ushort.Parse($"{version:X4}");
+        static ushort? VersionIn(byte[] descriptor) => descriptor.Length == 18 ? Digits(descriptor[12] | descriptor[13] << 8) : null;
+        if (p.Inner.RequiresXusbCompanion)
+        {
+            yield return new Entry(0x045E, 0x028E, VersionIn(XusbFunction.For(p.Inner).DeviceDescriptor)!.Value, Xbox360, TwoMotors);
+            // The pad's own version is the one it gives XInput.
+            if (backend == HMBackend.Usbip && p.Inner.Connection == "wireless-adapter")
+                yield return new Entry(p.VendorId, p.ProductId, Digits(XusbAnswers.RevisionOf(XInputPresentation.Resolve(p.Inner).Spec)!.Value), Hid, 0);
+            yield break;
+        }
+        bool xbox = p.Inner.HidPid != null || s_xboxBluetooth.Contains(p.Id);
         ushort revision = 0;
-        if (backend == HMBackend.Usbip || p.Inner.Connection != "bluetooth")
+        if (backend == HMBackend.Usbip || p.Inner.Connection != "bluetooth" || xbox && p.Inner.BluetoothTransport == "le")
         {
             // An Xbox pad's device descriptor is the GIP function's.
             var form = GipFunction.Applies(p.Inner) ? GipFunction.FormOf(p.Inner) : p.Inner;
-            byte[] descriptor = Convert.FromHexString(form.UsbConfiguration?.DeviceDescriptorHex ?? "");
-            revision = descriptor.Length == 18 ? (ushort)(descriptor[12] | descriptor[13] << 8) : p.Inner.VersionNumber ?? 0x0100;
+            revision = VersionIn(Convert.FromHexString(form.UsbConfiguration?.DeviceDescriptorHex ?? "")) ?? Digits(p.Inner.VersionNumber ?? 0x0100);
         }
-        return new Entry(p.VendorId, p.ProductId, ushort.Parse($"{revision:X4}"));
+        yield return new Entry(p.VendorId, p.ProductId, revision, xbox ? XboxOne : Hid, xbox ? FourMotors : 0);
     }
 
-    /// <summary>Checks the devices of <see cref="s_plain"/> and the Xbox pads
-    /// on a cable, those among <paramref name="profiles"/>, on one
-    /// backend.</summary>
+    /// <summary>Checks the devices of <see cref="s_plain"/>, the Xbox 360
+    /// pads, the Xbox One and Series pads on a cable and those of
+    /// <see cref="s_xboxBluetooth"/>, the ones among
+    /// <paramref name="profiles"/>, on one backend.</summary>
     /// <param name="underRoot">Puts the plain devices of the UMDF2 driver
     /// where 2.4.3 had them, under ROOT in the computer's own container. A
     /// program that listens then hears of none of them, and one that starts
@@ -195,11 +245,13 @@ internal static class GameInputIds
     /// to fail.</param>
     public static void Run(HMContext ctx, HMBackend backend, IReadOnlyCollection<HMProfile> profiles, double scale, Action<string, bool, string> check, bool underRoot = false)
     {
-        // XInput has four slots, and a pad past them has none.
-        var groups = s_plain.Select(ids => profiles.Where(p => ids.Contains(p.Id)).ToArray())
-            .Concat(profiles.Where(p => p.Inner.HidPid != null).Chunk(4)).Where(g => g.Length > 0).ToList();
+        var groups = s_plain.Select(ids => profiles.Where(p => ids.Contains(p.Id)).ToArray()).Where(g => g.Length > 0).ToList();
         var oneVendor = profiles.Where(p => s_oneVendor.Contains(p.Id)).ToArray();
-        if (oneVendor.Length == s_oneVendor.Length) groups.Insert(groups.Count(g => g[0].Inner.HidPid == null), oneVendor);
+        if (oneVendor.Length == s_oneVendor.Length) groups.Add(oneVendor);
+        // XInput has four slots, and a pad past them has none.
+        groups.AddRange(profiles.Where(p => p.Inner.RequiresXusbCompanion).Chunk(4));
+        groups.AddRange(profiles.Where(p => p.Inner.HidPid != null).Chunk(4));
+        groups.AddRange(profiles.Where(p => s_xboxBluetooth.Contains(p.Id)).Chunk(4));
         if (groups.Count == 0) return;
         var listening = Listen(out int hr);
         if (listening is not { } gi)
@@ -232,7 +284,7 @@ internal static class GameInputIds
     {
         HashSet<IntPtr> before;
         lock (s_listed) before = s_listed.Keys.ToHashSet();
-        var own = Sorted(group.Select(p => Own(p, backend)));
+        var own = Sorted(group.SelectMany(p => Own(p, backend)));
         bool Right(List<Entry> got) => got.SequenceEqual(own) || oneDevice && got.Count == 1 && own.Contains(got[0]);
         var made = new List<HMController>();
         List<Entry> arrived = new(), present = new();
@@ -258,7 +310,9 @@ internal static class GameInputIds
         }
         finally { foreach (var c in made) c.Dispose(); }
         string names = string.Join(oneDevice ? " or " : ", ", group.Select(p => p.Id));
-        string lists = oneDevice ? $"lists {names}, one device to it, under its own IDs" : $"lists {names} once each, under their own IDs";
+        string lists = oneDevice ? $"lists {names}, one device to it, under its own IDs"
+                     : own.Count > group.Length ? $"lists {names} once each and the receiver of the wireless pad"
+                     : $"lists {names} once each, under their own IDs";
         string Read(List<Entry> got, string when) => $"read {(got.Count > 0 ? string.Join(", ", got) : "nothing")}" + (Right(got) ? when : $", not {string.Join(oneDevice ? " or " : ", ", own)}");
         check($"GameInput: a program that listened before they came {lists}", Right(arrived), Read(arrived, $" in {readMs} ms"));
         check($"GameInput: a program that starts after they came {lists}", Right(present), Read(present, ""));

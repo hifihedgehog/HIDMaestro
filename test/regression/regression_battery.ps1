@@ -3503,10 +3503,11 @@ function Scenario-Backend-Parity {
 # hidDeviceDescription keeps the name Windows gives it, a name written there
 # as releases before 2.4.4 wrote it goes at the next naming pass, and a
 # friendly name of another program's stays. GameInput lists pads of
-# different kinds, a wheel and the wired Xbox pads once each under their own
-# IDs and revision, in a program that listened before the device came and in
-# one that starts after it (GameInputIds.cs). A Windows without GameInput
-# leaves that part out with a note. A pinned line holds for both
+# different kinds, a wheel, the Xbox 360 pads and the wired Xbox One and
+# Series pads once each under their own IDs and revision, an Xbox pad with
+# its own family and motors, in a program that listened before the device
+# came and in one that starts after it (GameInputIds.cs). A Windows without
+# GameInput leaves that part out with a note. A pinned line holds for both
 # backends unless it names one, and on every Windows unless it names the
 # build it holds from. A line that names either follows a comment that says
 # why. A profile whose device a driver package from outside Windows and
