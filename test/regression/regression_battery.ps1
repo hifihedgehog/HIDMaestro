@@ -1831,16 +1831,17 @@ function Scenario-Multi-RapidMultiSlotSwap {
 # S20: Explicit HMContext.Dispose cascade with a heterogeneous mix.
 # Every prior scenario's `quit` exercises HMContext.Dispose implicitly,
 # but only with up-to-4 controllers. This one stresses the per-controller
-# parallel-dispose path with all four families simultaneously: ROOT-
-# enumerated, SWD-XUSB, SWD-gamepad-xinputhid, and plain HID. The
-# parallel cascade in HMContext.DisposeControllersInParallel must
-# correctly tear down every kind without cross-stack interference.
+# parallel-dispose path with every kind of device at once: a root device
+# with an XUSB companion under SWD, the software devices of two xinputhid
+# pads, and a plain pad's software device. The parallel cascade in
+# HMContext.DisposeControllersInParallel must correctly tear down every
+# kind without cross-stack interference.
 function Scenario-Multi-HeterogeneousCascade {
     $proc = Start-HMTestProcess -ProfileIds @(
         $Profiles.Xbox360,    # ROOT main HID + SWD XUSB companion
         $Profiles.XboxBT,     # SWD gamepad-companion (xinputhid)
         $Profiles.XboxOneBT,  # SWD gamepad-companion (xinputhid, alt INF)
-        $Profiles.DualSense   # plain HID, no companions
+        $Profiles.DualSense   # plain HID under SWD, no companions
     )
     try {
         Wait-Ready -Proc $proc
@@ -2231,16 +2232,19 @@ function Scenario-Sony-BT-Axis-Role-Check {
                  -Message 'Sony BT axis roles swapped or mis-resolved (see probe stdout)'
 }
 
-# S39: Foreign devnode survival regression (v1.3.16, #28). Creates a foreign
-# root-enumerated HIDClass devnode with HardwareID `root\VID_1234&PID_BEAD&
-# REV_0222` (the vJoy shape), runs a full HM CreateController + Dispose
-# cycle, then asserts the foreign device was not disabled, uninstalled,
-# renamed, or had ControllerIndex injected into its Device Parameters by
-# any of the now-HwId-gated sweep paths in DeviceOrchestrator /
-# DeviceNodeCreator / DeviceProperties / DeviceManager.
+# S39: Foreign devnode survival regression (v1.3.16, #28). Creates two
+# devices of other programs, a root-enumerated HIDClass devnode with
+# HardwareID `root\VID_1234&PID_BEAD&REV_0222` (the vJoy shape) and a
+# software device under SWD\VID_054C&PID_0CE6, the name a DualSense's
+# parent has since 2.4.4. Then runs a full HM CreateController + Dispose
+# cycle of a DualSense and asserts neither foreign device was disabled,
+# uninstalled, renamed, given another ParentIdPrefix, or had
+# ControllerIndex injected into its Device Parameters by any of the
+# now-HwId-gated sweep paths in DeviceOrchestrator / DeviceNodeCreator /
+# DeviceProperties / DeviceManager.
 function Scenario-Foreign-Devnode-Survival-Check {
     Invoke-Probe -Dir 'foreign_devnode_survival_check' -Exe 'ForeignDevnodeSurvivalCheck.exe' `
-                 -Message 'HM sweep mutated a foreign root devnode (issue #28; see probe stdout)'
+                 -Message 'HM sweep mutated a foreign device (issue #28; see probe stdout)'
 }
 
 # S40: where each control of an Xbox 360 profile lands (v1.3.17, PadForge

@@ -7,22 +7,30 @@
 #
 # On HIDMaestro's UMDF2 driver, ownership is proved by hardware ID, read
 # from the instance key, as DeviceManager.IsHidMaestroOwned proves it,
-# with one difference: the three IDs the SDK gives a controller's
-# devnodes are matched whole (root\HIDMaestro, root\HIDMaestroGamepad,
-# root\HIDMaestroXUSB), where IsHidMaestroOwned takes any ID that holds
-# "HIDMaestro". Every controller devnode the SDK creates carries one of
-# the three, under any enumerator: ROOT\HIDClass,
-# ROOT\VID_xxxx&PID_yyyy&IG_00, SWD\HIDMAESTRO,
+# with one difference: the four IDs the SDK gives a controller's devnodes
+# are matched whole (root\HIDMaestro, root\HIDMaestroGamepad,
+# root\HIDMaestroXUSB, root\HIDMaestroGipParent), where IsHidMaestroOwned
+# takes any ID that holds "HIDMaestro". Every controller devnode the SDK
+# creates carries one of the four, under any enumerator. Since 2.4.4 every
+# device but a digitizer and an Xbox 360 pad's is a software device in a
+# container of its own, SWD\VID_xxxx&PID_yyyy, as a mouse's has been since
+# 2.4.3 (issue #81), and a Bluetooth profile's is under SWD with the
+# segment it has had since 2.4.2, {00001124-...}_VID&... or
+# {00001812-...}&Dev&VID_... (issue #80). A digitizer's is under
+# ROOT\HIDClass, where every one of them was before, and an Xbox 360
+# pad's under ROOT\VID_xxxx&PID_yyyy&IG_00 with its XUSB companion under
+# SWD\HIDMAESTRO. An Xbox pad that takes xinputhid is under
 # SWD\HIDMAESTRO_VID_xxxx_PID_yyyy&IG_00, since 2.4.4 with the pad's own
-# IDs ahead for an Xbox pad on a cable,
-# SWD\HIDMAESTRO_VID&xxxx_PID&zzzz_VID_xxxx_PID_yyyy&IG_00, since 2.4.2 a Bluetooth
-# profile's segment, {00001124-...}_VID&... or {00001812-...}&Dev&VID_...
-# (issue #80), and since 2.4.3 a mouse's SWD\VID_xxxx&PID_yyyy
-# (issue #81). A parent's children (its HID
-# child) are HIDMaestro's with it. Matching enumerator names instead saw
-# only HIDMAESTRO*, HMCOMPANION, 045E:028E and BEEF:F000, so a leftover
-# under ROOT\HIDClass or another IG_00 enumerator went unreported, and a
-# foreign device under one of those names would have been counted.
+# IDs ahead for a pad on a cable,
+# SWD\HIDMAESTRO_VID&xxxx_PID&zzzz_VID_xxxx_PID_yyyy&IG_00, below a device
+# of its own, SWD\HIDMAESTRO_GIP. A parent's children (its HID child) are
+# HIDMaestro's with it. Matching enumerator names instead saw only
+# HIDMAESTRO*, HMCOMPANION, 045E:028E and BEEF:F000, so a leftover under
+# ROOT\HIDClass or another IG_00 enumerator went unreported, and a foreign
+# device under one of those names would have been counted. Another
+# program's software device of a real controller's IDs is under the same
+# SWD\VID_xxxx&PID_yyyy name as ours, and only the hardware ID tells them
+# apart.
 #
 # On the USB/IP backend, a controller is a USB device that Windows' own
 # drivers bind, USB\VID_xxxx&PID_yyyy\<serial>, and nothing on it names
@@ -314,14 +322,15 @@ public static class HMDevnodeReader {
 "@ -ErrorAction SilentlyContinue
 
 # The hardware IDs the SDK writes on a controller's devnodes
-# (DeviceNodeCreator.CreateDeviceNode, DeviceOrchestrator.CreateGamepadCompanion
-# and DeviceOrchestrator.CreateXusbCompanion).
-$script:HMControllerHardwareIds = @('root\HIDMaestro', 'root\HIDMaestroGamepad', 'root\HIDMaestroXUSB')
+# (PresentationPlan.Of, which plans the parent and the XUSB companion, and
+# DeviceOrchestrator.CreateGipParent, the device above an Xbox pad on a
+# cable).
+$script:HMControllerHardwareIds = @('root\HIDMaestro', 'root\HIDMaestroGamepad', 'root\HIDMaestroXUSB', 'root\HIDMaestroGipParent')
 
 # The hardware ID on the usbip-win2 host controller the SDK installs.
 $script:HMUsbipHostHardwareId = 'ROOT\HIDMAESTRO_UDE'
 
-# True when one of the hardware IDs is one of those three, compared
+# True when one of the hardware IDs is one of those four, compared
 # without case, as PnP compares IDs.
 function Test-HMOwnedHardwareIds {
     param([string[]]$HardwareIds)
@@ -349,18 +358,21 @@ function Test-HMUsbipHostHardwareIds {
 # hub of a present host controller that carries ROOT\HIDMAESTRO_UDE each
 # device that $Records (an HMOwnedUsb) names by USB instance id or by port,
 # with every devnode below it. The host controller and the hub are left
-# out.
+# out. A devnode is listed once, also one that carries a HIDMaestro
+# hardware ID and is the child of another (a pad below its
+# SWD\HIDMAESTRO_GIP device).
 function Select-HMOwnedDevnodes {
     param([object[]]$Nodes, [object]$Records = $null)
     if ($null -eq $Records) { $Records = New-Object HMOwnedUsb }
     $owned = New-Object System.Collections.Generic.List[string]
+    $listed = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     $byId = @{}
     foreach ($n in $Nodes) { if (-not $byId.ContainsKey($n.Id)) { $byId[$n.Id] = $n } }
     foreach ($n in $Nodes) {
         if (-not $n.Present) { continue }
         if (Test-HMOwnedHardwareIds $n.HardwareIds) {
-            $owned.Add($n.Id)
-            foreach ($c in $n.Children) { $owned.Add($c) }
+            if ($listed.Add($n.Id)) { $owned.Add($n.Id) }
+            foreach ($c in $n.Children) { if ($listed.Add($c)) { $owned.Add($c) } }
             continue
         }
         if (-not (Test-HMUsbipHostHardwareIds $n.HardwareIds)) { continue }

@@ -207,7 +207,7 @@ not run elevated.
 | `S17_ForceKill_MidCascade`        | Hard-kill as a teardown starts: the moment the first of the swapped pad's own devnodes leaves after the swap command. Twice: a Series BT pad swapped for an Xbox 360 pad, then the USB/IP composite `dualsense-composite` swapped for `steam-controller-2` | Worst-case force-kill timing: phantoms left in mid-cascade state, and on USB/IP the next device's import cut short after the persona's plugout. Each pass prints how many of the pad's devnodes, and of the next pad's, were present at the kill. |
 | `S18_Single_AlternatingPattern`   | A->B->A->C->A->B->A | Registry and devnode state when revisiting prior profiles at one identity. |
 | `S19_Multi_RapidMultiSlotSwap`    | 4 controllers, swap each slot's profile back-to-back, no settle | Closest stdin proxy for PadForge's `ApplyAscendingIndexPreemption` async-dispose path. |
-| `S20_Multi_HeterogeneousCascade`  | 4 controllers, every family in one batch, then `quit` | `HMContext.DisposeControllersInParallel` correctness with all four families simultaneously: ROOT-enumerated, SWD-XUSB, SWD-gamepad-xinputhid, plain HID. |
+| `S20_Multi_HeterogeneousCascade`  | 4 controllers, every kind of device in one batch, then `quit` | `HMContext.DisposeControllersInParallel` takes down every kind at once: an Xbox 360 pad's root device and its XUSB companion under `SWD`, the software devices of two xinputhid pads, and a plain pad's software device. |
 | `S21_Custom_CreateIdle`           | Custom (BEEF:F000) create + idle + quit | `HMProfileBuilder` + `HidDescriptorBuilder` round-trip: runtime-built profile loads, binds, and tears down through the same path as embedded profiles. |
 | `S22_Custom_SwapCycle`            | Custom <-> 360 -> Custom <-> BT -> Custom <-> DualSense | Cross-family swaps to and from a profile outside the catalog. The create path handles BEEF:F000 beside real vendor IDs. |
 | `S23_Multi_CustomInMix`           | 5 mixed: 360 + Series BT + DualSense + Switch Pro + Custom, then swap the custom slot | Real PadForge-shape consumer config: every archetype the SDK supports, all live, plus a swap on the custom slot. |
@@ -226,7 +226,7 @@ not run elevated.
 | `S36_Axis_Addressing_Check`       | `HMAxis` / `ExtraAxes` / `AvailableAxes` / `AddAxis` | Arbitrary-axis addressing keeps its contract across the dictionary lanes. |
 | `S37_Layout_Audit_Check`          | Layout schema against descriptor, no device | A profile's declared layout and its HID descriptor cannot disagree. The presentation plan of every profile (enumerator, hardware and compatible IDs, companion) changes only as `presentation-plan-changes.txt` lists. Then, with no device, every catalog report descriptor's input, output and feature lengths against hid-tools', the report and length the driver is given for each profile, and hand-made descriptors for Push and Pop, long items and the other items a walker can get wrong, and every catalog descriptor through the machine's own hidparse.sys, which HID class runs at a device's start, where only gamecube-adapter and gamecube-adapter-hid are refused, as the real adapter is, for collections with Usage 0. Last, live: genesis-nso arrives as report 0x3F and never 0x21, microsoft-designer-keyboard's raw frame as its keyboard report 0x01, beside dualshock-4-v2's unchanged 0x01, then logitech-wingman-formula-gp's 5-byte report, then ps-move's and xbox-360-flight-stick's collections, report lengths and trigger bytes against their captured descriptors. |
 | `S38_Sony_BT_Axis_Role_Check`     | Sony BT axis roles | Stick and trigger roles do not swap or mis-resolve on the BT blob. |
-| `S39_Foreign_Devnode_Survival`    | A foreign root devnode present during a sweep | The ownership guard: our sweep never mutates a devnode we do not own (issue #28). |
+| `S39_Foreign_Devnode_Survival`    | A foreign root devnode, and another program's software device under the `SWD\VID_054C&PID_0CE6` name a DualSense's parent has, present while a DualSense is created and disposed | The ownership guard: our sweeps never change a devnode we do not own (issue #28). |
 | `S40_Xbox_Combined_Trigger`       | Xbox 360 controls against Windows' own driver, no device | Z, the axis both triggers move, goes up from 32768 with the left trigger and down with the right one, and Vx and Vy carry each trigger alone (PadForge#130). Every control of the pads, the racing wheels, the flight stick and the guitars lands in the HID report and in XInput where xusb22 puts it. |
 | `S41_Xbox_Gip_Trigger_Resolver`   | GIP-side trigger resolver | The GIP buffer's trigger resolution matches the HID side. |
 | `S42_Usb_Composite_Schema`        | Composite persona schema and the derived USB presentation, no device | Each composite persona matches its hardware dump, and none leaks into the UMDF2 path. Every other profile with a descriptor derives its USB device on the USB/IP backend, except the Xbox profiles that reach XInput through the XUSB companion or xinputhid, and every derived descriptor matches the golden record. The pins of a `usbConfiguration` without blobs land in their fields, and one that does not fit is refused at its path. |
@@ -310,12 +310,12 @@ Per scenario:
 
 1. Snapshot every HIDMaestro controller devnode that
    `CM_Locate_DevNodeW(NORMAL)` reports as `PRESENT` BEFORE the scenario
-   runs (the baseline): each `ROOT` or `SWD` parent whose hardware IDs
-   include `root\HIDMaestro`, `root\HIDMaestroGamepad` or
-   `root\HIDMaestroXUSB`, whatever its enumerator (`ROOT\HIDClass`, any
-   `ROOT\VID_xxxx&PID_yyyy&IG_00`, `SWD\HIDMAESTRO*`, a mouse's
-   `SWD\VID_xxxx&PID_yyyy`, a Bluetooth profile's segment), and its
-   children.
+   runs (the baseline): each `SWD` or `ROOT` parent whose hardware IDs
+   include `root\HIDMaestro`, `root\HIDMaestroGamepad`,
+   `root\HIDMaestroXUSB` or `root\HIDMaestroGipParent`, whatever its
+   enumerator (`SWD\VID_xxxx&PID_yyyy`, a Bluetooth profile's segment
+   under `SWD`, `SWD\HIDMAESTRO*`, a digitizer's `ROOT\HIDClass`, an
+   Xbox 360 pad's `ROOT\VID_xxxx&PID_yyyy&IG_00`), and its children.
    A USB/IP controller carries no HIDMaestro ID. It is a USB device on
    the root hub of a usbip-win2 host controller whose hardware IDs
    include `ROOT\HIDMAESTRO_UDE`, and an owner record of a program built
@@ -333,15 +333,16 @@ Per scenario:
    hub are the transport and are left out, and nothing below a host
    controller without the stamp counts. `HMDevnodes.ps1` holds the rule,
    and `devnode_owner_check.ps1` checks it offline (no device, no
-   elevation): a `ROOT\HIDClass` parent, an `IG_00` parent other than
-   045E:028E and a mouse's `SWD\VID_xxxx&PID_yyyy` parent are reported
-   with their HID children, a composite persona its record names is
-   reported whole, a shared-serial persona by its port, a persona left
-   behind is a leftover, and a foreign `ROOT\HIDClass` device, a real
-   mouse of a virtual one's VID and PID, a phantom, the host controller,
-   its root hub, a device another program attached through the same host
-   controller, a persona no record names and an unstamped host
-   controller are not.
+   elevation): a pad's and a mouse's `SWD\VID_xxxx&PID_yyyy` parent, a
+   digitizer's `ROOT\HIDClass` parent and an `IG_00` parent other than
+   045E:028E are reported with their HID children, a composite persona
+   its record names is reported whole, a shared-serial persona by its
+   port, a persona left behind is a leftover, and a foreign
+   `ROOT\HIDClass` device, another program's software device under the
+   `SWD` name of a pad, a real mouse of a virtual one's VID and PID, a
+   phantom, the host controller, its root hub, a device another program
+   attached through the same host controller, a persona no record names
+   and an unstamped host controller are not.
 2. Run the scenario, then call `Wait-CascadeSettle`: wait until the test
    app has acknowledged the last command the scenario sent, which it does
    after running it. A UMDF2 teardown returns once Windows has removed
