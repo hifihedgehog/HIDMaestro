@@ -924,6 +924,8 @@ public sealed class HMContext : IDisposable
             {
                 throw Internal.ProfileDefects.ToProfileException(profile.Inner, e);
             }
+            // Before this create holds a lock, a lease or the host controller.
+            Internal.Usbip.UsbipStartupTask.WaitOnce();
         }
 
         // What programs that have exited left goes first, once per
