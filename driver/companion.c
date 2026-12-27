@@ -1027,13 +1027,12 @@ NTSTATUS CompanionDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT Devic
      * answers the companion holds, so no reader opens a device that would
      * answer nothing (a v1 program's, decision (c)).
      *
-     * HIDMAESTRO publishes ONLY GUID_DEVINTERFACE_XUSB. With our INF's
-     * UpperFilters="xinputhid" tripwire, ProviderManagerWorker::OnPnpDeviceAdded
-     * sees cVar3=true AND interface==XUSB {ec87f1e3}, and dispatches via the
-     * XUSB path (LAB_18005f241). Publishing additional interfaces (WinExInput,
-     * speculative WGI_UNK1) produces extra PnpDevice arrivals that confuse WGI
-     * into classifying our one logical controller as multiple WGI entities
-     * (docs/INTERNALS.md, Device Trees: Xbox 360 Family). */
+     * The companion publishes ONLY GUID_DEVINTERFACE_XUSB. Windows.Gaming.Input
+     * reads a device of our INF's setup class, XnaComposite, on that interface
+     * (ProviderManagerWorker::OnPnpDeviceAdded). Any other interface here
+     * (WinExInput, speculative WGI_UNK1) produces extra PnpDevice arrivals that
+     * confuse WGI into classifying our one logical controller as multiple WGI
+     * entities (docs/INTERNALS.md, Device Trees: Xbox 360 Family). */
     if (GetCompanionCtx(device)->Contract)
         WdfDeviceCreateDeviceInterface(device, (LPGUID)&XUSB_GUID, NULL);
 

@@ -1846,7 +1846,8 @@ internal static partial class DeviceOrchestrator
     /// (<see cref="DeviceManager.ChildPrefixFor"/>). The instance name is the
     /// identity's token, the same on every life (issue #60), and the only one
     /// the driver serves (driver.c, ChooseControllerIndex). An xinputhid pad's
-    /// parent is made here, and a plain device's.
+    /// parent is made here, a plain device's, and the one of a pad with a
+    /// companion above it (<see cref="PresentationPlan.CompanionAbove"/>).
     /// <paramref name="created"/> is called with the instance ID as soon as
     /// the device exists, so a create that fails later removes it by its
     /// ID.</summary>
@@ -1870,7 +1871,8 @@ internal static partial class DeviceOrchestrator
         // applies to it exactly as it does to a ROOT parent.
         string swdId = $@"SWD\{enumerator}\{identity.Token}";
         string childPrefix = DeviceManager.ChildPrefixFor(enumerator, identity.ParentIdPrefix);
-        string? above = plan.WgiOnCompanion ? CreateGipParent(controllerIndex, profile, identity) : null;
+        string? above = plan.WgiOnCompanion ? CreateGipParent(controllerIndex, profile, identity)
+            : plan.CompanionAbove ? $@"SWD\HIDMAESTRO\{identity.Token}" : null;
         string? CreateParent()
         {
             SwdDeviceFactory.Result result;
@@ -1882,23 +1884,9 @@ internal static partial class DeviceOrchestrator
                 if (pnp == null)
                     throw CompanionNotCreated(what, swdId, profile.Id, controllerIndex, null);
 
-                // A program on v1.3.16 to v2.4.2 that makes an Xbox 360 pad
-                // writes xinputhid on the record of every parent named
-                // VID_vvvv&PID_pppp whose index a companion has.
-                // SwDeviceCreate takes the record over with it, and
-                // Windows.Gaming.Input passes over a device below that
+                // Windows.Gaming.Input passes over a plain device below that
                 // filter.
-                if (plan.Path == PresentationPlan.CreatePath.OwnContainer)
-                {
-                    try
-                    {
-                        using var record = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\{swdId}", writable: true);
-                        if (record?.GetValue("UpperFilters") is string[] filters
-                            && Array.Exists(filters, f => f.Equals("xinputhid", StringComparison.OrdinalIgnoreCase)))
-                            record.DeleteValue("UpperFilters", throwOnMissingValue: false);
-                    }
-                    catch (Exception e) { LogDiag($"    xinputhid stays on the record of {swdId}: {e.Message}"); }
-                }
+                if (plan.Path == PresentationPlan.CreatePath.OwnContainer) TakeXinputhidOffRecord(swdId);
                 DriverDeploy.RefreshRecord(swdId, "HIDMaestro", "hidmaestro.inf");
 
                 result = SwdDeviceFactory.Create(
@@ -1991,6 +1979,24 @@ internal static partial class DeviceOrchestrator
         return id;
     }
 
+    /// <summary>Takes the upper filter xinputhid off the record an earlier
+    /// life left, before SwDeviceCreate takes the record over with it. A
+    /// program on v1.3.16 to v2.4.2 that makes an Xbox 360 pad writes it on
+    /// the record of every parent named VID_vvvv&amp;PID_pppp whose index a
+    /// companion has, and through 2.4.3 every companion had it from the
+    /// INF.</summary>
+    private static void TakeXinputhidOffRecord(string instanceId)
+    {
+        try
+        {
+            using var record = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\{instanceId}", writable: true);
+            if (record?.GetValue("UpperFilters") is string[] filters
+                && Array.Exists(filters, f => f.Equals("xinputhid", StringComparison.OrdinalIgnoreCase)))
+                record.DeleteValue("UpperFilters", throwOnMissingValue: false);
+        }
+        catch (Exception e) { LogDiag($"    xinputhid stays on the record of {instanceId}: {e.Message}"); }
+    }
+
     /// <summary>Makes the software device above the parent of a pad that
     /// Windows.Gaming.Input reads on its companion
     /// (<see cref="PresentationPlan.WgiOnCompanion"/>), and returns its
@@ -2051,14 +2057,6 @@ internal static partial class DeviceOrchestrator
         // (CreateGamepadCompanion): what a closed program left has gone by now
         // (OwnerSweep.RemoveLeftover), and a prior life still in the tree
         // goes at the registration gate.
-        // The "HIDMAESTRO" enumerator name is load-bearing for WGI's
-        // RawGameController dedup: with any other name (HIDMAESTRO,
-        // HIDMAESTRO, etc.), WGI counts the XUSB companion AND the
-        // ROOT\VID_*&PID_* main device as two separate RawGameControllers
-        // for the same Xbox 360 controller, even though they share a
-        // ContainerID. HIDMAESTRO gets deduped; others don't. Empirical
-        // I don't know which specific WGI code path treats "HIDMAESTRO" as
-        // "merge with sibling," so changing it breaks multi-consumer counts.
         string? xusbInstId = null;
 
         // ── SWD-enumerated creation ──────────────────────────────────
@@ -2078,9 +2076,9 @@ internal static partial class DeviceOrchestrator
         //
         // docs/INTERNALS.md, SWD Migration, has the disassembly and the path.
         //
-        // Hardware IDs exactly match the previous SetupDi path so the
-        // existing hidmaestro_xusb.inf [Models] entries (root\VID_045E&
-        // PID_028E&XI_00, root\HIDMaestroXUSB) still bind.
+        // The hardware IDs hold the ones of the previous SetupDi path, so
+        // every hidmaestro_xusb.inf binds (root\VID_045E&PID_028E&XI_00,
+        // root\HIDMaestroXUSB).
         string[] hardwareIds = new List<string>(plan.CompanionHardwareIds).ToArray();
         string[] compatIds = new List<string>(plan.CompanionCompatibleIds).ToArray();
         string companionDesc = CompanionName(profile, plan);
@@ -2099,6 +2097,9 @@ internal static partial class DeviceOrchestrator
         {
             if (pnp == null)
                 throw CompanionNotCreated("XUSB companion", xusbId, profile.Id, controllerIndex, null);
+            // GameInput takes the string for an Xbox One pad's
+            // (PresentationPlan.XusbPadHardwareId).
+            if (plan.CompanionAbove) TakeXinputhidOffRecord(xusbId);
             DriverDeploy.RefreshRecord(xusbId, "HMXInput", "hidmaestro_xusb.inf");
 
             result = SwdDeviceFactory.Create(
@@ -2153,8 +2154,8 @@ internal static partial class DeviceOrchestrator
 
         // Set companion name to match the controller profile: the device
         // node's name, as the XUSB device a real pad's xusb22 binds is its
-        // device node. The companion has no HID child, and a child would
-        // take the HID device's name.
+        // device node. It has no HID child, which would take the HID
+        // device's name.
         if (xusbInstId != null)
         {
             string companionName = companionDesc;
@@ -2213,82 +2214,6 @@ internal static partial class DeviceOrchestrator
         // A helper that cannot be staged throws here, before any wait, and
         // the create fails with its reason.
         DeviceManager.RemoveDevice(id, timeoutMs: 30_000, forceFallbacks: true);
-    }
-
-    // ════════════════════════════════════════════════════════════════════
-    //  SetHidParentUpperFilterXinputhid
-    //  Profile-specific WGI HID-classifier skip. Called only for profiles
-    //  that already publish an HIDMAESTRO XUSB provider: so WGI still has
-    //  an XUSB Gamepad source after the HID Gamepad is skipped.
-    // ════════════════════════════════════════════════════════════════════
-
-    private static void SetHidParentUpperFilterXinputhid(int controllerIndex)
-    {
-        // Idempotent: sweep every ROOT HID parent whose HIDMAESTRO counterpart
-        // exists (same ControllerIndex registered under ROOT\HIDMAESTRO\*).
-        // Writing to just the current controller's instance has a timing race
-        //: Windows PnP occasionally clears properties when a sibling root
-        // device is added shortly after. Sweeping every call converges the
-        // state regardless of which iteration set which value.
-        try
-        {
-            // Build a set of controllerIndexes that have an HIDMAESTRO
-            // (profiles with XUSB companions: xbox-360 wired family).
-            // Sweep BOTH SWD (post-slot-1-skip-fix) and ROOT (legacy)
-            // enumerators so a mixed install sees everything.
-            var companionIndexes = new HashSet<int>();
-            foreach (var enumRoot in new[] { "SWD", "ROOT" })
-            {
-                using var hmEnum = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\{enumRoot}\HIDMAESTRO");
-                if (hmEnum == null) continue;
-                foreach (var inst in hmEnum.GetSubKeyNames())
-                {
-                    using var dp = hmEnum.OpenSubKey($@"{inst}\Device Parameters");
-                    if (dp?.GetValue("ControllerIndex") is int ci) companionIndexes.Add(ci);
-                }
-            }
-            companionIndexes.Add(controllerIndex);  // include current even if HIDMAESTRO isn't enum-visible yet
-
-            // Sweep BOTH ROOT (legacy `VID_*&IG_00`) and SWD (any HIDMAESTRO*
-            // gamepad-parent enumerator, currently HIDMAESTRO_VID_*_PID_*&IG_00
-            // or HIDMAESTRO_VID&*_PID&*_VID_*_PID_*&IG_00).
-            foreach (var enumRoot in new[] { "ROOT", "SWD" })
-            {
-                using var rootEnum = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\{enumRoot}");
-                if (rootEnum == null) continue;
-                foreach (var sub in rootEnum.GetSubKeyNames())
-                {
-                    // Under SWD a VID_ name without &IG_00 is a plain
-                    // device's parent, which takes no xinputhid filter.
-                    // Neither does the parent of a pad whose HID child
-                    // xinputhid filters, nor the device above it. Such a pad
-                    // can have a companion too (PresentationPlan.WgiOnCompanion).
-                    if (enumRoot == "SWD" && (PresentationPlan.IsSwdParentEnumerator(sub)
-                        || sub.Equals(PresentationPlan.GipParentEnumerator, StringComparison.OrdinalIgnoreCase))) continue;
-                    bool isVidForm = sub.StartsWith("VID_", StringComparison.OrdinalIgnoreCase)
-                        && (enumRoot == "ROOT" || sub.EndsWith("&IG_00", StringComparison.OrdinalIgnoreCase));
-                    bool isSwdForm = sub.StartsWith("HIDMAESTRO", StringComparison.OrdinalIgnoreCase);
-                    if (!isVidForm && !isSwdForm) continue;
-                    using var subKey = rootEnum.OpenSubKey(sub);
-                    if (subKey == null) continue;
-                    foreach (var inst in subKey.GetSubKeyNames())
-                    {
-                        using var dpKey = Registry.LocalMachine.OpenSubKey(
-                            $@"SYSTEM\CurrentControlSet\Enum\{enumRoot}\{sub}\{inst}\Device Parameters");
-                        int ci = (dpKey?.GetValue("ControllerIndex") is int v) ? v : -1;
-                        if (!companionIndexes.Contains(ci)) continue;
-                        string instKeyPath = $@"SYSTEM\CurrentControlSet\Enum\{enumRoot}\{sub}\{inst}";
-                        using var instKey = Registry.LocalMachine.OpenSubKey(instKeyPath, writable: true);
-                        if (instKey == null) continue;
-                        var existing = instKey.GetValue("UpperFilters") as string[];
-                        if (existing != null && Array.Exists(existing, s => string.Equals(s, "xinputhid", StringComparison.OrdinalIgnoreCase)))
-                            continue;
-                        instKey.SetValue("UpperFilters", new[] { "xinputhid" }, RegistryValueKind.MultiString);
-                    }
-                }
-            }
-        }
-        catch { /* best-effort: absent tripwire means 2 Gamepads, not a hard failure */ }
     }
 
     // ════════════════════════════════════════════════════════════════════
@@ -2459,6 +2384,17 @@ internal static partial class DeviceOrchestrator
         // ── Step 3: create device(s) ────────────────────────────────────
         string? mainInstanceId = null;
         string? companionId = null;
+        string? xusbCompanionId = null;
+        void MakeXusbCompanion(string step)
+        {
+            var xusbSw = Stopwatch.StartNew();
+            using (var _ts = new TimingScope(controllerIndex, profile.Id, step))
+                xusbCompanionId = CreateXusbCompanion(controllerIndex, profile, plan, identity);
+            LogDiag($"    CreateXusbCompanion -> {(xusbCompanionId ?? "(null)")} in {xusbSw.ElapsedMilliseconds}ms");
+        }
+
+        // An Xbox 360 pad: the companion first, and the HID parent below it.
+        if (plan.CompanionAbove) MakeXusbCompanion("3.create_xusb_companion");
 
         if (plan.Path == PresentationPlan.CreatePath.XinputhidGamepad)
         {
@@ -2481,7 +2417,7 @@ internal static partial class DeviceOrchestrator
         }
         else if (plan.Path == PresentationPlan.CreatePath.Root)
         {
-            // A digitizer or a non-xinputhid Xbox pad: create main device node
+            // A digitizer: create main device node
             var createSw = Stopwatch.StartNew();
             using var _ts = new TimingScope(controllerIndex, profile.Id, "3.create_main_devnode");
             var result = DeviceNodeCreator.CreateDeviceNode(profile, plan, controllerIndex, identity, registered: created);
@@ -2616,67 +2552,9 @@ internal static partial class DeviceOrchestrator
         using (var _ts = new TimingScope(controllerIndex, profile.Id, "5.set_bustype"))
             StampBusType(mainInstanceId ?? companionId, plan);
 
-        // Non-xinputhid Xbox: create XUSB companion for XInput.
-        // HIDMAESTRO setup class changed from XnaComposite to System in
-        // hidmaestro_xusb.inf so Windows.Gaming.Input.dll doesn't classify it
-        // as a WGI Gamepad (would duplicate the main virtual's HID-path
-        // Gamepad and hang WGI). xinput1_4 discovery still finds it via the
-        // {EC87F1E3} XUSB device interface class.
-        string? xusbCompanionId = null;
-        if (plan.XusbCompanion)
-        {
-            var xusbSw = Stopwatch.StartNew();
-            using (var _ts = new TimingScope(controllerIndex, profile.Id, "5.create_xusb_companion"))
-                xusbCompanionId = CreateXusbCompanion(controllerIndex, profile, plan, identity);
-            LogDiag($"    CreateXusbCompanion -> {(xusbCompanionId ?? "(null)")} in {xusbSw.ElapsedMilliseconds}ms");
-
-            // Profiles with an HIDMAESTRO XUSB companion need the HID parent
-            // gated out of WGI's HidClient classifier via xinputhid tripwire
-            // (docs/INTERNALS.md, xinputhid UpperFilter Tripwire). Without
-            // this, WGI creates TWO Gamepads for the same virtual: one HID-
-            // backed with input but no vibration channel, one XUSB-backed with
-            // vibration but no input. Setting UpperFilters="xinputhid" on the
-            // HID parent makes ProviderManagerWorker::OnPnpDeviceAdded skip
-            // HidClient::CreateProvider, leaving the XUSB-backed Gamepad as
-            // the single WGI entity.
-            //
-            // Must be profile-specific (per-device, not in the INF): other
-            // profiles (DualSense, Xbox Series BT, Switch Pro, etc.) have no
-            // HIDMAESTRO; blocking their HID Gamepad would produce zero WGI
-            // entities for them.
-            //
-            // A wired pad that Windows.Gaming.Input reads on its companion
-            // has xinputhid on its HID child already, and the setup class
-            // above it gates the child (PresentationPlan.WgiOnCompanion).
-            using (var _ts2 = new TimingScope(controllerIndex, profile.Id, "5.hidparent_upperfilter_xinputhid"))
-                if (!plan.WgiOnCompanion)
-                    SetHidParentUpperFilterXinputhid(controllerIndex);
-
-            // Issue #59. The tripwire only gates WGI on a RE-arrival. At the
-            // HID child's first arrival the classifier admits it no matter
-            // when the value was written - measured on 26200 with the value
-            // stamped after registration, and again with it in the SetupDi
-            // property state before the devnode ever existed: 2 Gamepads in
-            // 3 of 3 fresh creates both ways, while a disable/enable of the
-            // HID child collapsed to 1 every time, matching the reporter's
-            // clear/restore/restart toggle. So the main devnode gets one
-            // deliberate restart here, after the companion exists and with
-            // the tripwire guaranteed present from birth by the
-            // SPDRP_UPPERFILTERS write in DeviceNodeCreator. WGI re-evaluates
-            // the child on the way back up, routes it away from
-            // HidClient::CreateProvider, and the companion's XUSB Gamepad is
-            // the one WGI entity. The re-waits below keep the restart
-            // invisible to the consumer: the controller is not handed over
-            // until the HID child is back and started.
-            if (mainInstanceId != null)
-            {
-                using var _ts3 = new TimingScope(controllerIndex, profile.Id, "5.restart_main_for_wgi");
-                var rsSw = Stopwatch.StartNew();
-                bool restarted = DeviceManager.RestartDevice(mainInstanceId);
-                bool childBack = AwaitRestarted(mainInstanceId, controllerIndex, restarted);
-                LogDiag($"    restart_main_for_wgi restarted={restarted} childBack={childBack} in {rsSw.ElapsedMilliseconds}ms");
-            }
-        }
+        // A pad that Windows.Gaming.Input reads on its companion, beside the
+        // HID device the setup class above it takes out there.
+        if (plan.WgiOnCompanion) MakeXusbCompanion("5.create_xusb_companion");
 
         // ── Step 6: final friendly name ──────────────────────────────────
         // T10: direct application on the specific instance IDs we created
@@ -2936,28 +2814,6 @@ internal static partial class DeviceOrchestrator
                 throw StartError(xusbInstId, controllerIndex);
             CompanionRestart(xusbInstId);
         }
-    }
-
-    /// <summary>The waits after the restart of a new controller's main
-    /// device: for its HID child, then for that child's start. A failed start
-    /// fails the create, as it does before the restart. A device Windows
-    /// refused to restart is looked at in the same way before it is handed
-    /// over, and only one that has left the tree has nothing to wait for.
-    /// Windows refuses while a program that watches for no removal has the
-    /// child open. The child's interface goes while Windows asks and comes
-    /// back with the refusal, so the pad answers and WGI lists it once, as
-    /// after a restart (2026-12-24, xusb_wgi_single_check's held create).
-    /// True when the child is there.</summary>
-    internal static bool AwaitRestarted(string mainInstanceId, int controllerIndex, bool restarted)
-    {
-        if (!restarted && !DeviceManager.InTree(mainInstanceId)) return false;
-        var back = WaitForHidChild(mainInstanceId, controllerIndex, timeoutMs: 10000);
-        if (back == StartWait.Failed) throw StartError(mainInstanceId, controllerIndex);
-        if (back != StartWait.Done) return false;
-        if (HidChildOf(mainInstanceId) is string child
-            && WaitForDeviceStarted(child, mainInstanceId, controllerIndex, timeoutMs: 5000) == StartWait.Failed)
-            throw StartError(mainInstanceId, controllerIndex, child);
-        return true;
     }
 
     /// <summary>The value a driver's error word names (driver.h
@@ -3236,7 +3092,8 @@ internal static partial class DeviceOrchestrator
         // SwDeviceCreate-managed devices (an xinputhid pad's parent at
         // SWD\HIDMAESTRO_VID_*_PID_*&IG_00 or a Bluetooth segment with
         // &IG_00, a plain device's at SWD\VID_*&PID_* or a Bluetooth segment,
-        // and the XUSB companion at SWD\HIDMAESTRO\<token>) clean up properly
+        // an Xbox 360 pad's at SWD\VID_*&PID_*&REV_*&IG_00, and the XUSB
+        // companion at SWD\HIDMAESTRO\<token>) clean up properly
         // only when their HSWDEVICE handle is released. Calling DIF_REMOVE on
         // a Sw-created devnode FIRST leaves the SWDEVICE kernel refcount
         // dangling: the devnode goes from PnP but the kernel-side state
@@ -3312,7 +3169,9 @@ internal static partial class DeviceOrchestrator
             }
         }
 
-        // Backstop: scan and remove HIDMAESTRO devices by ControllerIndex.
+        // The XUSB companion, which has an Xbox 360 pad's HID parent below it
+        // until here, and a backstop: scan and remove HIDMAESTRO devices by
+        // ControllerIndex.
         // Sweep BOTH the SWD enumerator (post-slot-1-skip-fix path) and the
         // legacy ROOT enumerator (devices created by older versions still on
         // a pre-SWD install). Belt-and-suspenders against any path where

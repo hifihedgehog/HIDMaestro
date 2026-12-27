@@ -396,20 +396,33 @@ internal static partial class DriverDeploy
         return deployed;
     }
 
-    /// <summary>The stamp of the package whose DLL Windows loads for every
+    /// <summary>The INF of the package whose DLL Windows loads for every
     /// device on the UMDF service <paramref name="service"/>: the one it
     /// configured a device from last. Null when the service names none or
     /// that package is gone.</summary>
-    internal static DriverStamp? ConfiguredStamp(string service, string infName)
+    static string? ConfiguredInf(string service, string infName)
     {
         try
         {
             using var k = Registry.LocalMachine.OpenSubKey($@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF\Services\{service}");
             return k?.GetValue("ImagePath") is string dll && Path.GetDirectoryName(dll) is { Length: > 0 } package
-                ? ParseDriverVer(File.ReadAllText(Path.Combine(package, infName))) : null;
+                ? File.ReadAllText(Path.Combine(package, infName)) : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return null; }
     }
+
+    /// <summary>The stamp of that package.</summary>
+    internal static DriverStamp? ConfiguredStamp(string service, string infName) =>
+        ConfiguredInf(service, infName) is { } inf ? ParseDriverVer(inf) : null;
+
+    [GeneratedRegex(@"(?mi)^\s*ClassGuid\s*=\s*(\{[0-9a-f-]{36}\})")]
+    private static partial Regex ClassGuidLine();
+
+    /// <summary>Whether <paramref name="record"/> has the setup class that
+    /// package's INF gives a device.</summary>
+    static bool HasClassOf(RegistryKey record, string service, string infName) =>
+        ConfiguredInf(service, infName) is { } inf && ClassGuidLine().Match(inf) is { Success: true } line
+        && line.Groups[1].Value.Equals(record.GetValue("ClassGUID") as string, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Before SwDeviceCreate takes over the record an earlier life
     /// of <paramref name="instanceId"/> left. Windows installs nothing on
@@ -419,8 +432,10 @@ internal static partial class DriverDeploy
     /// driver before protocol 4 (2026-12-27). So when the package the service
     /// names is older than this build's, the record gets
     /// CONFIGFLAG_REINSTALL, and Windows installs the newest package in the
-    /// store as the device arrives. A device made under ROOT is installed
-    /// with every create, and one without a record as it first
+    /// store as the device arrives. A record from before that package gave
+    /// its devices another setup class gets the flag too: an XUSB companion
+    /// was in the class System through 2.4.3. A device made under ROOT is
+    /// installed with every create, and one without a record as it first
     /// arrives.</summary>
     internal static void RefreshRecord(string instanceId, string service, string infName)
     {
@@ -429,11 +444,12 @@ internal static partial class DriverDeploy
             using var record = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\{instanceId}", writable: true);
             if (record == null) return;
             var configured = Machine.Configured(service, infName);
-            if (configured is { } stamp && stamp.CompareTo(Machine.Embedded(infName)) >= 0) return;
+            if (configured is { } stamp && stamp.CompareTo(Machine.Embedded(infName)) >= 0 && HasClassOf(record, service, infName)) return;
             const int CONFIGFLAG_REINSTALL = 0x20;
             int flags = record.GetValue("ConfigFlags") is int f ? f : 0;
             record.SetValue("ConfigFlags", flags | CONFIGFLAG_REINSTALL, RegistryValueKind.DWord);
-            DeviceOrchestrator.LogDiag($"      {instanceId}: {service} runs {configured?.ToString() ?? "no package"}, so Windows installs this device again");
+            DeviceOrchestrator.LogDiag($"      {instanceId}, setup class {record.GetValue("ClassGUID") ?? "none"}: {service} runs " +
+                                       $"{configured?.ToString() ?? "no package"}, so Windows installs this device again");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {

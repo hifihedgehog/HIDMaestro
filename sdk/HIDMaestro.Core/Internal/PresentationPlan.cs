@@ -25,7 +25,8 @@ internal sealed class PresentationPlan
         /// <summary>An SWD devnode bound to the HID driver in the
         /// controller's own container (<c>DeviceOrchestrator.CreateSoftwareParent</c>):
         /// every plain HID device but a digitizer
-        /// (<see cref="ControllerProfile.TakesOwnContainer"/>).</summary>
+        /// (<see cref="ControllerProfile.TakesOwnContainer"/>), and the HID
+        /// device of a pad with an XUSB companion.</summary>
         OwnContainer,
         /// <summary>A composite USB persona on the USB/IP backend, whose
         /// identity its USB descriptors give.</summary>
@@ -63,15 +64,28 @@ internal sealed class PresentationPlan
     public IReadOnlyList<string> HardwareIds { get; private init; } = Array.Empty<string>();
     public IReadOnlyList<string> CompatibleIds { get; private init; } = Array.Empty<string>();
 
-    /// <summary>UpperFilters xinputhid on the HID parent from its
-    /// registration, so WGI leaves its HID child to the companion's XUSB
-    /// gamepad (issue #59).</summary>
-    public bool UpperFilterTripwire { get; private init; }
-
     /// <summary>An XUSB companion (<c>SWD\HIDMAESTRO</c>) is made.</summary>
     public bool XusbCompanion { get; private init; }
     public IReadOnlyList<string> CompanionHardwareIds { get; private init; } = Array.Empty<string>();
     public IReadOnlyList<string> CompanionCompatibleIds { get; private init; } = Array.Empty<string>();
+
+    /// <summary>The XUSB companion stands above the pad's HID parent and is
+    /// made before it, as a real Xbox 360 pad's XUSB device stands above its
+    /// HID device. Windows.Gaming.Input counts a HID device to the XUSB
+    /// device above it and lists one gamepad (PnpDevice::TrySetParent in
+    /// Windows.Gaming.Input.dll 10.0.26100.9818). GameInput makes one device
+    /// of each container and passes over an interface that comes more than
+    /// 250 ms after the first (Pnp::DeviceWatcher::UpdateDeviceState in
+    /// GameInputRedist.dll 4.0.306.0), so a companion made after the HID
+    /// device was no part of the pad there.</summary>
+    public bool CompanionAbove => XusbCompanion && !WgiOnCompanion;
+
+    /// <summary>The hardware ID hidmaestro_xusb.inf gives its section
+    /// without UpperFilters xinputhid (<c>XUSB_Pad_Install</c>), for a
+    /// <see cref="CompanionAbove"/> pad. GameInput takes that string on a
+    /// pad's XUSB device for an Xbox One pad, with a motor in each
+    /// trigger.</summary>
+    internal const string XusbPadHardwareId = "root\\HIDMaestroXusbPad";
 
     /// <summary>The HID driver's <c>FunctionMode</c> value.</summary>
     public int FunctionMode { get; private init; }
@@ -179,6 +193,9 @@ internal sealed class PresentationPlan
         // model line it matches (root\VID_045E&PID_0719&XI_00 for the
         // wireless pad behind its 02A1 HID child).
         string[] companionHw = Array.Empty<string>(), companionCompat = Array.Empty<string>();
+        // The version number of the pad's USB device, which XInput reads
+        // from the companion's answers and GameInput from its hardware IDs.
+        string companionRev = "";
         if (companion)
         {
             string infoVid = vid, infoPid = pid;
@@ -187,7 +204,14 @@ internal sealed class PresentationPlan
                 infoVid = $"{XInputPresentation.ParseId(info.Vid!, "$.xinput.information.vid"):X4}";
                 infoPid = $"{XInputPresentation.ParseId(info.Pid!, "$.xinput.information.pid"):X4}";
             }
-            companionHw = new[] { $"root\\VID_{infoVid}&PID_{infoPid}&XI_00", "root\\HIDMaestroXUSB" };
+            companionRev = $"&REV_{XusbAnswers.RevisionOf(xi.Spec) ?? 0x0100:X4}";
+            // The last two are for a package before 2.4.4, which has no
+            // section for a pad's own companion.
+            companionHw = new[]
+            {
+                $"root\\VID_{infoVid}&PID_{infoPid}{companionRev}&XI_00", XusbPadHardwareId,
+                $"root\\VID_{infoVid}&PID_{infoPid}&XI_00", "root\\HIDMaestroXUSB",
+            };
             companionCompat = new[] { "USB\\MS_COMP_XUSB10", "USB\\Class_FF&SubClass_5D&Prot_01", "USB\\Class_FF&SubClass_5D", "USB\\Class_FF" };
         }
 
@@ -272,10 +296,14 @@ internal sealed class PresentationPlan
         // (hid_internal_detect_bus_type, hid.c:741-808).
         string enumerator, hwId;
         string[] compatIds = Array.Empty<string>(), btHardware = Array.Empty<string>();
-        bool ownContainer = !companion && !MiceUnderRootForTest && profile.TakesOwnContainer;
+        bool ownContainer = companion || (!MiceUnderRootForTest && profile.TakesOwnContainer);
         if (companion)
         {
-            enumerator = $"VID_{vid}&PID_{pid}&IG_00";
+            // The revision keeps this child's path apart from the one a
+            // parent of 2.4.3 and before gives its own, under
+            // ROOT\VID_vvvv&PID_pppp&IG_00: a program built on a release
+            // before 2.0.0 would not see this parent.
+            enumerator = $"VID_{vid}&PID_{pid}{companionRev}&IG_00";
             hwId = $"root\\VID_{vid}&PID_{pid}&IG_00";
             compatIds = new[] { "USB\\MS_COMP_XUSB10", "USB\\Class_FF&SubClass_5D&Prot_01", "USB\\Class_FF&SubClass_5D" };
         }
@@ -307,7 +335,8 @@ internal sealed class PresentationPlan
         // A USB device's first hardware ID carries its revision, and
         // GameInput reads the revision there. A real classic Bluetooth
         // device's IDs have none, and an LE one's come with it.
-        if (ownContainer && !bluetooth) hardwareIds.Add($"{hwId}&REV_{profile.VersionNumber ?? 0x0100:X4}");
+        if (companion) hardwareIds.Add($"root\\VID_{vid}&PID_{pid}{companionRev}&IG_00");
+        else if (ownContainer && !bluetooth) hardwareIds.Add($"{hwId}&REV_{profile.VersionNumber ?? 0x0100:X4}");
         hardwareIds.Add(hwId);
         hardwareIds.Add("root\\HIDMaestro");
         hardwareIds.AddRange(btHardware);
@@ -318,7 +347,6 @@ internal sealed class PresentationPlan
             HardwarePid = profile.ProductId,
             HardwareIds = hardwareIds,
             CompatibleIds = compatIds,
-            UpperFilterTripwire = companion,
             XusbCompanion = companion,
             CompanionHardwareIds = companionHw,
             CompanionCompatibleIds = companionCompat,
@@ -570,15 +598,16 @@ internal sealed class PresentationPlan
     /// SWD parents under: <c>HIDMAESTRO_VID_xxxx_PID_yyyy&amp;IG_00</c>
     /// or <c>HIDMAESTRO_VID&amp;xxxx_PID&amp;zzzz_VID_xxxx_PID_yyyy&amp;IG_00</c>
     /// (the xinputhid path, <see cref="CableSegment"/>), <c>VID_xxxx&amp;PID_yyyy</c> with four hex digits
-    /// each (a plain USB device), or a Bluetooth profile's: a plain device's
+    /// each (a plain USB device), the same with <c>&amp;REV_rrrr&amp;IG_00</c>
+    /// (<see cref="IsCompanionPadParent"/>), or a Bluetooth profile's: a plain device's
     /// segment, an Xbox pad's own node (<see cref="TransportSegment"/>), or
     /// the segment with <c>&amp;IG_00</c> of a pad that names no Bluetooth HID
-    /// device (<see cref="IsBluetoothParent"/>). The second is the segment of a real
+    /// device (<see cref="IsBluetoothParent"/>). A plain USB device's is the segment of a real
     /// USB device's HID child too, so whoever walks it proves a devnode
     /// HIDMaestro's by its parent's hardware IDs.</summary>
     public static bool IsSwdParentEnumerator(string enumerator)
     {
-        if (IsBluetoothParent(enumerator)) return true;
+        if (IsBluetoothParent(enumerator) || IsCompanionPadParent(enumerator)) return true;
         // VID_xxxx&PID_yyyy: 4 + 4 + 5 + 4 characters.
         if (enumerator.Length == 17)
             return enumerator.StartsWith("VID_", StringComparison.OrdinalIgnoreCase)
@@ -601,6 +630,20 @@ internal sealed class PresentationPlan
             && IsHex4(enumerator, 24)
             && string.Compare(enumerator, 28, "&IG_00", 0, 6, StringComparison.OrdinalIgnoreCase) == 0;
     }
+
+    /// <summary>Whether <paramref name="enumerator"/> is the segment of a
+    /// pad with an XUSB companion:
+    /// <c>VID_xxxx&amp;PID_yyyy&amp;REV_rrrr&amp;IG_00</c>.</summary>
+    internal static bool IsCompanionPadParent(string enumerator) =>
+        // 4 + 4 + 5 + 4 + 5 + 4 + 6 characters.
+        enumerator.Length == 32
+        && enumerator.StartsWith("VID_", StringComparison.OrdinalIgnoreCase)
+        && IsHex4(enumerator, 4)
+        && string.Compare(enumerator, 8, "&PID_", 0, 5, StringComparison.OrdinalIgnoreCase) == 0
+        && IsHex4(enumerator, 13)
+        && string.Compare(enumerator, 17, "&REV_", 0, 5, StringComparison.OrdinalIgnoreCase) == 0
+        && IsHex4(enumerator, 22)
+        && string.Compare(enumerator, 26, "&IG_00", 0, 6, StringComparison.OrdinalIgnoreCase) == 0;
 
     /// <summary>The segments a parent's HID child can carry. One is the
     /// parent's own, which HidClass copies. A parent under a Bluetooth
@@ -662,7 +705,6 @@ internal sealed class PresentationPlan
         Line("hardwarePid", $"{HardwarePid:X4}");
         Line("hardwareIds", string.Join("|", HardwareIds));
         Line("compatibleIds", string.Join("|", CompatibleIds));
-        Line("upperFilterTripwire", UpperFilterTripwire ? "1" : "0");
         Line("xusbCompanion", XusbCompanion ? "1" : "0");
         Line("companionHardwareIds", string.Join("|", CompanionHardwareIds));
         Line("companionCompatibleIds", string.Join("|", CompanionCompatibleIds));
@@ -670,6 +712,7 @@ internal sealed class PresentationPlan
         Line("waitsForXInputSlot", WaitsForXInputSlot ? "1" : "0");
         Line("packsGip", PacksGip ? "1" : "0");
         if (WgiOnCompanion) Line("wgiOnCompanion", "1");
+        if (CompanionAbove) Line("companionAbove", "1");
         Line("busType", BusType.ToString());
         return sb.ToString();
     }
