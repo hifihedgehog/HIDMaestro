@@ -15,6 +15,7 @@
  * Usage:
  *   hmswd.exe create <enumerator> <instance-id-suffix> <container-guid>
  *                    <hw-ids-csv> <compat-ids-csv> <description>
+ *                    [<parent-instance-id> [<class-guid>]]
  *   hmswd.exe remove <enumerator> <instance-id-suffix> <container-guid>
  *                    <hw-ids-csv> <compat-ids-csv> <description>
  *       enumerator         string, becomes SWD\<enumerator>\<suffix>
@@ -23,10 +24,16 @@
  *       hw-ids-csv         pipe-separated list of hardware IDs
  *       compat-ids-csv     pipe-separated list of compatible IDs (can be empty)
  *       description        human-readable description
+ *       parent-instance-id the device it is made under, the root of the
+ *                          device tree when it is empty or left out
+ *       class-guid         the setup class of a device that needs no driver
+ *                          of ours. The create sets the class with the
+ *                          device and does not wait for a driver.
  *
  *   `remove` reconnects to a previously-created SWD device by calling
  *   SwDeviceCreate with identical arguments (per the docs, this returns a
- *   fresh handle to the existing device), downgrades its lifetime from
+ *   fresh handle to the existing device), under the parent the device has
+ *   in the tree, downgrades its lifetime from
  *   ParentPresent to Handle, then SwDeviceClose: which is the only
  *   documented path to tear down SWDeviceLifetimeParentPresent devices.
  *   pnputil /remove-device /force and DIF_REMOVE both silently no-op on
@@ -76,6 +83,7 @@
 #include <initguid.h>
 #include <swdevice.h>
 #include <cfgmgr32.h>
+#include <devpkey.h>
 #pragma comment(lib, "cfgmgr32.lib")
 #include <newdev.h>
 #pragma comment(lib, "newdev.lib")
@@ -507,7 +515,7 @@ int wmain(int argc, wchar_t **argv)
 usage:
         fwprintf(stderr,
             L"Usage: hmswd.exe {create|remove} <enumerator> <suffix> <{container-guid}> "
-            L"<hw-ids-pipe-sep> <compat-ids-pipe-sep> <description>\n"
+            L"<hw-ids-pipe-sep> <compat-ids-pipe-sep> <description> [<parent> [<{class-guid}>]]\n"
             L"       hmswd.exe force-driver <inf-path> <hardware-id>\n");
         return 1;
     }
@@ -552,6 +560,35 @@ usage:
         return 1;
     }
 
+    /* The parent: the one named for a create, and for a remove the one the
+     * device has. */
+    const wchar_t *parent = L"HTREE\\ROOT\\0";
+    wchar_t current[MAX_DEVICE_ID_LEN];
+    if (isCreate && argc > 8 && argv[8][0]) parent = argv[8];
+    if (isRemove) {
+        DEVINST di, up;
+        swprintf_s(current, MAX_DEVICE_ID_LEN, L"SWD\\%s\\%s", enumerator, suffix);
+        if (CM_Locate_DevNodeW(&di, current, CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS
+            && CM_Get_Parent(&up, di, 0) == CR_SUCCESS
+            && CM_Get_Device_IDW(up, current, MAX_DEVICE_ID_LEN, 0) == CR_SUCCESS)
+            parent = current;
+    }
+
+    GUID setupClass;
+    DEVPROPERTY classProperty = {0};
+    int hasClass = isCreate && argc > 9;
+    if (hasClass) {
+        if (!parse_guid(argv[9], &setupClass)) {
+            fwprintf(stderr, L"ERR BAD_GUID: %s\n", argv[9]);
+            return 1;
+        }
+        classProperty.CompKey.Key = DEVPKEY_Device_ClassGuid;
+        classProperty.CompKey.Store = DEVPROP_STORE_SYSTEM;
+        classProperty.Type = DEVPROP_TYPE_GUID;
+        classProperty.BufferSize = sizeof(setupClass);
+        classProperty.Buffer = &setupClass;
+    }
+
     size_t hwLen, compLen;
     wchar_t *hw_multi    = make_multi_sz(hw_list,     &hwLen);
     wchar_t *compat_multi = make_multi_sz(compat_list, &compLen);
@@ -571,7 +608,7 @@ usage:
     // forever waiting for a bind that will never succeed.
     ci.CapabilityFlags      = SWDeviceCapabilitiesSilentInstall
                             | SWDeviceCapabilitiesNoDisplayInUI;
-    if (isCreate) ci.CapabilityFlags |= SWDeviceCapabilitiesDriverRequired;
+    if (isCreate && !hasClass) ci.CapabilityFlags |= SWDeviceCapabilitiesDriverRequired;
     ci.pszDeviceDescription = desc;
 
     g_done = CreateEventW(NULL, TRUE, FALSE, NULL);
@@ -580,8 +617,8 @@ usage:
     step(L"STARTED");
     HRESULT hr = SwDeviceCreate(
         enumerator,
-        L"HTREE\\ROOT\\0",
-        &ci, 0, NULL,
+        parent,
+        &ci, hasClass ? 1 : 0, hasClass ? &classProperty : NULL,
         CreationCallback, NULL,
         &hDev);
 

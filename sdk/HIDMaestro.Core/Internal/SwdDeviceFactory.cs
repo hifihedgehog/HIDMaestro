@@ -170,13 +170,20 @@ internal static class SwdDeviceFactory
     /// <param name="containerId">Non-sentinel container GUID. Use
     /// <see cref="ContainerIdFor"/> for the HIDMaestro convention.</param>
     /// <param name="deviceDescription">Human-readable description.</param>
+    /// <param name="parentInstanceId">The device it is made under, or null
+    /// for the root of the device tree.</param>
+    /// <param name="setupClass">The setup class of a device that needs no
+    /// driver of ours, or null for one whose INF gives the class. Such a
+    /// device is not asked to wait for a driver.</param>
     public static Result Create(
         string instanceIdSuffix,
         string[] hardwareIds,
         string[] compatibleIds,
         Guid containerId,
         string deviceDescription,
-        string? enumeratorName = null)
+        string? enumeratorName = null,
+        string? parentInstanceId = null,
+        Guid? setupClass = null)
     {
         // Held until the helper has exited. A helper that cannot be staged
         // or held throws, with the reason, out to the create
@@ -191,6 +198,8 @@ internal static class SwdDeviceFactory
 
         var psi = HelperStartInfo(helperPath, "create", enumName, instanceIdSuffix, guidStr, hwList, compatList,
                                   deviceDescription ?? "HIDMaestro Device");
+        if (parentInstanceId != null || setupClass != null) psi.ArgumentList.Add(parentInstanceId ?? "");
+        if (setupClass is { } cls) psi.ArgumentList.Add(cls.ToString("B"));
 
         // One run of the helper. With DriverRequired its callback waits for
         // the driver's install, which a slow Plug and Play queue delays. In a

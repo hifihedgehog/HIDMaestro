@@ -93,6 +93,32 @@ internal sealed class PresentationPlan
     /// <summary>The controller packs the GIP slice the companion reads.</summary>
     public bool PacksGip { get; private init; }
 
+    /// <summary>Windows.Gaming.Input reads the pad on an XUSB companion, and
+    /// every other reader on its HID child: a wired xinputhid pad whose HID
+    /// device has a PID of its own (<see cref="ControllerProfile.HidPid"/>).
+    ///
+    /// <para>Windows gives a wired Xbox One or Series pad two devices.
+    /// Windows.Gaming.Input reads the GIP device, under the pad's own PID.
+    /// XInput and HID readers use the HID child that xinputhid filters,
+    /// under 02FF, and Windows.Gaming.Input drops that child because a
+    /// device above it has the setup class XboxComposite
+    /// (PnpDevice::MakeAndInitialize and
+    /// ProviderManagerWorker::CheckForGipDeviceArrival in
+    /// Windows.Gaming.Input.dll 10.0.26100.9818). The create puts a software
+    /// device of that class above the pad's parent
+    /// (<see cref="GipParentEnumerator"/>) and makes the companion, which
+    /// answers with the pad's PID and refuses XInput's handles
+    /// (XusbAsyncHandlesOnly, companion.c).</para></summary>
+    public bool WgiOnCompanion { get; private init; }
+
+    /// <summary>XboxComposite, the setup class xboxgip.inf gives a wired Xbox
+    /// One or Series pad.</summary>
+    internal static readonly Guid XboxCompositeClass = new("05F5CFE2-4733-4950-A6BB-07AAD01A3A84");
+
+    /// <summary>The enumerator of the software device above the parent of a
+    /// <see cref="WgiOnCompanion"/> pad.</summary>
+    internal const string GipParentEnumerator = "HIDMAESTRO_GIP";
+
     public BusTypeStamp BusType { get; private init; }
 
     /// <summary>The XInput presentation the plan was made from
@@ -210,8 +236,14 @@ internal sealed class PresentationPlan
             else compat.Add(UsbBusMarker);
             compat.Add("root\\HIDMaestroGamepad");
             compat.Add("root\\HIDMaestro");
+            bool wgi = !bluetooth && profile.HidPid != null && WindowsGamingInput.DropsGipDuplicates;
             return new PresentationPlan
             {
+                WgiOnCompanion = wgi,
+                XusbCompanion = wgi,
+                PacksGip = wgi,
+                CompanionHardwareIds = wgi ? new[] { $"root\\VID_{vid}&PID_{pid}&XI_00", "root\\HIDMaestroXUSB" } : Array.Empty<string>(),
+                CompanionCompatibleIds = wgi ? new[] { "USB\\MS_COMP_XUSB10" } : Array.Empty<string>(),
                 Path = CreatePath.XinputhidGamepad,
                 // Issue #80: a Bluetooth pad's child path carries its
                 // transport's marker and &IG_00, as a real one's does.
@@ -601,6 +633,7 @@ internal sealed class PresentationPlan
         Line("functionMode", FunctionMode.ToString(System.Globalization.CultureInfo.InvariantCulture));
         Line("waitsForXInputSlot", WaitsForXInputSlot ? "1" : "0");
         Line("packsGip", PacksGip ? "1" : "0");
+        if (WgiOnCompanion) Line("wgiOnCompanion", "1");
         Line("busType", BusType.ToString());
         return sb.ToString();
     }

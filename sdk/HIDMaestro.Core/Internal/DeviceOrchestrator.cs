@@ -916,6 +916,10 @@ internal static partial class DeviceOrchestrator
         {
             key.SetValue("XusbAnswers", answers, RegistryValueKind.Binary);
             key.SetValue("XusbCompanion", 1, RegistryValueKind.DWord);
+            // XInput reads this pad on its HID child, and a companion that
+            // served XInput too would take a second slot.
+            if (plan.WgiOnCompanion)
+                key.SetValue("XusbAsyncHandlesOnly", 1, RegistryValueKind.DWord);
         }
         key.SetValue("ReportDescriptor", descriptor, RegistryValueKind.Binary);
         // v1.3.5: VersionNumber default 0x0100 (real Sony USB convention).
@@ -1850,6 +1854,7 @@ internal static partial class DeviceOrchestrator
         // parent has a HID child, so the one-parent-per-prefix rule
         // applies to it exactly as it does to a ROOT parent.
         string swdId = $@"SWD\{enumerator}\{identity.Token}";
+        string? above = plan.WgiOnCompanion ? CreateGipParent(controllerIndex, profile, identity) : null;
         string? CreateParent()
         {
             SwdDeviceFactory.Result result;
@@ -1867,7 +1872,8 @@ internal static partial class DeviceOrchestrator
                     compatIds,
                     identity.ContainerId,
                     description,
-                    enumeratorName: enumerator);
+                    enumeratorName: enumerator,
+                    parentInstanceId: above);
             }
 
             if (result.Success && result.InstanceId != null)
@@ -1943,6 +1949,44 @@ internal static partial class DeviceOrchestrator
         return id;
     }
 
+    /// <summary>Makes the software device above the parent of a pad that
+    /// Windows.Gaming.Input reads on its companion
+    /// (<see cref="PresentationPlan.WgiOnCompanion"/>), and returns its
+    /// instance ID, <c>SWD\HIDMAESTRO_GIP\&lt;token&gt;</c>. It has the setup
+    /// class of a real wired pad's device and no driver of ours: Windows
+    /// gives it the null driver of c_swdevice.inf. Its ControllerIndex value
+    /// is what the teardown and the sweeps find it by.</summary>
+    private static string CreateGipParent(int controllerIndex, ControllerProfile profile, DeviceIdentity identity)
+    {
+        const string what = "device above the gamepad";
+        string id = $@"SWD\{PresentationPlan.GipParentEnumerator}\{identity.Token}";
+        SwdDeviceFactory.Result result;
+        using (var pnp = DeviceManager.EnterRegistrationGate(id, DeviceManager.RegistrationKind.Software,
+                   () => DeviceManager.IsHidMaestroOwned(id) ? DeviceManager.RemovePriorLife(id, timeoutMs: 120_000) : null,
+                   clearRivals: null, out _))
+        {
+            if (pnp == null)
+                throw CompanionNotCreated(what, id, profile.Id, controllerIndex, null);
+            result = SwdDeviceFactory.Create(
+                identity.Token,
+                new[] { "root\\HIDMaestroGipParent" },
+                Array.Empty<string>(),
+                identity.ContainerId,
+                profile.DeviceDescription ?? profile.ProductString ?? "HIDMaestro Gamepad",
+                enumeratorName: PresentationPlan.GipParentEnumerator,
+                setupClass: PresentationPlan.XboxCompositeClass);
+        }
+        if (!result.Success || result.InstanceId == null)
+            throw CompanionNotCreated(what, id, profile.Id, controllerIndex, result);
+        try
+        {
+            using var dpKey = Registry.LocalMachine.CreateSubKey($@"SYSTEM\CurrentControlSet\Enum\{result.InstanceId}\Device Parameters");
+            dpKey?.SetValue("ControllerIndex", controllerIndex, RegistryValueKind.DWord);
+        }
+        catch { }
+        return result.InstanceId;
+    }
+
     /// <summary>The registration gate's rival step for a gamepad
     /// companion's or a mouse's SWD parent: its retained record is rewritten to the
     /// identity's ParentIdPrefix first, since SwDeviceCreate starts the HID
@@ -1995,7 +2039,7 @@ internal static partial class DeviceOrchestrator
         // PID_028E&XI_00, root\HIDMaestroXUSB) still bind.
         string[] hardwareIds = new List<string>(plan.CompanionHardwareIds).ToArray();
         string[] compatIds = new List<string>(plan.CompanionCompatibleIds).ToArray();
-        string companionDesc = profile.DeviceDescription ?? profile.ProductString ?? "Controller";
+        string companionDesc = CompanionName(profile, plan);
         // The identity's token, fixed across lives (issue #60). The
         // companion has no HID child, so its XUSB interface path is
         // SWD#HIDMAESTRO#<token>#{EC87F1E3-...} on every life.
@@ -2067,7 +2111,7 @@ internal static partial class DeviceOrchestrator
         // take the HID device's name.
         if (xusbInstId != null)
         {
-            string companionName = profile.DeviceDescription ?? profile.ProductString ?? "Controller";
+            string companionName = companionDesc;
             string? hidName = profile.HidDeviceDescription;
             DeviceProperties.SetBusReportedDeviceDesc(xusbInstId, companionName, hidName);
             DeviceProperties.SetDeviceFriendlyName(xusbInstId, companionName, hidName);
@@ -2075,6 +2119,15 @@ internal static partial class DeviceOrchestrator
 
         return xusbInstId;
     }
+
+    /// <summary>The XUSB companion's device name: the device node's, and the
+    /// HID device's for a pad that Windows.Gaming.Input reads on the
+    /// companion. Windows.Gaming.Input names a controller by the node it
+    /// reads (PnpDevice::GetDeviceName), so the pad keeps its name
+    /// there.</summary>
+    private static string CompanionName(ControllerProfile profile, PresentationPlan plan) =>
+        (plan.WgiOnCompanion ? profile.HidDeviceDescription : null)
+        ?? profile.DeviceDescription ?? profile.ProductString ?? "Controller";
 
     /// <summary>A teardown's last look at the software devices of its
     /// controller. A software device leaves by its close, which hmswd.exe
@@ -2160,6 +2213,11 @@ internal static partial class DeviceOrchestrator
                 {
                     // Under SWD a VID_ name without &IG_00 is a mouse's
                     // parent (issue #81), which takes no xinputhid filter.
+                    // Neither does the parent of a pad whose HID child
+                    // xinputhid filters, nor the device above it. Such a pad
+                    // can have a companion too (PresentationPlan.WgiOnCompanion).
+                    if (enumRoot == "SWD" && (PresentationPlan.IsSwdParentEnumerator(sub)
+                        || sub.Equals(PresentationPlan.GipParentEnumerator, StringComparison.OrdinalIgnoreCase))) continue;
                     bool isVidForm = sub.StartsWith("VID_", StringComparison.OrdinalIgnoreCase)
                         && (enumRoot == "ROOT" || sub.EndsWith("&IG_00", StringComparison.OrdinalIgnoreCase));
                     bool isSwdForm = sub.StartsWith("HIDMAESTRO", StringComparison.OrdinalIgnoreCase);
@@ -2539,8 +2597,13 @@ internal static partial class DeviceOrchestrator
             // profiles (DualSense, Xbox Series BT, Switch Pro, etc.) have no
             // HIDMAESTRO; blocking their HID Gamepad would produce zero WGI
             // entities for them.
+            //
+            // A wired pad that Windows.Gaming.Input reads on its companion
+            // has xinputhid on its HID child already, and the setup class
+            // above it gates the child (PresentationPlan.WgiOnCompanion).
             using (var _ts2 = new TimingScope(controllerIndex, profile.Id, "5.hidparent_upperfilter_xinputhid"))
-                SetHidParentUpperFilterXinputhid(controllerIndex);
+                if (!plan.WgiOnCompanion)
+                    SetHidParentUpperFilterXinputhid(controllerIndex);
 
             // Issue #59. The tripwire only gates WGI on a RE-arrival. At the
             // HID child's first arrival the classifier admits it no matter
@@ -2586,7 +2649,7 @@ internal static partial class DeviceOrchestrator
                 try { DeviceProperties.SetAllNamingProperties(primaryId, displayName, hidName); }
                 catch { }
             if (xusbCompanionId != null && xusbCompanionId != primaryId)
-                try { DeviceProperties.SetAllNamingProperties(xusbCompanionId, displayName, hidName); }
+                try { DeviceProperties.SetAllNamingProperties(xusbCompanionId, CompanionName(profile, plan), hidName); }
                 catch { }
         }
 
@@ -3277,6 +3340,23 @@ internal static partial class DeviceOrchestrator
             }
             catch { }
         }
+
+        // The device above a wired pad's parent, once nothing is under it.
+        try
+        {
+            using var above = Registry.LocalMachine.OpenSubKey(
+                $@"SYSTEM\CurrentControlSet\Enum\SWD\{PresentationPlan.GipParentEnumerator}");
+            foreach (string inst in above?.GetSubKeyNames() ?? Array.Empty<string>())
+            {
+                using var dp = above!.OpenSubKey($@"{inst}\Device Parameters");
+                if (dp?.GetValue("ControllerIndex") is not int ci || ci != controllerIndex) continue;
+                string candidate = $@"SWD\{PresentationPlan.GipParentEnumerator}\{inst}";
+                software.Add(candidate);
+                try { DeviceManager.RemoveDevice(candidate, timeoutMs: 120_000, forceFallbacks: true); }
+                catch (Exception ex) { LogDiag($"    RemoveDevice EXCEPTION ({candidate}): {ex.Message}"); }
+            }
+        }
+        catch { }
 
         SettleSoftwareDevices(software);
 

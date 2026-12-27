@@ -702,6 +702,13 @@ public sealed partial class HMController : IDisposable
     // 14-byte Marshal.Copy entirely. ~60-80 instructions saved per frame.
     private readonly bool _packsGipBuffer;
 
+    // Set once at ctor for a pad Windows.Gaming.Input reads on the XUSB
+    // companion (PresentationPlan.WgiOnCompanion): the companion's rumble
+    // packets are raised as xinputhid's HID output report, or dropped when
+    // they set no motor.
+    private readonly bool _rumbleByCompanion;
+    private readonly XinputhidRumble? _companionRumble;
+
     internal HMController(HMContext context, int slot, Internal.ControllerLease lease, HMProfile profile, string? instanceId,
                           Internal.Usbip.UsbipBackendHandle? usbipHandle = null,
                           string? identityKey = null, HMProfile? presented = null)
@@ -808,7 +815,10 @@ public sealed partial class HMController : IDisposable
         // packing is skipped for them: the presentation plan decides it
         // with the companion it makes (PresentationPlan.PacksGip). A USB/IP
         // controller has no companion.
-        _packsGipBuffer = usbipHandle == null && PresentationPlan.Of(presented.Inner).PacksGip;
+        var plan = PresentationPlan.Of(presented.Inner);
+        _packsGipBuffer = usbipHandle == null && plan.PacksGip;
+        _rumbleByCompanion = usbipHandle == null && plan.WgiOnCompanion;
+        if (_rumbleByCompanion) _companionRumble = XinputhidRumble.For(presented.Inner.GetOrBuildReportMap());
         // From here a sweep's release of this process's sections leaves the
         // ones this controller's threads write until its own Dispose
         // (SharedMemoryIO.Hold). The create mapped them before this, and
@@ -2480,6 +2490,18 @@ public sealed partial class HMController : IDisposable
                         reportId = command[0];
                         dataSize = Math.Min(n - 1, buf.Length);
                         Buffer.BlockCopy(command, 1, buf, 0, dataSize);
+                    }
+                    // Rumble a Windows.Gaming.Input program sent to the
+                    // companion of a pad XInput reaches through xinputhid.
+                    if (_rumbleByCompanion && source == (byte)HMOutputSource.XInput)
+                    {
+                        dataSize = _companionRumble?.Convert(new ReadOnlySpan<byte>(buf, 0, dataSize), buf, out reportId) ?? 0;
+                        if (dataSize == 0)
+                        {
+                            if (ct.IsCancellationRequested) break;
+                            continue;
+                        }
+                        source = (byte)HMOutputSource.HidOutput;
                     }
                     if (_unnumberedOutputs && source == (byte)HMOutputSource.HidOutput && dataSize > 1)
                     {

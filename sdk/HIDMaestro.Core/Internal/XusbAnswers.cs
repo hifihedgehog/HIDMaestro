@@ -180,7 +180,7 @@ internal static class XusbAnswers
     internal static byte[]? Compile(ControllerProfile profile, int controllerIndex)
     {
         var xi = XInputPresentation.Resolve(profile);
-        if (!xi.XusbCompanion) return null;
+        if (!PresentationPlan.Of(profile).XusbCompanion) return null;
         var x = xi.Spec!;
         var m = Model;
         string id = profile.Id;

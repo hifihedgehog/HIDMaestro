@@ -40,6 +40,11 @@ static const GUID XUSB_GUID =
 #define IOCTL_XUSB_WAIT_FOR_INPUT    0x8000E3AC
 #define IOCTL_XUSB_POWER_INFO        0x80006380
 
+/* FILE_SYNCHRONOUS_IO_ALERT and FILE_SYNCHRONOUS_IO_NONALERT of ntifs.h.
+ * CreateFile sets the second for every handle opened without
+ * FILE_FLAG_OVERLAPPED. */
+#define HM_FILE_SYNCHRONOUS_IO 0x00000030
+
 /* v2.0.0: the version contract of the design note's decision (c), as
  * hm_contract.h lays it out for both drivers. The companion reads a
  * controller's v2.0.0 values only when, at add, the controller's version
@@ -729,6 +734,33 @@ static const XUSB_ANSWER *FindAnswer(_In_ PCOMPANION_CTX ctx, ULONG code, size_t
     return best ? best : smallest;
 }
 
+/* The XusbAsyncHandlesOnly value of a controller's index. */
+static BOOLEAN ReadAsyncHandlesOnly(ULONG index)
+{
+    WCHAR path[64] = L"SOFTWARE\\HIDMaestro\\Controller";
+    DWORD value = 0, size = sizeof(value);
+    AppendUlongDecimal(path, index, ARRAYSIZE(path));
+    return RegGetValueW(HKEY_LOCAL_MACHINE, path, L"XusbAsyncHandlesOnly", RRF_RT_REG_DWORD,
+                        NULL, &value, &size) == ERROR_SUCCESS && value != 0;
+}
+
+/* Serves the handles opened for asynchronous I/O and refuses the rest.
+ * Windows.Gaming.Input opens an XUSB interface with FILE_FLAG_OVERLAPPED
+ * (PnpDevice::OpenInterface in Windows.Gaming.Input.dll 10.0.26100.9818).
+ * XInput does not (Utilities::OpenDevice in XInput1_4.dll) and goes on to
+ * the next interface after a refusal. A pad that XInput reads on another
+ * device of the same controller therefore keeps one XInput slot. */
+static VOID CompanionFileCreate(_In_ WDFDEVICE Device, _In_ WDFREQUEST Request, _In_ WDFFILEOBJECT FileObject)
+{
+    WDF_REQUEST_PARAMETERS parameters;
+    UNREFERENCED_PARAMETER(Device);
+    UNREFERENCED_PARAMETER(FileObject);
+    WDF_REQUEST_PARAMETERS_INIT(&parameters);
+    WdfRequestGetParameters(Request, &parameters);
+    WdfRequestComplete(Request, (parameters.Parameters.Create.Options & HM_FILE_SYNCHRONOUS_IO)
+                                ? STATUS_ACCESS_DENIED : STATUS_SUCCESS);
+}
+
 NTSTATUS CompanionDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT DeviceInit)
 {
     NTSTATUS status;
@@ -766,7 +798,9 @@ NTSTATUS CompanionDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT Devic
         WDF_FILEOBJECT_CONFIG fileConfig;
         WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&requestAttributes, COMPANION_WAIT);
         WdfDeviceInitSetRequestAttributes(DeviceInit, &requestAttributes);
-        WDF_FILEOBJECT_CONFIG_INIT(&fileConfig, WDF_NO_EVENT_CALLBACK, WDF_NO_EVENT_CALLBACK, WDF_NO_EVENT_CALLBACK);
+        WDF_FILEOBJECT_CONFIG_INIT(&fileConfig,
+            haveIdentityIndex && ReadAsyncHandlesOnly(identityIndex) ? CompanionFileCreate : WDF_NO_EVENT_CALLBACK,
+            WDF_NO_EVENT_CALLBACK, WDF_NO_EVENT_CALLBACK);
         fileConfig.FileObjectClass = (WDF_FILEOBJECT_CLASS)(WdfFileObjectWdfCannotUseFsContexts | WdfFileObjectCanBeOptional);
         WDF_OBJECT_ATTRIBUTES fileAttributes;
         WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&fileAttributes, COMPANION_HANDLE);
