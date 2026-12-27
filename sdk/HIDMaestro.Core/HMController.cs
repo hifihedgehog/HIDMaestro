@@ -1209,9 +1209,11 @@ public sealed partial class HMController : IDisposable
     // UsbipEmulatedDevice hands it over on USB/IP.
     private readonly bool _unnumberedOutputs;
 
-    // On UMDF2, the layout report as last written for a pad with a Guide
-    // report, and whether this submit left it unwritten. Under _submitLock.
+    // On UMDF2, the layout report SubmitState last wrote for a pad with a
+    // Guide report, whether it is still the last one the device got, and
+    // whether this submit left it unwritten. Under _submitLock.
     private byte[]? _guideLayout;
+    private bool _guideLayoutStands;
     private bool _layoutSkipped;
     private byte[]? _guideFrame;
 
@@ -1229,9 +1231,29 @@ public sealed partial class HMController : IDisposable
     private bool LeavesLayoutOut(ReadOnlySpan<byte> layout)
     {
         var last = _guideLayout ??= new byte[layout.Length];
-        _layoutSkipped = _guideReportDown && last.AsSpan().SequenceEqual(layout);
-        if (!_layoutSkipped) layout.CopyTo(last);
-        return _layoutSkipped;
+        _layoutSkipped = _guideReportDown && _guideLayoutStands && last.AsSpan().SequenceEqual(layout);
+        if (_layoutSkipped) return true;
+        layout.CopyTo(last);
+        _guideLayoutStands = true;
+        return false;
+    }
+
+    /// <summary>On UMDF2, what a raw frame changes in what a pad with a Guide
+    /// report last got. A layout report takes the place of the one
+    /// SubmitState wrote, and xinputhid reads the button as released at it,
+    /// so the next state goes out whole even when it equals the one before
+    /// the frame. The button's own report still stands for a program that
+    /// reads HID, so a state with the button up sends it. A raw Guide report
+    /// carries the button itself. Caller holds _submitLock.</summary>
+    private void NoteRawFrame(ReadOnlySpan<byte> report, bool extended)
+    {
+        if (_guideReport is not { } guide || UsbipHandle != null) return;
+        if (!extended || report[0] == _reportBuilder.InputReportId) _guideLayoutStands = false;
+        else if (report[0] == guide.ReportId)
+        {
+            int at = 1 + guide.BitOffset / 8;
+            _guideReportDown = at < report.Length && (report[at] >> (guide.BitOffset % 8) & 1) != 0;
+        }
     }
 
     /// <summary>The Guide report on UMDF2. The driver holds one frame, the
@@ -1892,6 +1914,7 @@ public sealed partial class HMController : IDisposable
             }
             AwaitPreviousDelivery();
             SubmitRawReportCore(report);
+            NoteRawFrame(report, extended: false);
             NoteFrameWritten();
             if (_deliverEvery && _kbm != null) NoteRawReleaseFrame(report);
             if (_idleThread != null)
@@ -2051,6 +2074,7 @@ public sealed partial class HMController : IDisposable
             }
             AwaitPreviousDelivery();
             SubmitRawExtendedReportCore(report);
+            NoteRawFrame(report, extended: true);
             NoteFrameWritten();
             if (_deliverEvery && _kbm != null) NoteReleaseFrame(report);
             if (_idleThread != null)
@@ -2574,7 +2598,9 @@ public sealed partial class HMController : IDisposable
         ThrowIfDisposed();
         if (fields == null) throw new ArgumentNullException(nameof(fields));
 
-        var spec = Presented.Inner.ExtendedOutputReport;
+        // A form with another descriptor has none, and the profile's own is
+        // the one the caller names its fields by.
+        var spec = Presented.Inner.ExtendedOutputReport ?? Profile.Inner.ExtendedOutputReport;
         if (spec == null)
             throw new InvalidOperationException(
                 $"Profile '{Profile.Id}' has no extendedOutputReport spec: nothing to encode against.");

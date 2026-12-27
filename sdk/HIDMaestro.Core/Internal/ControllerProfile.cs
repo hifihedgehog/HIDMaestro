@@ -447,19 +447,16 @@ public sealed class ControllerProfile
         if (_bluetoothHidForm is { } built) return built;
         var block = BluetoothHid ?? throw new ProfileDefectException("$.bluetoothHid", "is required for the Bluetooth HID form.");
         var p = Clone();
+        var output = p.ExtendedOutputReport;
+        p.DropReportFormat();
         p.Descriptor = block.Descriptor;
         p.ButtonMap = (int[]?)block.ButtonMap?.Clone();
         p.AxisMap = block.AxisMap == null ? null : new Dictionary<string, string>(block.AxisMap, StringComparer.Ordinal);
         if (block.VersionNumber is { } version) p.VersionNumber = version;
         if (block.ProductString != null) p.ProductString = block.ProductString;
-        // The form is the pad's HID device and nothing else: the size and
-        // layout of the profile's own descriptor do not describe it, and the
-        // GIP identity, driver PID and the wired HID device's attributes
-        // belong to presentations it is not.
-        p.InputReportSize = null;
-        p.Layout = null;
-        p.TriggerMode = null;
-        p.NativeDescriptor = null;
+        // The form is the pad's HID device and nothing else: the GIP
+        // identity, driver PID and the wired HID device's attributes belong
+        // to presentations it is not.
         p.DriverMode = null;
         p.DriverPid = null;
         p.HidPid = null;
@@ -470,11 +467,57 @@ public sealed class ControllerProfile
         p.XInput = new XInputSpec();
         p.XinputhidOnTransport = true;
         p.UnnumberedOutputs = HasDescriptor && !GetOrBuildReportMap().UsesReportIds;
+        // A program then reads this form's packets in the shape of the
+        // profile's own output report, and what says how to read that one
+        // holds here too.
+        if (p.UnnumberedOutputs) p.ExtendedOutputReport = output;
         p.Registry = Registry;
         p.OutsideCatalog = OutsideCatalog;
         p.ValidateAtLoad();
         p.ResolveForCreate();
         return _bluetoothHidForm = p;
+    }
+
+    /// <summary>Drops what describes the reports of a descriptor this copy
+    /// no longer has, for both forms. These are the keys a builder drops with
+    /// a replaced descriptor
+    /// (<see cref="HIDMaestro.HMProfileBuilder.Descriptor(byte[])"/> lists
+    /// them): where each control sits and how its field counts, fixed bytes,
+    /// the report a frame fills, the reports a codec or a state block builds,
+    /// the answers for its feature reports, and the USB device whose HID
+    /// class descriptor declares its length. The identity, the names, the
+    /// presentation, the backend and the model the profile names depend on no
+    /// descriptor and stay.</summary>
+    private void DropReportFormat()
+    {
+        InputReportSize = null;
+        DataReportId = null;
+        Layout = null;
+        ButtonMap = null;
+        TriggerButtons = null;
+        AxisMap = null;
+        TriggerMode = null;
+        AxisCenters = null;
+        AxesThatCountDown = null;
+        InputDefaults = null;
+        VendorBytes = null;
+        SdlMapping = null;
+        ExtendedReport = null;
+        ExtendedOutputReport = null;
+        CompatModelKey = null;
+        FeatureStubs = null;
+        ValueSources = null;
+        NativeDescriptor = null;
+        UsbConfiguration = null;
+        // A stream that reads a protocol's registers goes with the protocol.
+        // One with a period of its own is the device's and stays.
+        if (Stream is { PeriodRegister: not null } or { While: not null }) Stream = null;
+        Protocol = null;
+        StateBlock = null;
+        StateBlockFields = null;
+        InputReports = null;
+        LiveFeatureReports = null;
+        _model = null;
     }
 
     /// <summary>The report format of the pad a copy made in code was made
@@ -511,16 +554,10 @@ public sealed class ControllerProfile
         if (_xinputhidForm is { } built) return built;
         var (descriptor, buttons, axes) = CopiedFormat ?? (XinputhidLayout.Descriptor, null, null);
         var p = Clone();
+        p.DropReportFormat();
         p.Descriptor = descriptor;
         p.ButtonMap = (int[]?)buttons?.Clone();
         p.AxisMap = axes == null ? null : new Dictionary<string, string>(axes, StringComparer.Ordinal);
-        // What describes the replaced descriptor's reports.
-        p.InputReportSize = null;
-        p.DataReportId = null;
-        p.Layout = null;
-        p.TriggerMode = null;
-        p.TriggerButtons = null;
-        p.InputDefaults = null;
         p.Registry = Registry;
         p.OutsideCatalog = OutsideCatalog;
         p.ValidateAtLoad();

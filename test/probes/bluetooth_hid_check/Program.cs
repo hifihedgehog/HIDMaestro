@@ -14,8 +14,10 @@
 //                    version, where each button, stick, trigger and hat
 //                    direction lands in the report against the two public
 //                    parsers of these pads, the node values, the load
-//                    rules, and what a copy with a descriptor or a map of
-//                    its own presents. No device.
+//                    rules, what a copy with a descriptor or a map of
+//                    its own presents, that a form takes over no key that
+//                    describes its profile's own reports, and what a state
+//                    sends after a raw frame. No device.
 //   guide <id> [n]   the Xbox button pressed and released n times (50), each
 //                    read through XInputGetStateEx. Elevated.
 //   hold <id>        the Xbox button held through further submits and a moved
@@ -255,6 +257,8 @@ internal static partial class Program
 
         Copies(ctx);
         WiredCopies(ctx);
+        FormKeys(ctx);
+        RawFrames(ctx);
 
         Console.WriteLine("\n=== offline: the load rules ===");
         string dir = Path.Combine(Path.GetTempPath(), $"hm-bthid-{Environment.ProcessId}");
