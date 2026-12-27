@@ -23,7 +23,7 @@ internal static partial class Program
         Check("a run that began in the last session and ended in this one does not count", Must(9_200, true, At(-1), At(2)));
         Check("a run that began and ended since the start ends the wait", !Must(9_700, true, At(9), At(9.5)));
         Check("a run later than now does not count", Must(9_700, true, At(3600), At(3601)));
-        Check("a minute after the start nothing is waited for", !Must(UsbipStartupTask.SettledAfterMs, true, null, null) && Must(UsbipStartupTask.SettledAfterMs - 1, true, null, null));
+        Check("30 s after the start nothing is waited for", !Must(UsbipStartupTask.SettledAfterMs, true, null, null) && Must(UsbipStartupTask.SettledAfterMs - 1, true, null, null));
 
         long clock = 0;
         int looks = 0, reads = 0;
@@ -37,7 +37,7 @@ internal static partial class Program
         long waited = Run(3_000, true, 9, 9.6);
         Check("the wait ends when the run does", clock is >= 9_600 and < 9_900 && waited == clock - 3_000, $"at {clock} ms");
         waited = Run(3_000, true, 1000, 1000);
-        Check("with no run it ends a minute after the start", clock is >= UsbipStartupTask.SettledAfterMs and < UsbipStartupTask.SettledAfterMs + 250 && waited == clock - 3_000, $"at {clock} ms");
+        Check("with no run it ends 30 s after the start", clock is >= UsbipStartupTask.SettledAfterMs and < UsbipStartupTask.SettledAfterMs + 250 && waited == clock - 3_000, $"at {clock} ms");
         waited = Run(3_000, false, 9, 9.6);
         Check("with no task it looks for one file and reads no registry", waited == 0 && looks == 1 && reads == 0);
         waited = Run(3_600_000, true, 9, 9.6);

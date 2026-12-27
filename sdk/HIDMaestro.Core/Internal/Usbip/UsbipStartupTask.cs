@@ -12,14 +12,14 @@ namespace HIDMaestro.Internal.Usbip;
 /// (<see cref="UsbipRemoval.DetachTaskName"/>). The task closes the
 /// connection of every USB/IP device, and it can run in the first seconds
 /// after Windows starts. A program that starts with Windows plugs its first
-/// device in once that run is over, or once Windows has run for a minute.
+/// device in once that run is over, or once Windows has run for 30 seconds.
 /// HIDMaestro's own install has no such task, and a PC without it pays for
 /// one look at a file.</summary>
 internal static class UsbipStartupTask
 {
     /// <summary>How long after Windows started the task is waited
     /// for.</summary>
-    internal const int SettledAfterMs = 60_000;
+    internal const int SettledAfterMs = 30_000;
 
     private static readonly object s_gate = new();
     private static bool s_done;
@@ -65,7 +65,7 @@ internal static class UsbipStartupTask
     internal static long Wait(Func<long> uptime, Func<bool> present, Func<(DateTime? Began, DateTime? Ended)> lastRun, Func<DateTime> utcNow, Action<int> sleep)
     {
         long from = uptime();
-        // The uptime goes first, so a PC that has run for a minute does not
+        // The uptime goes first, so a PC that has run for a while does not
         // look for the file.
         if (from >= SettledAfterMs || !present()) return 0;
         while (true)
