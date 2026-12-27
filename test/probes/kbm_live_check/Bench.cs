@@ -28,8 +28,10 @@
 //                    input and acknowledgement sections, which outlive the
 //                    controller's. With a desktop F24 must be up in
 //                    Windows afterward too, whether it was held until the
-//                    Dispose or let go right before it, and after a
-//                    context disposes three such keyboards together.
+//                    Dispose or let go right before it, after a context
+//                    disposes three such keyboards together, and after the
+//                    program's own Everything sweep takes one while a
+//                    thread still submits the key.
 //   --key-lag        How far Windows' key state runs behind a keyboard's
 //                    reports, for twenty of them on six new keyboards.
 //   --held-on-kill   A child holds Left Shift on a keyboard and is killed.
@@ -290,10 +292,46 @@ internal static class Bench
             Console.WriteLine($"  three keyboards together: {(before && !down ? "PASS" : "FAIL")}, F24 {(before ? "down" : "up")} in Windows before the context's Dispose, " +
                               $"{(down ? "still down" : "up")} after it, Dispose {ms} ms");
             if (down) { stuck++; LetGo(VK_F24); }
+            cases++;
+            if (SweepWithKeyHeld(ctx, profile, ref stuck)) passed++;
         }
         Console.WriteLine($"=== Dispose acknowledgement, {ctx.ResolveBackend(profile)}: {passed}/{cases} cases held the LED state Windows sent and delivered the release frame before the device went, " +
                           $"{(reads ? $"F24 stayed down in Windows in {stuck}" : "Windows' key state not read in this session")} ===");
         return passed == cases ? 0 : 1;
+    }
+
+    /// <summary>The program's own Everything sweep takes a live keyboard
+    /// with F24 down, while a second thread goes on submitting the
+    /// key.</summary>
+    static bool SweepWithKeyHeld(HMContext ctx, HMProfile profile, ref int stuck)
+    {
+        using var k = ctx.CreateController(profile, "kbm-dispose-ack");
+        var open = Stopwatch.StartNew();
+        while (k.KeyboardLeds == null && open.ElapsedMilliseconds < 15000) Thread.Sleep(10);
+        bool stop = false;
+        var presses = new Thread(() =>
+        {
+            while (!Volatile.Read(ref stop))
+            {
+                k.SubmitKeyboard(HMKeyModifiers.None, new[] { HMKey.F24 });
+                Thread.Sleep(1);
+            }
+        });
+        presses.Start();
+        var held = Stopwatch.StartNew();
+        while (!IsDown(VK_F24) && held.ElapsedMilliseconds < 2000 * Scale) Thread.Sleep(5);
+        bool before = IsDown(VK_F24);
+        var sw = Stopwatch.StartNew();
+        HMContext.RemoveAllVirtualControllers(HMCleanupScope.Everything, preserveInstall: true);
+        long ms = sw.ElapsedMilliseconds;
+        bool down = StaysDown(), delivers = k.DeliversEveryReport, releases = k.ReleasesOnConsumerExit;
+        Volatile.Write(ref stop, true);
+        presses.Join();
+        bool ok = before && !down && !delivers && !releases;
+        Console.WriteLine($"  own Everything sweep: {(ok ? "PASS" : "FAIL")}, F24 {(before ? "down" : "up")} in Windows before it, {(down ? "still down" : "up")} after it, " +
+                          $"delivers every report {delivers}, release on exit {releases}, {ms} ms");
+        if (down) { stuck++; LetGo(VK_F24); }
+        return ok;
     }
 
     /// <summary>Whether Windows still has F24 down 250 ms from now. Its
