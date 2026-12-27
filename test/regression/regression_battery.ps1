@@ -2245,7 +2245,8 @@ function Scenario-Sony-BT-Output-Decode-Check {
 # USB, DS5 Edge USB, DS4 v1 USB, DS4 v1 USB (full), DS4 v2 USB. Then what the
 # seven DualSense profiles report about their adaptive triggers: each effect a
 # host sets, at each stage of a pull, in every framing, and in the next report
-# of a controller whose program submits nothing.
+# of a controller whose program submits nothing. A raw USB frame that leaves
+# the status at zero is held to the same values.
 function Scenario-Sony-Data-Driven-Coverage {
     Invoke-Probe -Dir 'sony_data_driven_coverage' -Exe 'SonyDataDrivenCoverage.exe' `
                  -Message 'the Sony codec or the DualSense trigger effects did not match'

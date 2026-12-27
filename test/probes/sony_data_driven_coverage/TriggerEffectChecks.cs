@@ -177,6 +177,7 @@ internal static class TriggerEffectChecks
         NoCost(ctx);
         Refusals(ctx);
         Controllers(ctx);
+        RawFrames(ctx);
         total += s_total;
         failures += s_failures;
         Console.WriteLine();
@@ -515,5 +516,198 @@ internal static class TriggerEffectChecks
             Check($"{id}, controller: its own clock sends the effect", seen.Length > 48 + o && seen[42 + o] == 0x19 && seen[48 + o] == 0x12,
                 $"{waited.ElapsedMilliseconds} ms, {seen.Length} bytes");
         }
+    }
+
+    // ── Frames a program builds itself ─────────────────────────────────
+
+    /// <summary>A program such as PadForge sends its USB DualSense presets
+    /// through SubmitRawReport and leaves the trigger status at zero. The
+    /// frame goes out with the status a report built from a state has. Any
+    /// other value there, and a frame with a CRC, is the program's.</summary>
+    static void RawFrames(HMContext ctx)
+    {
+        int index = 7980;
+        foreach (var (id, bt) in s_pads)
+        {
+            using var d = new Offline(ctx, id, index++);
+            d.Drained();
+            if (bt) RawBluetooth(d, id);
+            else
+            {
+                RawUsb(ctx, d, id);
+                AsFromState(ctx, id);
+            }
+        }
+        foreach (string id in new[] { "dualshock-4-v2", "xbox-360-wired", "dualsense-bt" })
+        {
+            using var d = new Offline(ctx, id, index++);
+            Check($"{id}, raw: the submit path holds no trigger status to look at",
+                typeof(HMController).GetField("_rawTriggerStatus", Instance)!.GetValue(d.C) == null);
+        }
+    }
+
+    static byte[] RawFrame(int size, double right, double left)
+    {
+        var f = new byte[size];
+        f[0] = 0x01;
+        f[1] = 0x7E; f[2] = 0x81; f[3] = 0x80; f[4] = 0x7F;
+        f[5] = (byte)Math.Round(left * 25.5);
+        f[6] = (byte)Math.Round(right * 25.5);
+        f[7] = 0x33; f[8] = 0x28; f[9] = 0x01;
+        f[28] = 0xA7; f[53] = 0x0A;
+        return f;
+    }
+
+    static void RawUsb(HMContext ctx, Offline d, string id)
+    {
+        var inner = ctx.GetProfile(id)!.Inner;
+        int size = inner.ExtendedReport!.Size;
+        // SubmitRawReport lays the profile's fixed bytes over a frame.
+        byte[] Fixed(byte[] f)
+        {
+            var e = (byte[])f.Clone();
+            foreach (var x in inner.InputDefaults ?? new()) e[x.Byte] = (byte)x.Value;
+            return e;
+        }
+        var ways = new (string Name, Action<byte[]> Send, Func<byte[], byte[]> Expect)[]
+        {
+            ("SubmitRawReport, data only", f => d.C.SubmitRawReport(f.AsSpan(1)), Fixed),
+            ("SubmitRawReport, with its ID", f => d.C.SubmitRawReport(f), Fixed),
+            ("SubmitRawExtendedReport", f => d.C.SubmitRawExtendedReport(f), f => (byte[])f.Clone()),
+        };
+        var pull = new (double Right, double Left, byte R, byte L)[]
+        {
+            (0, 0, 0x09, 0x09), (2.5, 3.5, 0x09, 0x09), (4.5, 3.5, 0x19, 0x09), (6.5, 4.5, 0x29, 0x19),
+            (4.5, 4.5, 0x29, 0x19), (2.5, 9, 0x09, 0x19), (4.5, 0, 0x19, 0x09),
+        };
+        foreach (var (name, send, expect) in ways)
+        {
+            string at = $"{id}, {name}";
+            bool kept = true;
+            // The frame as it goes out, the caller's own compared after.
+            string Sent(byte[] frame)
+            {
+                var before = (byte[])frame.Clone();
+                send(frame);
+                kept &= frame.AsSpan().SequenceEqual(before);
+                return Convert.ToHexString(d.Report());
+            }
+            string With(byte[] frame, byte right, byte left, byte effect)
+            {
+                var e = expect(frame);
+                e[42] = right; e[43] = left; e[48] = effect;
+                return Convert.ToHexString(e);
+            }
+
+            d.Host(Usb(State(RightOn | LeftOn, Off(), Off())));
+            var f = RawFrame(size, 4.5, 4.5);
+            string got = Sent(f), want = With(f, 0x09, 0x09, 0x00);
+            Check($"{at}: no effect set gives the resting value", got == want, $"{got}, not {want}");
+
+            d.Host(Usb(State(RightOn | LeftOn, Weapon(3, 6), Feedback(4))));
+            var wrong = new List<string>();
+            foreach (var (right, left, r, l) in pull)
+            {
+                f = RawFrame(size, right, left);
+                got = Sent(f);
+                want = With(f, r, l, 0x12);
+                if (got != want) wrong.Add($"R2 {right} L2 {left}: {got}, not {want}");
+            }
+            Check($"{at}: the status follows the frame's own pulls through the zones", wrong.Count == 0, string.Join("; ", wrong));
+
+            wrong.Clear();
+            foreach (int b in new[] { 42, 43, 48 })
+                foreach (byte v in new byte[] { 0x01, 0x09, 0x80 })
+                {
+                    f = RawFrame(size, 4.5, 4.5);
+                    f[b] = v;
+                    got = Sent(f);
+                    want = Convert.ToHexString(expect(f));
+                    if (got != want) wrong.Add($"byte {b} = {v:X2}: {got}");
+                }
+            Check($"{at}: a frame with any value there goes out as written", wrong.Count == 0, string.Join("; ", wrong));
+            Check($"{at}: the caller's buffer is never written to", kept);
+
+            // The pad's clock repeats the frame while the program is quiet.
+            d.Host(Usb(State(RightOn | LeftOn, Off(), Off())));
+            f = RawFrame(size, 4.5, 4.5);
+            Sent(f);
+            d.Host(Usb(State(RightOn | LeftOn, Weapon(3, 6), Vibration(2))));
+            d.Repeat();
+            got = Convert.ToHexString(d.Report());
+            Check($"{at}: the repeat has the status of its own moment", got == With(f, 0x19, 0x19, 0x32), got);
+            d.Host(Usb(State(RightOn | LeftOn, Off(), Off())));
+            d.Repeat();
+            got = Convert.ToHexString(d.Report());
+            Check($"{at}: and rests once the effects are off", got == With(f, 0x09, 0x09, 0x00), got);
+        }
+
+        d.Host(Usb(State(RightOn | LeftOn, Weapon(3, 6), Feedback(4))));
+        var other = RawFrame(size, 4.5, 4.5);
+        other[0] = 0x02;
+        d.C.SubmitRawExtendedReport(other);
+        bool otherKept = d.Report().AsSpan().SequenceEqual(other);
+        var cut = RawFrame(size, 4.5, 4.5).AsSpan(0, size - 4).ToArray();
+        d.C.SubmitRawExtendedReport(cut);
+        Check($"{id}, raw: a frame of another ID or length goes out as written", otherKept && d.Report().AsSpan().SequenceEqual(cut));
+
+        var steady = RawFrame(size, 4.5, 6.5);
+        d.C.SubmitRawReport(steady.AsSpan(1));
+        d.C.SubmitRawExtendedReport(steady);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 10_000; i++)
+        {
+            d.C.SubmitRawReport(steady.AsSpan(1));
+            d.C.SubmitRawExtendedReport(steady);
+        }
+        long used = GC.GetAllocatedBytesForCurrentThread() - before;
+        Check($"{id}, raw: 20,000 filled frames allocate nothing", used == 0, $"{used} bytes");
+    }
+
+    /// <summary>Report 0x31 ends in a CRC its program computed, over zeros in
+    /// the trigger status, and the SDK computes none for a raw frame.</summary>
+    static void RawBluetooth(Offline d, string id)
+    {
+        d.Host(Bt3(State(RightOn | LeftOn, Weapon(3, 6), Feedback(4))));
+        var f = new byte[78];
+        RawFrame(64, 4.5, 4.5).AsSpan(1).CopyTo(f.AsSpan(2));
+        f[0] = 0x31; f[1] = 0x01;
+        BinaryPrimitives.WriteUInt32LittleEndian(f.AsSpan(74), Crc(0xA1, f.AsSpan(0, 74)));
+        d.C.SubmitRawExtendedReport(f);
+        bool sent = d.Report().AsSpan().SequenceEqual(f);
+        d.Repeat();
+        Check($"{id}, raw: report 0x31 goes out as written, and its repeat too", sent && d.Report().AsSpan().SequenceEqual(f),
+            Convert.ToHexString(d.Report()));
+    }
+
+    /// <summary>The two ways to one report: a state's, and the same frame
+    /// with the status left out, filled in. Every count of both triggers,
+    /// up and back down.</summary>
+    static void AsFromState(HMContext ctx, string id)
+    {
+        var profile = ctx.GetProfile(id)!;
+        var spec = profile.ExtendedReport!;
+        int frames = 0, differ = 0, zeroStatus = 0;
+        foreach (var (right, left) in new[] { (Weapon(3, 6), Feedback(4)), (Vibration(5), Weapon(2, 8)), (Off(), Weapon(4, 5)), (Feedback(0), Off()) })
+        {
+            var pad = new Pad(ctx, id, bt: false);
+            pad.Send(RightOn | LeftOn, right, left);
+            var effects = TriggerEffects.For(profile.ExtendedOutputReport)!;
+            effects.Read(0x02, State(RightOn | LeftOn, right, left), 0);
+            var raw = RawTriggerStatus.For(spec, effects)!;
+            for (int i = 0; i <= 510; i++)
+            {
+                int r = i <= 255 ? i : 510 - i, l = 255 - r;
+                pad.At(r / 25.5, l / 25.5);
+                var frame = (byte[])pad.Report.Clone();
+                frame[42] = frame[43] = frame[48] = 0;
+                if (!raw.LeftOut(frame)) zeroStatus++;
+                raw.Fill(frame);
+                frames++;
+                if (!frame.AsSpan().SequenceEqual(pad.Report)) differ++;
+            }
+        }
+        Check($"{id}, raw: at every count of both triggers, up and down, as a state's report", differ == 0 && zeroStatus == 0,
+            $"{differ} of {frames} differ, {zeroStatus} not taken as left out");
     }
 }
