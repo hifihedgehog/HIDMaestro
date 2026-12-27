@@ -14,6 +14,8 @@
 //   5. The presentation plan of every catalog profile and of the builder
 //      cases (PresentationPlanCheck.cs) equals presentation-plan.txt but
 //      for the changes presentation-plan-changes.txt lists.
+//      A digitizer a program builds has its parent under ROOT, and any
+//      other plain device in a container of its own.
 //   6. Every profile's Button-page buttons are numbered by usage, so
 //      HMButton bit n writes the button the layout numbers n, and the
 //      Stadia pads' A, B, X, Y and Capture land on the bits SDL reads.
@@ -332,6 +334,7 @@ internal static class Program
             Path.Combine(AppContext.BaseDirectory, "presentation-plan.txt"),
             Path.Combine(AppContext.BaseDirectory, "presentation-plan-changes.txt"),
             (name, ok, detail) => Check(name, ok, detail));
+        PresentationPlanCheck.Digitizers(Check);
 
         Console.WriteLine();
         Console.WriteLine($"  Catalog: {totalProfiles} deployable profiles");
