@@ -101,10 +101,10 @@ A machine with no one signed in at the console runs no Game Bar.
 
 A virtual controller belongs to the whole machine. A battery started over
 SSH runs in session 0, and what its controllers, touchscreens and
-keyboards send still goes to the window in front at the console. Start,
-Search, Quick Settings and the notification center take a controller as
-navigation: the left stick and the D-pad move the focus, and A presses
-the button that has it.
+keyboards send still goes to the window in front at the console. The
+taskbar, Start, Search, Quick Settings and the notification center take a
+controller as navigation: the left stick and the D-pad move the focus, and
+A presses the button that has it.
 
 So a battery in session 0 beside an unlocked desktop covers that desktop
 before its first scenario. [screen_guard](../probes/screen_guard/) puts a

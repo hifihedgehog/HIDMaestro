@@ -577,12 +577,14 @@ internal static partial class Program
         // A keyboard, mouse, consumer control or pointer this probe creates
         // types, clicks and moves the pointer on the desktop of whoever is
         // using the machine. The frame mode measures them only when its
-        // arguments name kbm.
+        // arguments name kbm. They send what does nothing there: F24, a
+        // control the consumer report does not list and a pointer that goes
+        // back to its place.
         if (keyboardAndMouse)
         using (var kb = TryCreate(ctx, ctx.GetProfile(Keyboard)!, Keyboard, s_key))
         if (kb != null)
         {
-            var down = new[] { HMKey.A };
+            var down = new[] { HMKey.F24 };
             bool flip = false;
             Measure("SubmitKeyboard, " + Keyboard, runs, paced, () =>
             {
@@ -591,11 +593,16 @@ internal static partial class Program
             }, gate);
         }
         if (keyboardAndMouse)
+        using (new PointerKept())
         using (var mouse = TryCreate(ctx, ctx.GetProfile(Mouse)!, Mouse, s_key))
         if (mouse != null)
         {
-            var move = new HMMouseState { X = 1 };
-            Measure("SubmitMouse, " + Mouse, runs, paced, () => mouse.SubmitMouse(in move), gate);
+            int step = 1;
+            Measure("SubmitMouse, " + Mouse, runs, paced, () =>
+            {
+                mouse.SubmitMouse(new HMMouseState { X = step });
+                step = -step;
+            }, gate);
 #if !HM_BASE
             if (gate)
             {
@@ -646,16 +653,18 @@ internal static partial class Program
         using (var mk = TryCreate(ctx, ctx.GetProfile(MagicKeyboard)!, MagicKeyboard, s_key))
         if (mk != null)
         {
-            var playPause = new ushort[] { 0x00CD };
+            // The report lists five media controls, and each acts on whatever
+            // plays. Menu is none of them, so the frame holds nothing.
+            var menu = new ushort[] { 0x0040 };
             bool flip = false;
             Measure("SubmitConsumer, " + MagicKeyboard, runs, paced, () =>
             {
-                mk.SubmitConsumer(flip ? playPause : ReadOnlySpan<ushort>.Empty);
+                mk.SubmitConsumer(flip ? menu : ReadOnlySpan<ushort>.Empty);
                 flip = !flip;
             }, gate);
             // Report 1's data, which the driver sends after the ID:
-            // modifiers, reserved, six keys and the extras byte.
-            var down = new byte[] { 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+            // modifiers, reserved, six keys, here F24, and the extras byte.
+            var down = new byte[] { 0x00, 0x00, 0x73, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
             var up = new byte[9];
             Measure("SubmitRawReport, " + MagicKeyboard + " report 1", runs, paced, () =>
             {
@@ -668,14 +677,15 @@ internal static partial class Program
             .Type("mouse").Connection("usb")
             .FromDescriptorBuilder(new HidDescriptorBuilder().Mouse(absolute: true, wheel: false, pan: false)).Build();
         if (keyboardAndMouse)
+        using (new PointerKept())
         using (var abs = TryCreate(ctx, absolute, "perf-absolute-pointer", "perf-absolute-pointer"))
         if (abs != null)
         {
             int x = 0;
             Measure("SubmitMouse, an absolute pointer", runs, paced, () =>
             {
-                x = (x + 997) % 32768;
-                abs.SubmitMouse(new HMMouseState { X = x, Y = 32767 - x });
+                x = (x + 97) % 256;      // around the middle of the screen
+                abs.SubmitMouse(new HMMouseState { X = 16256 + x, Y = 16511 - x });
             }, gate);
         }
 #if !HM_BASE
@@ -690,6 +700,19 @@ internal static partial class Program
 #endif
         if (!gate) FrameConversionProfiles(ctx, runs, a, b, keyboardAndMouse);
         if (!gate) FrameSwitchPro(ctx, runs, a, b);
+    }
+
+    /// <summary>Puts the pointer back where it was. In a session without a
+    /// desktop it does nothing.</summary>
+    sealed class PointerKept : IDisposable
+    {
+        [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
+        [DllImport("user32.dll")] static extern bool GetCursorPos(out Point p);
+        [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+        readonly bool _have;
+        readonly Point _at;
+        public PointerKept() => _have = GetCursorPos(out _at);
+        public void Dispose() { if (_have) SetCursorPos(_at.X, _at.Y); }
     }
 
     /// <summary>switch-pro, whose 0x30 report goes out on the device's
