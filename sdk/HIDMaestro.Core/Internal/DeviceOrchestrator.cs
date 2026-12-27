@@ -4233,23 +4233,35 @@ internal static partial class DeviceOrchestrator
         try
         {
             string[] ourDlls = { "HIDMaestro.dll", "HMXInput.dll", "HIDMaestroCompanion.dll" };
+            var hosts = new List<Process>();
             foreach (var wudf in Process.GetProcessesByName("WUDFHost"))
             {
                 try
                 {
-                    bool hostsOurs = false;
                     foreach (ProcessModule mod in wudf.Modules)
                     {
                         if (ourDlls.Any(d => mod.ModuleName.Equals(d, StringComparison.OrdinalIgnoreCase)))
-                        { hostsOurs = true; break; }
+                        { hosts.Add(wudf); break; }
                     }
-                    if (hostsOurs)
-                        wudf.WaitForExit(TimeoutScale.Apply(10000));
                 }
                 catch { }
             }
+            WaitWithinOneLimit(hosts.Select(h => (Func<int, bool>)h.WaitForExit), TimeoutScale.Apply(10000), () => Environment.TickCount64);
         }
         catch { }
+    }
+
+    /// <summary>Makes each of <paramref name="waits"/> in turn, and gives
+    /// all of them together <paramref name="limitMs"/> on
+    /// <paramref name="clock"/>. A driver host stays for as long as a
+    /// program has its removed device open. Through 2.4.3 each such host had
+    /// the whole limit after the one before it, and three of them held an
+    /// install for 30 seconds.</summary>
+    internal static void WaitWithinOneLimit(IEnumerable<Func<int, bool>> waits, int limitMs, Func<long> clock)
+    {
+        long end = clock() + limitMs;
+        foreach (var wait in waits)
+            try { wait((int)Math.Max(0, end - clock())); } catch { }
     }
 
     /// <summary>Terminate WUDFHost instances that are hosting ONLY our

@@ -550,6 +550,7 @@ internal static class HeldRemoval
         RestartWaitChecks(check);
         LeftInPlaceChecks(check);
         FullRemovalEndChecks(check);
+        HostWaitChecks(check);
         RequestChecks(check);
     }
 
@@ -689,6 +690,43 @@ internal static class HeldRemoval
                     missed.Add($@"{root}\{device}");
         check("the uninstaller's walk removes every device id the census counts as HIDMaestro's alone, under ROOT and SWD",
               missed.Count == 0, missed.Count == 0 ? "every one" : "not removed: " + string.Join(", ", missed));
+    }
+
+    /// <summary>The wait for the driver hosts before a package goes
+    /// (DeviceOrchestrator.WaitWithinOneLimit), on a clock of the check's
+    /// own. Each host is the time it exits at, or never.</summary>
+    static void HostWaitChecks(Action<string, bool, string> check)
+    {
+        const long Never = long.MaxValue;
+        (long Took, List<int> Asked, int Gone) Wait(params long[] exits)
+        {
+            long now = 5000;
+            int gone = 0;
+            var asked = new List<int>();
+            DeviceOrchestrator.WaitWithinOneLimit(exits.Select(exit => (Func<int, bool>)(ms =>
+            {
+                asked.Add(ms);
+                bool goes = exit != Never && 5000 + exit <= now + ms;
+                now = goes ? Math.Max(now, 5000 + exit) : now + ms;
+                if (goes) gone++;
+                return goes;
+            })), 10000, () => now);
+            return (now - 5000, asked, gone);
+        }
+        string Told((long Took, List<int> Asked, int Gone) w) => $"{w.Took} ms, waits of {string.Join(", ", w.Asked)}, {w.Gone} gone";
+
+        var stay = Wait(Never, Never, Never);
+        check("three driver hosts that stay -> one limit of 10 s for all of them, where 2.4.3 waited 30 s",
+              stay.Took == 10000 && stay.Asked.SequenceEqual(new[] { 10000, 0, 0 }) && stay.Gone == 0, Told(stay));
+        var mixed = Wait(4000, Never, 9000);
+        check("driver hosts that exit after 4 s and 9 s beside one that stays -> 10 s in all, and both are seen gone",
+              mixed.Took == 10000 && mixed.Gone == 2, Told(mixed));
+        var all = Wait(300, 200, 100);
+        check("driver hosts that all exit -> the wait ends with the last of them",
+              all.Took == 300 && all.Gone == 3, Told(all));
+        int after = 0;
+        DeviceOrchestrator.WaitWithinOneLimit(new Func<int, bool>[] { _ => throw new InvalidOperationException(), _ => { after++; return true; } }, 10000, () => 0);
+        check("a driver host that cannot be waited for -> the next one still is", after == 1, $"{after}");
     }
 
     /// <summary>A census of <paramref name="present"/> devnodes, none with
