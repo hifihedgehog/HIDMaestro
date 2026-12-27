@@ -608,7 +608,7 @@
     "triggerEffects": {
       "type": "object",
       "additionalProperties": false,
-      "description": "The effects this output report puts on the pad's triggers, which the input report's trigger-effect fields report back. The SDK keeps each trigger's last effect and works out the status from it and the pull, for each report built from a state. A raw report keeps the bytes its program wrote.",
+      "description": "The effects this output report puts on the pad's triggers, which the input report's trigger-effect fields report back. The SDK keeps each trigger's last effect and works out the status from it and the pull, for each report built from a state. A raw frame of a report without a crc32-le field that leaves every byte of the trigger-effect fields at zero gets them filled in the same way, from the pull in its own trigger bytes. Any other raw frame keeps the bytes its program wrote.",
       "properties": {
         "right": {
           "$ref": "#/$defs/triggerEffectBlock"

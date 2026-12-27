@@ -565,16 +565,8 @@ internal static class VendorBlobCodec
                     break;
                 }
                 case VendorBlobProgram.FieldOp.TriggerEffect:
-                {
-                    // Four bits of TriggerEffects.Next, the ones its semantic
-                    // names, over the field's bits. The byte's other bits
-                    // stay.
-                    if (f.B < 0 || (uint)f.B >= (uint)buffer.Length) break;
-                    int nibble = effects >> 4 * (f.Source - VendorBlobProgram.SrcOp.RightTriggerStatus) & 0xF;
-                    int mask = ((1 << (f.BitHi - f.BitLo + 1)) - 1) << f.BitLo;
-                    buffer[f.B] = (byte)((buffer[f.B] & ~mask) | ((nibble << f.BitLo) & mask));
+                    WriteTriggerEffect(in f, effects, buffer);
                     break;
-                }
                 case VendorBlobProgram.FieldOp.HatOctant:
                 {
                     // HMHat values 1..8 (N..NW) map to descriptor 0..7;
@@ -1039,6 +1031,29 @@ internal static class VendorBlobCodec
             crcChecked = true;
         }
         return true;
+    }
+
+    /// <summary>Writes a <c>trigger-effect</c> field: four bits of
+    /// <see cref="TriggerEffects.Next"/>, the ones its semantic names, over
+    /// the field's bits. The byte's other bits stay.</summary>
+    internal static void WriteTriggerEffect(in VendorBlobProgram.CompiledField f, int effects, Span<byte> report)
+    {
+        if (f.B < 0 || (uint)f.B >= (uint)report.Length) return;
+        int nibble = effects >> 4 * (f.Source - VendorBlobProgram.SrcOp.RightTriggerStatus) & 0xF;
+        int mask = ((1 << (f.BitHi - f.BitLo + 1)) - 1) << f.BitLo;
+        report[f.B] = (byte)((report[f.B] & ~mask) | ((nibble << f.BitLo) & mask));
+    }
+
+    /// <summary>The pull a finished report holds in a trigger field, 0
+    /// released and 1 full, which encodes to the same counts
+    /// again.</summary>
+    internal static float ReadTrigger(in VendorBlobProgram.CompiledField f, ReadOnlySpan<byte> report)
+    {
+        int width = f.Op == VendorBlobProgram.FieldOp.U16Trigger ? 2 : 1;
+        if (f.B < 0 || f.B + width > report.Length || f.Max == f.Min) return 0f;
+        int count = width == 2 ? report[f.B] | report[f.B + 1] << 8 : report[f.B];
+        double pull = (count - f.Min) / (double)(f.Max - f.Min);
+        return (float)(f.Invert ? 1 - pull : pull);
     }
 
     /// <summary>Where a carrier's state packet holds its data. False for a

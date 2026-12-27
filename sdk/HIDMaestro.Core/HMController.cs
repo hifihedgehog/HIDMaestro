@@ -447,6 +447,11 @@ public sealed partial class HMController : IDisposable
     // an idle repeat included. Null for a profile whose reports do not.
     private readonly Internal.TriggerEffects? _triggerEffects;
 
+    // The same for a raw frame that leaves that part of its report at zero.
+    // Null for a profile whose reports have none, or end in a CRC the
+    // program computes.
+    private readonly Internal.RawTriggerStatus? _rawTriggerStatus;
+
     // v1.3.5: vendor-blob output encoder state. Allocated lazily on the
     // first EncodeOutput call so consumers that never call it (input-only
     // virtuals, output-via-OutputReceived consumers) skip the dictionary
@@ -1001,6 +1006,7 @@ public sealed partial class HMController : IDisposable
             _extEncoderState = new VendorBlobCodec.EncoderState();
             if (VendorBlobProgram.Get(_extSpec).ReportsEffects)
                 _extEncoderState.Effects = _triggerEffects = Internal.TriggerEffects.For(presented.Inner.ExtendedOutputReport);
+            _rawTriggerStatus = Internal.RawTriggerStatus.For(_extSpec, _triggerEffects);
             _extendedModeArmed = alwaysArmed;
         }
 
@@ -1872,6 +1878,13 @@ public sealed partial class HMController : IDisposable
     /// <para>For profiles with no Report ID (e.g. Xbox 360 Wired), pass the
     /// full report as-is.</para>
     ///
+    /// <para>A DualSense's USB report also tells the host what its adaptive
+    /// triggers do. A frame of a report without a checksum that leaves all of
+    /// that at zero, as no real pad does, gets it filled in from the effect
+    /// the host last set and the pull in the frame's own trigger bytes. Any
+    /// other frame keeps the bytes the program wrote, and
+    /// <paramref name="report"/> itself is never written to.</para>
+    ///
     /// <para>On an Xbox controller, XInput, Windows.Gaming.Input and
     /// GameInput get what the frame's own fields say: its sticks, triggers,
     /// D-pad and buttons. A button the HID report has no place for, such as
@@ -2054,7 +2067,9 @@ public sealed partial class HMController : IDisposable
     /// guaranteed regardless of profile (issue #58).</para>
     ///
     /// <para>A device that builds its own reports takes it as its state
-    /// block, as <see cref="SubmitRawReport"/> does.</para>
+    /// block, as <see cref="SubmitRawReport"/> does. A frame that leaves a
+    /// DualSense's trigger status at zero has it filled in as
+    /// <see cref="SubmitRawReport"/> says.</para>
     ///
     /// <para>On a profile that reports on its own clock the frame goes out
     /// on the clock's next tick, as <see cref="SubmitRawReport"/>
@@ -2529,7 +2544,9 @@ public sealed partial class HMController : IDisposable
     }
 
     /// <summary>Keep a raw consumer's frame for the idle pump, which repeats
-    /// it through the same path, byte for byte. Called under
+    /// it through the same path, byte for byte. The frame kept is the
+    /// consumer's own, so a trigger status it left out is filled in anew for
+    /// each repeat. Called under
     /// <see cref="_submitLock"/> once the frame has gone out, or in its
     /// place on a profile that reports on its own clock, whose next tick
     /// sends it. That clock keeps its grid, so the frame's time is not
@@ -2563,6 +2580,14 @@ public sealed partial class HMController : IDisposable
     private void SubmitRawExtendedReportCore(ReadOnlySpan<byte> report)
     {
         if (_host != null) AwaitHostReply();
+        // The span is the caller's, so the trigger status goes into a copy.
+        if (_rawTriggerStatus is { } triggers && triggers.LeftOut(report))
+        {
+            var filled = _rawReportBuffer.AsSpan(0, report.Length);
+            report.CopyTo(filled);
+            triggers.Fill(filled);
+            report = filled;
+        }
         // Straight from the caller's span: the section's copy is the only one.
         SharedMemoryIO.WriteInputFrame(
             _inputView, _inputEvent, ref _inputSeqNo,
@@ -2575,7 +2600,9 @@ public sealed partial class HMController : IDisposable
 
     /// <summary>Emit through the extended path, prepending the declared
     /// report id when the caller passed a data-only frame. Shared by the raw
-    /// path so both conventions land on the same wire bytes.</summary>
+    /// path so both conventions land on the same wire bytes.
+    /// <paramref name="buffer"/> is the controller's own copy of the
+    /// frame.</summary>
     private void EmitExtendedFrame(byte[] buffer, int length)
     {
         int declaredSize = _extSpec!.Size;
@@ -2590,6 +2617,8 @@ public sealed partial class HMController : IDisposable
             buffer[0] = rid;
             emitLen = length + 1;
         }
+        if (_rawTriggerStatus is { } triggers && triggers.LeftOut(new ReadOnlySpan<byte>(buffer, 0, emitLen)))
+            triggers.Fill(buffer.AsSpan(0, emitLen));
 
         SharedMemoryIO.WriteInputFrame(
             _inputView, _inputEvent, ref _inputSeqNo,
@@ -2643,7 +2672,8 @@ public sealed partial class HMController : IDisposable
     /// timestamps rule "advance", the repeat's sensor timestamp moves on by
     /// the time since the consumer's frame, as a real device stamps every
     /// report. A raw frame is the consumer's own bytes and is repeated as
-    /// they are.
+    /// they are, through the path that sent it, so a trigger status the SDK
+    /// fills in is the one at the time of the repeat.
     ///
     /// <para>One idle repeat of the consumer's last frame, under the same
     /// lock every submit path takes. The clock read the last frame's time

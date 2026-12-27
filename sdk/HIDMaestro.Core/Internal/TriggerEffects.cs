@@ -247,3 +247,75 @@ internal sealed class TriggerEffects
         return status | (effect >> ReportsShift & 0xF) << 4;
     }
 }
+
+/// <summary>The trigger status of the raw frames a program builds itself. No
+/// pad that reports its triggers' effects sends zero in every byte of it, so
+/// a frame that does comes from a program with no status to give. It gets
+/// what a report built from a state holds there: the resting values, the
+/// effect the host last set, and its status at the pull the frame itself
+/// carries. A frame with any other value there is the program's own, and so
+/// is one of a report with a CRC, which the program computed over the bytes
+/// it wrote.</summary>
+internal sealed class RawTriggerStatus
+{
+    private readonly TriggerEffects? _effects;
+    private readonly VendorBlobProgram.CompiledField[] _status, _pulls;
+    private readonly int[] _bytes;
+    private readonly byte[] _rest;
+    private readonly byte _reportId;
+    private readonly int _size;
+
+    /// <summary>The status of raw frames of <paramref name="spec"/>'s
+    /// report, or null when the report has none or carries a CRC.</summary>
+    public static RawTriggerStatus? For(ExtendedReportSpec spec, TriggerEffects? effects)
+    {
+        var program = VendorBlobProgram.Get(spec);
+        if (!program.ReportsEffects || spec.Size > SharedMemoryIO.DATA_CAPACITY
+            || Array.Exists(program.Fields, f => f.Op == VendorBlobProgram.FieldOp.Crc32)) return null;
+        return new RawTriggerStatus(spec, program.Fields, effects);
+    }
+
+    private RawTriggerStatus(ExtendedReportSpec spec, VendorBlobProgram.CompiledField[] fields, TriggerEffects? effects)
+    {
+        _effects = effects;
+        _reportId = spec.ReportIdByte;
+        _size = spec.Size;
+        _status = Array.FindAll(fields, f => f.Op == VendorBlobProgram.FieldOp.TriggerEffect && f.B >= 0 && f.B < spec.Size);
+        _pulls = Array.FindAll(fields, f => f.Op is VendorBlobProgram.FieldOp.U8Trigger or VendorBlobProgram.FieldOp.U16Trigger);
+        var bytes = new SortedSet<int>();
+        foreach (var f in _status) bytes.Add(f.B);
+        _bytes = new int[bytes.Count];
+        bytes.CopyTo(_bytes);
+        // What the bytes hold with no effect set, from the codec itself: the
+        // fields that share them, such as a stop location, are in it.
+        var idle = new byte[spec.Size];
+        var state = new HMGamepadState();
+        VendorBlobCodec.EncodeInput(spec, in state, 0.5f, 0.5f, 0.5f, 0.5f, 0f, 0f, idle, new VendorBlobCodec.EncoderState());
+        _rest = Array.ConvertAll(_bytes, b => idle[b]);
+    }
+
+    /// <summary>Whether <paramref name="frame"/> is the whole report, its ID
+    /// first, with zero in every byte of the trigger status.</summary>
+    public bool LeftOut(ReadOnlySpan<byte> frame)
+    {
+        if (frame.Length != _size || frame[0] != _reportId) return false;
+        foreach (int b in _bytes)
+            if (frame[b] != 0) return false;
+        return true;
+    }
+
+    /// <summary>Writes the status into a frame that left it out. Called
+    /// under the submit lock, as the encoder is.</summary>
+    public void Fill(Span<byte> frame)
+    {
+        float left = 0f, right = 0f;
+        foreach (ref readonly var f in _pulls.AsSpan())
+        {
+            if (f.Source == VendorBlobProgram.SrcOp.LeftTrigger) left = VendorBlobCodec.ReadTrigger(in f, frame);
+            else if (f.Source == VendorBlobProgram.SrcOp.RightTrigger) right = VendorBlobCodec.ReadTrigger(in f, frame);
+        }
+        int effects = _effects?.Next(left, right) ?? 0;
+        for (int i = 0; i < _bytes.Length; i++) frame[_bytes[i]] = _rest[i];
+        foreach (ref readonly var f in _status.AsSpan()) VendorBlobCodec.WriteTriggerEffect(in f, effects, frame);
+    }
+}
