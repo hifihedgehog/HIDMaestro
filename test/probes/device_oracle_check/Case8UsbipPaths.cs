@@ -820,6 +820,7 @@ internal sealed class Case8UsbipPaths : IOracleCase
             Set("_outputView", ring);
             Set("_inputWaitEvent", ev);
             Set("_lifetimeLock", new object());
+            Set("_plugGate", new object());
             Set("_publishLock", new object());
             Set("_hidLock", new object());
             Set("_portLock", new object());

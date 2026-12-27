@@ -1282,6 +1282,7 @@ internal static partial class Program
         {
             var dev = (UsbipEmulatedDevice)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(t);
             t.GetField("_lifetimeLock", Private)!.SetValue(dev, new object());
+            t.GetField("_plugGate", Private)!.SetValue(dev, new object());
             t.GetField("_publishLock", Private)!.SetValue(dev, new object());
             IntPtr ev = CreateEventW(IntPtr.Zero, false, false, null);
             // A second handle to the event, kept by the probe. Once the pump

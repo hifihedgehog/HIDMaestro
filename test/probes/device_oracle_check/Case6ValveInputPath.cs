@@ -364,6 +364,7 @@ internal sealed class Case6ValveInputPath : IOracleCase
             Set("_outputView", ring);
             Set("_inputWaitEvent", ev);
             Set("_lifetimeLock", new object());
+            Set("_plugGate", new object());
             Set("_publishLock", new object());
             Set("_hidLock", new object());
             Set("_frameQueue", Activator.CreateInstance(t.GetField("_frameQueue", Instance)!.FieldType));
