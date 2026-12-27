@@ -5,7 +5,7 @@
 // letter is held. It takes a mouse in the computer's own container for a
 // built-in one, so a virtual mouse made there loses clicks while the user
 // types. HIDMaestro makes a mouse in a container of its own, as it does
-// every device but a digitizer and an Xbox 360 pad.
+// every device but a digitizer.
 //
 //   - The parent and the HID child of a mouse are in a container that is not
 //     the computer's (DEVPKEY_Device_InLocalMachineContainer), on UMDF2 the
@@ -99,8 +99,8 @@ internal static class TypingGuard
 
     /// <summary>The parents of one identity as a mouse, a game controller, a
     /// Bluetooth mouse, an XInput controller and the first mouse again. They
-    /// share a token and a ParentIdPrefix, the XInput controller's under
-    /// ROOT and the others under SWD.</summary>
+    /// share a token and a ParentIdPrefix, all under SWD, the XInput
+    /// controller's below its XUSB companion.</summary>
     static void OneSlot(HMContext ctx, Action<string, bool, string> check)
     {
         var problems = new List<string>();
@@ -113,7 +113,7 @@ internal static class TypingGuard
             ("logitech-g502-hero", @"SWD\VID_046D&PID_C08B\"),
             ("dualshock-4-v2", @"SWD\VID_054C&PID_09CC\"),
             ("microsoft-sculpt-touch-mouse", @"SWD\{00001124-0000-1000-8000-00805f9b34fb}_VID&0002045e_PID&077c\"),
-            ("xbox-360-wired", @"ROOT\VID_045E&PID_028E&IG_00\"),
+            ("xbox-360-wired", @"SWD\VID_045E&PID_028E&REV_0114&IG_00\"),
             ("logitech-g502-hero", @"SWD\VID_046D&PID_C08B\"),
         })
         {
@@ -121,7 +121,7 @@ internal static class TypingGuard
             parents.Add(c.InstanceId!);
             if (!c.InstanceId!.StartsWith(under, StringComparison.OrdinalIgnoreCase)) problems.Add($"{id} is at {c.InstanceId}");
             if (DeviceManager.GetHidChildId(c.InstanceId) == null) problems.Add($"{id} has no HID child");
-            if (under.StartsWith("SWD", StringComparison.Ordinal) && InComputerContainer(c) is string where) problems.Add($"{where} is in the computer's own container");
+            if (InComputerContainer(c) is string where) problems.Add($"{where} is in the computer's own container");
             problems.AddRange(Present(but: c.InstanceId).Select(p => $"{p} is still present beside {id}"));
         }
         problems.AddRange(Present().Select(p => $"{p} is still present at the end"));

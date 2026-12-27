@@ -1,6 +1,6 @@
 ﻿// Issue #9 reproducer: create xbox-360-wired virtual, dispose it, scan
-// HID enumerator for orphan HID children whose parent ROOT\ device no
-// longer exists. Exits 0 if no orphans; exits 1 if any orphan found.
+// HID enumerator for orphan HID children whose parent device no longer
+// exists. Exits 0 if no orphans; exits 1 if any orphan found.
 //
 // Only the HID children this run's controller brought are judged: those
 // live after the create that were not live before it. A real pad or

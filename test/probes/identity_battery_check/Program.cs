@@ -32,10 +32,10 @@
 // its paths have its own VID and PID).
 //
 // Families: xbox-series-xs-bt (xinputhid, SWD parent), xbox-360-wired
-// (ROOT main plus SWD XUSB companion), dualsense (plain HID, SWD parent), a
-// generic plain-HID pad built with HMProfileBuilder at CAFE:0001 with a
-// PID FFB block on a Joystick collection (the PadForge Extended shape with
-// force feedback on), and dualsense-composite (USB/IP).
+// (an XUSB companion with the SWD parent below it), dualsense (plain HID,
+// SWD parent), a generic plain-HID pad built with HMProfileBuilder at
+// CAFE:0001 with a PID FFB block on a Joystick collection (the PadForge
+// Extended shape with force feedback on), and dualsense-composite (USB/IP).
 //
 // Exit 0 PASS, 1 FAIL, 2 environment (not elevated).
 
@@ -85,7 +85,7 @@ internal static class Program
     static readonly Family[] Families =
     {
         new("xbox-series-xs-bt",  "xinputhid (SWD parent, xinputhid.sys on it)", Xbox: true,  Usbip: false, HidInput: false, 0, 0),
-        new("xbox-360-wired",     "XUSB companion (ROOT main + SWD companion)",         Xbox: true,  Usbip: false, HidInput: false, 0, 0),
+        new("xbox-360-wired",     "XUSB companion with the SWD parent below it",         Xbox: true,  Usbip: false, HidInput: false, 0, 0),
         new("dualsense",          "plain HID (SWD parent, Sony UMDF2)",                 Xbox: false, Usbip: false, HidInput: true,  0x02, 48),
         new("identity-generic",   "plain HID generic (HMProfileBuilder, CAFE:0001)",   Xbox: false, Usbip: false, HidInput: true,  0x1C, 0),
         new("dualsense-composite","USB/IP composite persona",                          Xbox: false, Usbip: true,  HidInput: true,  0x02, 48),
