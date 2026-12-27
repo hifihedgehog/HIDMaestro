@@ -193,23 +193,28 @@ internal sealed class PresentationPlan
         // model line it matches (root\VID_045E&PID_0719&XI_00 for the
         // wireless pad behind its 02A1 HID child).
         string[] companionHw = Array.Empty<string>(), companionCompat = Array.Empty<string>();
-        // The version number of the pad's USB device, which XInput reads
-        // from the companion's answers and GameInput from its hardware IDs.
+        // The pad's version number, which XInput reads from the companion's
+        // answers.
         string companionRev = "";
         if (companion)
         {
             string infoVid = vid, infoPid = pid;
+            companionRev = $"&REV_{XusbAnswers.RevisionOf(xi.Spec) ?? 0x0100:X4}";
+            // The version number of the USB device, which GameInput reads
+            // from the first hardware ID. A wireless pad's USB device is the
+            // receiver.
+            string deviceRev = companionRev;
             if (xi.Spec!.Information is { } info)
             {
                 infoVid = $"{XInputPresentation.ParseId(info.Vid!, "$.xinput.information.vid"):X4}";
                 infoPid = $"{XInputPresentation.ParseId(info.Pid!, "$.xinput.information.pid"):X4}";
+                if (Usbip.XusbFunction.ReceiverVersion(profile) is { } receiver) deviceRev = $"&REV_{receiver:X4}";
             }
-            companionRev = $"&REV_{XusbAnswers.RevisionOf(xi.Spec) ?? 0x0100:X4}";
             // The last two are for a package before 2.4.4, which has no
             // section for a pad's own companion.
             companionHw = new[]
             {
-                $"root\\VID_{infoVid}&PID_{infoPid}{companionRev}&XI_00", XusbPadHardwareId,
+                $"root\\VID_{infoVid}&PID_{infoPid}{deviceRev}&XI_00", XusbPadHardwareId,
                 $"root\\VID_{infoVid}&PID_{infoPid}&XI_00", "root\\HIDMaestroXUSB",
             };
             companionCompat = new[] { "USB\\MS_COMP_XUSB10", "USB\\Class_FF&SubClass_5D&Prot_01", "USB\\Class_FF&SubClass_5D", "USB\\Class_FF" };
