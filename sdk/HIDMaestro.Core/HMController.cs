@@ -3128,7 +3128,16 @@ public sealed partial class HMController : IDisposable
     /// it does not wait for the output reader that runs the handler. Once
     /// the handler returns, the reader raises the rest of that packet's
     /// events on the disposed controller, then ends without reading another
-    /// packet.</summary>
+    /// packet.
+    ///
+    /// <para>Called on a thread that owns a window, it removes the device on
+    /// another thread and answers messages sent to the thread's windows
+    /// until that has ended. Windows sends one to a window that registered a
+    /// handle to the device with RegisterDeviceNotification, and waits for
+    /// its answer before it removes a device it asks about. Posted messages,
+    /// input, timers and paints stay in the queue. A Dispose the window
+    /// procedure calls meanwhile returns at once, and its device is gone
+    /// when the first call returns.</para></summary>
     public void Dispose()
     {
         if (_disposed) return;
@@ -3142,7 +3151,10 @@ public sealed partial class HMController : IDisposable
             lock (_pidStateLock) _disposed = true;
         }
         StopThreads();
-        _context.OnControllerDisposing(this);
+        // On this controller's own event thread in place: the teardown skips
+        // its wait for the thread it runs on.
+        if (RunsOnCurrentThread) _context.OnControllerDisposing(this);
+        else Internal.WindowThread.Run(() => _context.OnControllerDisposing(this), mayFollow: true);
     }
 
     /// <summary>Marks the controller disposed and ends every thread it

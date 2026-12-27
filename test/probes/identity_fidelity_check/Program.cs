@@ -715,13 +715,18 @@ internal static class Program
                 finally
                 {
                     long at = sw.ElapsedMilliseconds;
-                    // Windows asks the programs that hold a device before it
-                    // removes one, and SDL's window, which this thread owns,
-                    // answers only while this thread pumps SDL's events. A
-                    // dispose on this thread left the question unanswered,
-                    // and the removal of a UMDF2 device SDL had open waited
-                    // ten seconds for it (read 2026-11-20). So the dispose
-                    // runs on another thread while this one pumps.
+                    // SDL closes a pad when a read of it fails, and it reads
+                    // only while this thread pumps SDL's events. A dispose on
+                    // this thread left the pad open, and the removal of a
+                    // UMDF2 device, under ROOT then, took ten seconds (read
+                    // 2026-11-20). That fits a handle nobody closes: Windows
+                    // refuses the query after 5.4 s, and the wait for the
+                    // surprise removal ran out its 5 s, 10.6 s with such a
+                    // holder on 2026-12-26. SDL registers no handle for a
+                    // removal, so its window was asked nothing. A software
+                    // device's close waits for no handle. The dispose runs
+                    // on another thread while this one pumps, so SDL sees
+                    // the pad go as it does in a program.
                     var gone = System.Threading.Tasks.Task.Run(c.Dispose);
                     while (!gone.Wait(5)) Sdl.Pump();
                     disposeMs = sw.ElapsedMilliseconds - at;

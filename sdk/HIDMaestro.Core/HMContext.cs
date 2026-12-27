@@ -360,7 +360,9 @@ public sealed class HMContext : IDisposable
     /// mode do not. On a machine that holds no HIDMaestro driver it is thrown
     /// before anything changes. <see cref="MachineBackend"/> says so without
     /// the exception.</exception>
-    public void InstallDriver()
+    public void InstallDriver() => Internal.WindowThread.Run(InstallDriverCore);
+
+    private void InstallDriverCore()
     {
         ThrowIfDisposed();
         if (InstallBackend == HMBackend.Usbip)
@@ -492,7 +494,10 @@ public sealed class HMContext : IDisposable
     /// keyboard or mouse submit no longer waits for delivery. The device
     /// does not come back. Dispose the controller: until then it keeps its
     /// transport index and its sections.</para></summary>
-    public static void RemoveAllVirtualControllers(HMCleanupScope scope, bool preserveInstall)
+    public static void RemoveAllVirtualControllers(HMCleanupScope scope, bool preserveInstall) =>
+        Internal.WindowThread.Run(() => RemoveScope(scope, preserveInstall));
+
+    private static void RemoveScope(HMCleanupScope scope, bool preserveInstall)
     {
         // Each branch takes the owner claim first, through the removal gate
         // (Uninstall.RemovalGate): RemoveOrphaned does it itself.
@@ -520,7 +525,10 @@ public sealed class HMContext : IDisposable
     /// such as a test harness's end-of-run cleanup. HMContext.Dispose itself
     /// uses an equivalent path internally. Called from a controller's event
     /// handler, it disposes that controller on the handler's own thread, so
-    /// the controller's Dispose does not wait for that thread. An exception
+    /// the controller's Dispose does not wait for that thread. On a thread
+    /// that owns a window every controller of a longer list, and its
+    /// callback, runs on another thread while this one answers messages sent
+    /// to its windows. An exception
     /// <paramref name="perControllerCallback"/> throws stops nothing: every
     /// controller is disposed and the orphan sweep runs, and then the
     /// exceptions come out as one <see cref="AggregateException"/> holding
@@ -545,22 +553,29 @@ public sealed class HMContext : IDisposable
         // Parallel.ForEach starts no new iteration once one has thrown, which
         // would leave the controllers after it undisposed.
         var failures = new System.Collections.Concurrent.ConcurrentQueue<Exception>();
-        _batchDisposing = true;
-        try
+        void DisposeAll()
         {
-            DisposeConcurrently(arr, c =>
+            _batchDisposing = true;
+            try
             {
-                var sw = System.Diagnostics.Stopwatch.StartNew();
-                try { c.Dispose(); } catch { }
-                try { perControllerCallback?.Invoke(c, sw.ElapsedMilliseconds); }
-                catch (Exception ex) { failures.Enqueue(ex); }
-            });
+                DisposeConcurrently(arr, c =>
+                {
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    try { c.Dispose(); } catch { }
+                    try { perControllerCallback?.Invoke(c, sw.ElapsedMilliseconds); }
+                    catch (Exception ex) { failures.Enqueue(ex); }
+                });
+            }
+            finally
+            {
+                _batchDisposing = false;
+                Internal.DeviceOrchestrator.RemoveOrphanHidChildrenBatch();
+            }
         }
-        finally
-        {
-            _batchDisposing = false;
-            Internal.DeviceOrchestrator.RemoveOrphanHidChildrenBatch();
-        }
+        // A controller's own event thread disposes that controller itself
+        // (DisposeConcurrently), window or not.
+        if (Array.Exists(arr, c => c.RunsOnCurrentThread)) DisposeAll();
+        else Internal.WindowThread.Run(DisposeAll);
         if (!failures.IsEmpty) throw new AggregateException(failures);
     }
 
@@ -1437,6 +1452,10 @@ public sealed class HMContext : IDisposable
     /// <para>Called from a controller's event handler, it disposes that
     /// controller on the handler's own thread, so the controller's Dispose
     /// does not wait for that thread.</para>
+    ///
+    /// <para>Called on a thread that owns a window, it answers messages sent
+    /// to the thread's windows while it waits, as
+    /// <see cref="HMController.Dispose"/> does.</para>
     /// </summary>
     public void Dispose()
     {
@@ -1455,22 +1474,29 @@ public sealed class HMContext : IDisposable
             try { toDispose[0].Dispose(); } catch { /* swallow during shutdown */ }
             return;
         }
-        _batchDisposing = true;
-        try
+        // Keys go up here, before a dispose a window procedure called waits
+        // its turn behind the call it interrupted (WindowThread.Run).
+        HMController.ReleaseAll(toDispose);
+        void DisposeAll()
         {
-            HMController.ReleaseAll(toDispose);
-            DisposeConcurrently(toDispose, c =>
+            _batchDisposing = true;
+            try
             {
-                try { c.Dispose(); } catch { /* swallow during shutdown */ }
-            });
+                DisposeConcurrently(toDispose, c =>
+                {
+                    try { c.Dispose(); } catch { /* swallow during shutdown */ }
+                });
+            }
+            finally
+            {
+                _batchDisposing = false;
+            }
+            // Run the system-wide HID orphan sweep ONCE after all per-controller
+            // teardowns complete. This avoids N concurrent system-wide HID
+            // enumerations during the parallel batch.
+            Internal.DeviceOrchestrator.RemoveOrphanHidChildrenBatch();
         }
-        finally
-        {
-            _batchDisposing = false;
-        }
-        // Run the system-wide HID orphan sweep ONCE after all per-controller
-        // teardowns complete. This avoids N concurrent system-wide HID
-        // enumerations during the parallel batch.
-        Internal.DeviceOrchestrator.RemoveOrphanHidChildrenBatch();
+        if (Array.Exists(toDispose, c => c.RunsOnCurrentThread)) DisposeAll();
+        else Internal.WindowThread.Run(DisposeAll, mayFollow: true);
     }
 }

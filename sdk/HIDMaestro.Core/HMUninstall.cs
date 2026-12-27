@@ -42,8 +42,10 @@ public static class HMUninstall
 
     /// <summary>Remove HIDMaestro from the machine, or, while another
     /// program that embeds HIDMaestro runs, change nothing and return
-    /// <see cref="HMUninstallStatus.Blocked"/> with the programs listed. Runs
-    /// on the calling thread to its end, which takes seconds to minutes.
+    /// <see cref="HMUninstallStatus.Blocked"/> with the programs listed.
+    /// Returns once it has ended, which takes seconds to minutes. On a thread
+    /// that owns a window it answers messages sent to the thread's windows
+    /// meanwhile, and nothing else.
     /// Requires administrator rights.
     ///
     /// <para>A program on HIDMaestro 2.0.1 or later that starts during the
@@ -66,8 +68,12 @@ public static class HMUninstall
     /// again. The machine is never restarted.</para></summary>
     /// <exception cref="UnauthorizedAccessException">The process is not
     /// elevated.</exception>
-    public static HMUninstallReport Run(HMUninstallOptions? options = null) =>
-        Uninstaller.Run(options ?? new HMUninstallOptions());
+    public static HMUninstallReport Run(HMUninstallOptions? options = null)
+    {
+        HMUninstallReport? report = null;
+        Internal.WindowThread.Run(() => report = Uninstaller.Run(options ?? new HMUninstallOptions()));
+        return report!;
+    }
 }
 
 /// <summary>Options for <see cref="HMUninstall"/>.</summary>

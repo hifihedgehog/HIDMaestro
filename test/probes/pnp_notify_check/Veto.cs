@@ -422,7 +422,7 @@ internal static class Veto
         return list;
     }
 
-    static bool Present(string id) => CM_Locate_DevNodeW(out _, id, 0) == 0;
+    internal static bool Present(string id) => CM_Locate_DevNodeW(out _, id, 0) == 0;
 
     static (bool Present, uint Status, uint Problem) Status(string id)
     {

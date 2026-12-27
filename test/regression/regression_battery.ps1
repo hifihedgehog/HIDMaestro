@@ -3022,6 +3022,8 @@ function Scenario-Json-Parity {
 function Scenario-Pnp-Notify {
     Invoke-Probe -Dir 'pnp_notify_check' -Exe 'PnpNotifyCheck.exe' -Arguments 'offline' -Tag 'offline' `
                  -Message 'the removal test or the registration gate answered before a removal was complete (see probe stdout)'
+    Invoke-Probe -Dir 'pnp_notify_check' -Exe 'PnpNotifyCheck.exe' -Arguments 'window-offline' -Tag 'window-offline' `
+                 -Message 'a removal called on a thread that owns a window left a sent message unanswered, ran a posted one, or deadlocked (see probe stdout)'
     Invoke-Probe -Dir 'swd_bound_check' -Exe 'SwdBoundCheck.exe' -Arguments '0.25' `
                  -Message 'a software device create or remove stopped hmswd.exe before the SDK''s bounds, ran it more than once, or misstated why it failed, a stopped pnputil add passed, or a package delete ran into the cleanup of removed devices (see probe stdout)'
     Invoke-Probe -Dir 'pnp_notify_check' -Exe 'PnpNotifyCheck.exe' `

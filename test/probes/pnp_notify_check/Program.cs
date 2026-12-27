@@ -440,7 +440,7 @@ internal static class Program
         // The offline modes touch no device. Their lines stay out of the
         // diag log a live run on this machine writes (HIDMAESTRO_DIAG=1),
         // which is read once, when DeviceOrchestrator first loads.
-        if (mode is "offline" or "cost") Environment.SetEnvironmentVariable("HIDMAESTRO_DIAG", null);
+        if (mode is "offline" or "cost" or "window-offline") Environment.SetEnvironmentVariable("HIDMAESTRO_DIAG", null);
         // The offline sequences step in unscaled milliseconds against the
         // SDK's own waits, which TimeoutScale also reads once, at type init.
         // A machine's HIDMAESTRO_TIMEOUT_SCALE would stretch those waits and
@@ -450,6 +450,7 @@ internal static class Program
         // "offline" runs the parts at once, each in a process of its own,
         // "offline <part>" one part, and "offline 0" every part in turn.
         if (mode == "offline") return args.Length > 1 ? Offline.Run(int.Parse(args[1])) : Offline.RunInParts();
+        if (mode == "window-offline") return WindowDispose.RunOffline();
         if (mode == "cost") return Cost.Run(args.Length > 1 ? int.Parse(args[1]) : 200);
 
         Console.WriteLine(mode is "measure" or "measure4" ? "=== Dispose timing ===" : "=== PnP notifications reach the SDK's waits ===");
@@ -463,6 +464,7 @@ internal static class Program
         }
 
         if (mode == "veto") return Veto.Run(padAlone: args.Length > 1 && args[1] == "pad");
+        if (mode == "window") return WindowDispose.Run();
         if (mode == "killed") return Killed.Run(args.Length > 1 ? int.Parse(args[1]) : 500);
         if (mode == "once") return Once.Run(args[1..]);
         if (mode == "measure") return Measure.Run(args.Length > 1 ? int.Parse(args[1]) : 30);
