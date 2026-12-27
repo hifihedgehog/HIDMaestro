@@ -1422,25 +1422,17 @@ public sealed class ControllerProfile
         || (string.Equals(Type, "other", StringComparison.OrdinalIgnoreCase)
             && (kbm.HasMouse || kbm.HasKeyboard || kbm.HasTouch || kbm.HasPen));
 
-    /// <summary>Issue #81. Whether this profile's UMDF2 device is made in
-    /// a container of its own: a keyboard or mouse, by type or by an "other"
-    /// profile's descriptor, that has a mouse collection. Windows puts a
-    /// device enumerated under ROOT in the computer's own container, takes a
-    /// mouse there for a built-in pointing device, and drops its left clicks
-    /// for about 0.7 s after a typed letter or Space and for as long as a
-    /// letter is held. The digitizers stay as they are: none was
-    /// measured.</summary>
+    /// <summary>Whether this profile's UMDF2 device is made in a container
+    /// of its own, under a name that carries its IDs, as a USB or Bluetooth
+    /// device is. Windows puts a device enumerated under ROOT in the
+    /// computer's own container. GameInput keeps one entry per container, so
+    /// a program that runs already never sees a pad that arrives there, and
+    /// it reads the IDs from the name of the HID device, which has none under
+    /// ROOT\HIDClass. Windows also takes a mouse there for a built-in
+    /// pointing device and drops its left clicks after a typed letter
+    /// (issue #81). The digitizers stay as they are.</summary>
     [JsonIgnore]
-    internal bool TakesOwnContainer
-    {
-        get
-        {
-            // A game controller never pays for the packer here.
-            if (IsDigitizer || !(IsKeyboardOrMouse || string.Equals(Type, "other", StringComparison.OrdinalIgnoreCase)) || !HasDescriptor)
-                return false;
-            return GetOrBuildKeyboardMousePacker().HasMouse;
-        }
-    }
+    internal bool TakesOwnContainer => HasDescriptor && !IsDigitizer;
 
     /// <summary>The report a keyboard or mouse that gets every report
     /// delivered sends a data-only frame as: its dataReportId, else the
