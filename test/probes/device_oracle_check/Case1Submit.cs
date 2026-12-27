@@ -121,7 +121,7 @@ internal sealed class Case1Submit : IOracleCase
             {
                 Marshal.Copy(new byte[SharedMemoryIO.SHARED_INPUT_SIZE], 0, view, SharedMemoryIO.SHARED_INPUT_SIZE);
                 var c = Create(p, index, view);
-                if (armed) typeof(HMController).GetField("_extendedModeArmed", Instance)!.SetValue(c, true);
+                if (armed) Arm(c);
                 golden.Stream($"submit/{id}{suffix}");
                 golden.Explainer = new FrameExplainer(c);
                 // The inputs this stream's states move, first, so a
@@ -342,19 +342,27 @@ internal sealed class Case1Submit : IOracleCase
 
     /// <summary>The SDK's own controller on the case's section. Through the
     /// private constructor every create path ends in, with an uninitialized
-    /// context, which the constructor only stores.</summary>
-    internal static HMController Create(ControllerProfile p, int index, IntPtr view, IntPtr outputRing = default, UsbipBackendHandle? usbip = null)
+    /// context, which the constructor only stores.
+    /// <paramref name="presented"/> is the form the device has when that is
+    /// not the profile's own.</summary>
+    internal static HMController Create(ControllerProfile p, int index, IntPtr view, IntPtr outputRing = default, UsbipBackendHandle? usbip = null,
+                                        ControllerProfile? presented = null)
     {
         // One controller at a time, also when case 1's subjects record at
         // once.
-        lock (s_create) return CreateOne(p, index, view, outputRing, usbip);
+        lock (s_create) return CreateOne(p, index, view, outputRing, usbip, presented);
     }
+
+    /// <summary>The extended report armed, as a host's request arms
+    /// it.</summary>
+    internal static void Arm(HMController c) =>
+        typeof(HMController).GetField("_extendedModeArmed", Instance)!.SetValue(c, true);
 
     /// <summary>Held while a controller is built (Create) and while a
     /// profile builds what its controller reads (AxesOf).</summary>
     static readonly object s_create = new();
 
-    static HMController CreateOne(ControllerProfile p, int index, IntPtr view, IntPtr outputRing, UsbipBackendHandle? usbip)
+    static HMController CreateOne(ControllerProfile p, int index, IntPtr view, IntPtr outputRing, UsbipBackendHandle? usbip, ControllerProfile? presented)
     {
         // The SDK takes these caches' own locks to read them.
         var inputs = Cache("s_inputViews");
@@ -366,10 +374,11 @@ internal sealed class Case1Submit : IOracleCase
         if (outputRing != IntPtr.Zero) SharedMemoryIO.MarkOutputStart(index);
         var ctor = typeof(HMController).GetConstructor(Instance, new[]
         {
-            typeof(HMContext), typeof(int), typeof(HMProfile), typeof(string), typeof(UsbipBackendHandle), typeof(string),
+            typeof(HMContext), typeof(int), typeof(HMProfile), typeof(string), typeof(UsbipBackendHandle), typeof(string), typeof(HMProfile),
         }) ?? throw new MissingMethodException("HMController's private constructor changed: update case 1.");
         var context = (HMContext)RuntimeHelpers.GetUninitializedObject(typeof(HMContext));
-        var c = (HMController)ctor.Invoke(new object?[] { context, index, new HMProfile(NoIdlePump(p)), null, usbip, null });
+        var profile = new HMProfile(NoIdlePump(p));
+        var c = (HMController)ctor.Invoke(new object?[] { context, index, profile, null, usbip, null, presented == null ? profile : new HMProfile(NoIdlePump(presented)) });
         // The constructor sets _idleThread when it starts an idle pump. One
         // that did is a profile key NoIdlePump does not stop: counted, for
         // the run to fail the case, and stopped so it records nothing more.

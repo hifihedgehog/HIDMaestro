@@ -214,13 +214,18 @@ public sealed class HMProfileBuilder
     /// <para>On the USB/IP backend an Xbox profile presents the pad's own USB
     /// or Bluetooth device, and Windows' driver makes the HID device programs
     /// read (<see cref="HMProfile.FormOn"/>). On the UMDF2 backend the device
-    /// has the copy's descriptor and maps. Where xinputhid sits on its HID
-    /// device, as on a wired Xbox One or Series pad's, XInput reads the pad
-    /// through them, and HID programs are shown that driver's own report
-    /// format. A Bluetooth Xbox pad presents its Bluetooth device there too,
-    /// until a copy has another descriptor, button map or axis map than its
-    /// source: that copy presents its own the same way, and XInput reads it
-    /// as a wired pad.</para>
+    /// has the copy's descriptor and maps, with one exception. The driver
+    /// that gives a wired Xbox One or Series pad and a Bluetooth Xbox pad
+    /// their XInput slot, xinputhid, reads one layout alone: the sticks as 16
+    /// bits from 0 on X, Y, Rx and Ry, the triggers as 0 to 1023 on Z and Rz,
+    /// a hat from 1 to 8, and ten buttons in order. It shows HID programs a
+    /// report format of its own. A copy of such a pad with another layout
+    /// presents its source's, and the states and raw frames a program submits
+    /// are carried over to it.</para>
+    /// <para>A Bluetooth Xbox pad presents its Bluetooth device on the UMDF2
+    /// backend too. A copy with another button map or axis map than its
+    /// source, or another descriptor in that one layout, presents its own
+    /// instead, and XInput reads it as a wired pad.</para>
     /// </summary>
     public HMProfileBuilder Descriptor(byte[] bytes)
     {
@@ -610,10 +615,10 @@ public sealed class HMProfileBuilder
         inner.HidProductString = keepHid ? _hidProductString : null;
         inner.FeatureStubs = _featureStubs == null ? null : CopyOf(_featureStubs);
         inner.ValueSources = _valueSources == null ? null : CopyOf(_valueSources);
-        // The block's descriptor and maps are the source pad's. A copy with
-        // a report format of its own keeps the block for the USB/IP backend
-        // and presents its own on UMDF2.
-        if (inner.BluetoothHid is { } bluetoothHid && ChangesReportFormat()) bluetoothHid.Backend = BluetoothHidSpec.UsbipAlone;
+        // What the UMDF2 backend presents instead of a descriptor xinputhid
+        // cannot read (ControllerProfile.XinputhidForm).
+        inner.CopiedFormat = _copy != null && XInputPresentation.OwnBlock(_copy) is { Via: XInputSpec.ViaXinputhid }
+            ? _copy.FormatForXinputhid() : null;
         inner.SourceFile = null;
         inner.MarkBuiltInCode(true);
         StampDeviceDescriptor(inner, _vid.Value, _pid.Value);
@@ -621,6 +626,12 @@ public sealed class HMProfileBuilder
         try
         {
             inner.ValidateAtLoad();
+            // The block's descriptor and maps are the source pad's. A copy
+            // with a report format of its own that xinputhid reads keeps the
+            // block for the USB/IP backend and presents its own on UMDF2.
+            if (inner is { BluetoothHid: { } bluetoothHid, HasDescriptor: true } && ChangesReportFormat()
+                && XinputhidLayout.Reads(inner.GetOrBuildReportBuilder()))
+                bluetoothHid.Backend = BluetoothHidSpec.UsbipAlone;
             inner.Registry = _registry ?? ModelRegistry.Catalog;
             inner.OutsideCatalog = true;
             inner.ResolvedCache = ModelRegistry.Resolve(inner, inner.Registry, outsideCatalog: true);

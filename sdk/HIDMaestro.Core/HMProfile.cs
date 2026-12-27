@@ -170,15 +170,18 @@ public sealed class HMProfile
 
     /// <summary>The profile whose descriptor, reports, feature answers and
     /// protocol a controller of this profile presents on
-    /// <paramref name="backend"/>. That is this profile, with two
-    /// exceptions, both for a profile that reaches XInput through xinputhid.
+    /// <paramref name="backend"/>. That is this profile, with three
+    /// exceptions, all for a profile that reaches XInput through xinputhid.
     /// A Bluetooth pad presents the HID device it is over Bluetooth
     /// (<c>bluetoothHid</c> in its file), since 2.4.4 on both backends: that
     /// descriptor, button order and device version under this profile's VID
     /// and PID, which XInput and Windows.Gaming.Input report as a wireless
-    /// pad. A copy with a descriptor or a map of its own
-    /// (<see cref="HMProfileBuilder.Descriptor(byte[])"/>) does so on
-    /// <see cref="HMBackend.Usbip"/> alone.
+    /// pad. A copy with a map of its own, or a descriptor of its own that
+    /// xinputhid reads (<see cref="HMProfileBuilder.Descriptor(byte[])"/>),
+    /// does so on <see cref="HMBackend.Usbip"/> alone.
+    /// On <see cref="HMBackend.Umdf2"/> a profile whose descriptor xinputhid
+    /// cannot read presents the report format of the pad it was copied from,
+    /// or an Xbox One pad's.
     /// On <see cref="HMBackend.Usbip"/> a wired pad presents its GIP
     /// form: the GIP model's device
     /// (<c>profiles/models/gip-gamepad.json</c>) with the identity
@@ -186,7 +189,9 @@ public sealed class HMProfile
     /// frame is its state block. Raw frames
     /// (<see cref="HMController.SubmitRawReport"/>) and
     /// <see cref="HMController.OutputReceived"/> packets follow the profile
-    /// this returns. <see cref="HMController.SubmitState"/> and the
+    /// this returns, and on <see cref="HMBackend.Umdf2"/> a frame in this
+    /// profile's own format is taken as well.
+    /// <see cref="HMController.SubmitState"/> and the
     /// <see cref="HMController.OutputDecoded"/> values the two forms share
     /// read the same on both backends. Pass a controller's
     /// <see cref="HMController.Backend"/>.</summary>
@@ -207,9 +212,8 @@ public sealed class HMProfile
         bool bluetoothHid = Inner.PresentsBluetoothHid;
         if (backend == HMBackend.Umdf2)
         {
-            if (!Inner.PresentsBluetoothHidOnUmdf2) return this;
             if (_umdf2Form is { } own) return own;
-            try { return _umdf2Form = new HMProfile(Inner.BluetoothHidForm()); }
+            try { return Inner.Umdf2Form() is var form && ReferenceEquals(form, Inner) ? this : _umdf2Form = new HMProfile(form); }
             catch (Exception e) when (Internal.ProfileDefects.IsDefect(e))
             {
                 throw Internal.ProfileDefects.ToProfileException(Inner, e);

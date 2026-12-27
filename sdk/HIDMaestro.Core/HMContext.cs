@@ -896,9 +896,12 @@ public sealed class HMContext : IDisposable
         // The profile the device runs: the one asked for, or the form a pad
         // that reaches XInput through xinputhid presents (HMProfile.FormOn).
         var presented = profile;
-        if (resolved == HMBackend.Umdf2 && profile.Inner.PresentsBluetoothHidOnUmdf2)
+        if (resolved == HMBackend.Umdf2)
         {
-            try { presented = new HMProfile(profile.Inner.BluetoothHidForm()); }
+            try
+            {
+                if (profile.Inner.Umdf2Form() is var form && !ReferenceEquals(form, profile.Inner)) presented = new HMProfile(form);
+            }
             catch (Exception e) when (Internal.ProfileDefects.IsDefect(e))
             {
                 throw Internal.ProfileDefects.ToProfileException(profile.Inner, e);
