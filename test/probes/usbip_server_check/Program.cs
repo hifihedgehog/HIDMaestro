@@ -38,9 +38,9 @@
 //     object or ending the process ("teardown" runs these alone)
 //   - Dispose with the input pump waiting for a frame, which Dispose's
 //     signal must wake, over 5 devices ("dispose-wake" runs it alone)
-//   - the release on exit of a keyboard or mouse, from the program's end to
-//     the end of the connection, in Program.ReleaseOnExit.cs ("release" runs
-//     it alone)
+//   - what a program's keyboards and mice hold when it ends, killed, on its
+//     own or on an unhandled exception, up to the end of the connection, in
+//     Program.ReleaseOnExit.cs ("release" runs it alone)
 //
 // Bridges to the SDK's shared-memory contract are exercised end to end:
 // the probe writes input frames exactly as HMController.SubmitState does
@@ -126,10 +126,10 @@ internal static partial class Program
             return s_failures == 0 ? 0 : 1;
         }
 
-        // "release" runs the release on exit alone.
+        // "release" runs the ends of a program with keys down alone.
         if (args.Contains("release"))
         {
-            ReleaseOnExit(ctx);
+            ReleaseOnExit();
             Console.WriteLine($"\n=== {s_total - s_failures}/{s_total} checks passed ===");
             return s_failures == 0 ? 0 : 1;
         }
@@ -171,7 +171,7 @@ internal static partial class Program
         if (!args.Contains("teardown")) ProtocolInputGetReport(ctx, server);
         if (!args.Contains("teardown")) LongIsoUrbs(ctx, server);
         if (!args.Contains("teardown")) Arrivals(ctx, server);
-        if (!args.Contains("teardown")) ReleaseOnExit(ctx);
+        if (!args.Contains("teardown")) ReleaseOnExit();
         Teardown(ctx, server);
         if (!args.Contains("teardown")) DisposeWakesPump(ctx);
 

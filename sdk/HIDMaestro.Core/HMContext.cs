@@ -317,26 +317,6 @@ public sealed class HMContext : IDisposable
         Internal.Usbip.UsbipDriverInstaller.EnsureInstalled(progress);
     }
 
-    /// <summary>Whether the SDK may keep a helper process beside this
-    /// program on the USB/IP backend, true by default. A program that wants
-    /// none sets it to false before its first create.
-    ///
-    /// <para>A USB/IP device lives in the program that made it. A key, a
-    /// button or a finger the program holds when it is killed stays down in
-    /// Windows unless another process lets go of it, and hmswd.exe is that
-    /// process: one for all keyboards, mice, touch devices and pens of the
-    /// program, started with the first and ended with the last. With false
-    /// it is not started, <see cref="HMController.ReleasesOnConsumerExit"/>
-    /// is false on that backend, and what a killed program held stays down
-    /// until it is pressed and released again, as in 2.3.0 to 2.4.3.</para>
-    ///
-    /// <para><see cref="HMController.Dispose"/> and a program that ends
-    /// normally let go of everything either way. The UMDF2 driver does it for
-    /// a killed program itself. The value counts when a controller is
-    /// created: a later change leaves the controllers that exist as they
-    /// are.</para></summary>
-    public static bool AllowReleaseHelper { get; set; } = true;
-
     /// <summary>Install the driver of the context's backend: the context's
     /// own, or <see cref="MachineBackend"/> for <see cref="HMBackend.Auto"/>.
     ///
@@ -1136,7 +1116,6 @@ public sealed class HMContext : IDisposable
                      && handle.Device.Descriptors.HasHidInterface)
                 handle.ResolveRecord(Internal.DeviceOrchestrator.AwaitUsbipFormStart(formId, handle.Device.VhciPort, index,
                     handle.Device.Descriptors.HidCollectionCount, arrived));
-            handle.Device.AwaitRelease();
             var controller = new HMController(this, slot, lease, profile, instanceId: null, handle, lease.Identity.Key, presented);
             try
             {

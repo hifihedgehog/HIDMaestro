@@ -24,16 +24,17 @@
 //      its first byte, with Report ID 5 and with no report IDs.
 //   J. Dispose with a key held sends the key up first. A consumer killed
 //      while holding F24, mouse button 6 and an absolute pointer leaves
-//      F24 and button 6 up and the pointer where it was. On UMDF2 the
-//      driver sends the release frames when the consumer's owner pipe
-//      closes. On USB/IP hmswd.exe, which the SDK started beside the
-//      consumer, sends them, and then the devices leave Raw Input. A child
-//      process of this probe is the consumer. The cleanup that follows
+//      F24 and button 6 up and the pointer where it was, through the
+//      release frames the UMDF2 driver sends when the consumer's owner pipe
+//      closes. On USB/IP the devices go with the consumer's process and no
+//      frame follows: they leave Raw Input and F24 stops repeating. A child
+//      process of this probe is the consumer, and no process stays beside
+//      it on either backend. The cleanup that follows
 //      removes all three of its devices, the keyboard included, which
 //      Windows does not let a program disable. Then a consumer exits with
-//      F24 held and disposes nothing, while a second thread of it goes on
-//      submitting the key: F24 goes up before the SDK's exit handler
-//      removes the keyboard, and stays up.
+//      F24 held and disposes nothing, and another ends on an unhandled
+//      exception, while a second thread of each goes on submitting the key:
+//      F24 goes up before the keyboard goes, and stays up.
 //   K. A left click right after a typed key arrives (issue #81,
 //      TypingGuard.cs): the mouse is in a container of its own. A mouse in
 //      the computer's own container is the control. It runs before J,
@@ -58,6 +59,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -597,7 +599,9 @@ internal static class Program
         {
             // Child of section J: hold F24 until the parent closes this
             // program's input, then exit with nothing disposed and a thread
-            // that still submits the key.
+            // that still submits the key. With --crash it ends on an
+            // unhandled exception instead, on a thread of its own, and opens
+            // no error dialog.
             var b0 = Names();
             var k = ctx.CreateController(Custom(0xF0BC, "HIDMaestro Live Exit Keyboard", "keyboard",
                 new HidDescriptorBuilder().Keyboard()), "kbm-live-exit");
@@ -616,6 +620,12 @@ internal static class Program
             Console.WriteLine($"HELD backend {k.Backend}");
             Console.Out.Flush();
             Console.In.ReadToEnd();
+            if (Environment.GetCommandLineArgs().Contains("--crash"))
+            {
+                SetErrorMode(0x8003);
+                new Thread(() => throw new InvalidOperationException("S70 ends this child on an unhandled exception")).Start();
+                Thread.Sleep(Timeout.Infinite);
+            }
             Environment.Exit(0);
         }
 
@@ -1469,12 +1479,21 @@ internal static class Program
         }
         // On UMDF2 the driver watches the consumer's owner pipe and sends the
         // release frames when it closes. On USB/IP the device runs in the
-        // consumer's process. hmswd.exe holds its connection too, sends the
-        // release frames once the process has ended and closes it, and then
-        // the host controller unplugs the device.
+        // consumer's process and goes with it: the host controller unplugs
+        // it, and nothing is left to send a frame.
         bool usbipChild = line.EndsWith(" backend Usbip");
-        Check(usbipChild ? "hmswd.exe watches the consumer's exit" : "the driver watches the consumer's exit",
-              line.StartsWith("HELD release-on-exit on"), line);
+        Check(usbipChild ? "the device goes with the consumer, so nothing announces a release on exit"
+                         : "the driver watches the consumer's exit",
+              line.StartsWith(usbipChild ? "HELD release-on-exit off" : "HELD release-on-exit on"), line);
+        // hmswd.exe runs inside a create and ends with it, and the cleanup of
+        // earlier devices may still run in the consumer.
+        var beside = ChildProcesses.Of(child);
+        for (var wait = Stopwatch.StartNew(); beside.Count > 0 && wait.ElapsedMilliseconds < HangMs; beside = ChildProcesses.Of(child)) Thread.Sleep(50);
+        // The control: this process has started that one.
+        using var self = Process.GetCurrentProcess();
+        bool sees = ChildProcesses.Of(self).Contains(Path.GetFileName(Environment.ProcessPath!), StringComparer.OrdinalIgnoreCase);
+        Check("no process stays beside a consumer with a keyboard and two mice", sees && beside.Count == 0 && !child.HasExited,
+              child.HasExited ? "the consumer ended" : $"beside it: {(beside.Count == 0 ? "none" : string.Join(", ", beside))}, control {(sees ? "seen" : "NOT seen")}");
         var held = new[] { 0xF0B6, 0xF0B8, 0xF0B9 }.SelectMany(p => PresentedDevices(Tag(0xBEEF, (ushort)p)))
                                                    .Where(id => CM_Locate_DevNodeW(out _, id, 0) == 0).ToList();
         var devs = RawInputSink.Devices();
@@ -1503,51 +1522,53 @@ internal static class Program
         var clock = Stopwatch.StartNew();
         child.Kill();
         child.WaitForExit();
-        // The release frames: F24 up, button 6 up and the pointer where it
-        // was. On USB/IP the three devices then leave. Then 500 ms, ten of
-        // Windows' key repeats, for a key that goes down again or a pointer
-        // that moves after them.
-        // On USB/IP a message made before the device went can reach this
+        // On UMDF2 the driver's release frames: F24 up, button 6 up and the
+        // pointer where it was. On USB/IP the three devices leave with the
+        // consumer and nothing sends a frame: Windows keeps F24 down (measured
+        // with --held-on-kill, 2026-11-18) and its repeat stops with the
+        // device. Then 500 ms, ten of Windows' key repeats, for a key that
+        // goes down again or a pointer that moves after them.
+        // On USB/IP a repeat made before the device went can reach this
         // program's message pump late on a loaded machine. The window for
-        // "nothing once the devices are gone" opens a drain of 250 ms at the
-        // run's timeout scale after Raw Input stops listing them, and a
-        // release that has not come by its end will not come.
+        // "nothing after the kill" opens a drain of 250 ms at the run's
+        // timeout scale after Raw Input stops listing the devices.
         long drainMs = (long)(250 * Scale);
-        long released = -1, gone = -1, quietFrom = long.MaxValue;
+        long released = -1, quietFrom = long.MaxValue;
         while (clock.ElapsedMilliseconds < HangMs)
         {
-            if (released < 0
-                && sink.Keys.Any(k => k.Device == hk && k.VKey == 0x87 && (k.Flags & 1) == 1)
-                && sink.Reports.Any(r => r.Device == hv && Convert.ToHexString(r.Report) == "0200")
-                && sink.Mice.Any(x => x.Device == hp))
-                released = clock.ElapsedMilliseconds;
-            if (usbipChild && gone < 0 && allListedAtKill && !RawInputSink.Devices().Any(d => d.Handle == hk || d.Handle == hv || d.Handle == hp))
+            bool done = usbipChild
+                ? allListedAtKill && !RawInputSink.Devices().Any(d => d.Handle == hk || d.Handle == hv || d.Handle == hp)
+                : sink.Keys.Any(k => k.Device == hk && k.VKey == 0x87 && (k.Flags & 1) == 1)
+                  && sink.Reports.Any(r => r.Device == hv && Convert.ToHexString(r.Report) == "0200")
+                  && sink.Mice.Any(x => x.Device == hp);
+            if (released < 0 && done)
             {
-                gone = clock.ElapsedMilliseconds;
+                released = clock.ElapsedMilliseconds;
                 quietFrom = Stopwatch.GetTimestamp() + drainMs * Stopwatch.Frequency / 1000;
             }
-            if (usbipChild ? gone >= 0 && clock.ElapsedMilliseconds - gone >= drainMs + 500
-                           : released >= 0 && clock.ElapsedMilliseconds - released >= 500) break;
+            if (released >= 0 && clock.ElapsedMilliseconds - released >= (usbipChild ? drainMs : 0) + 500) break;
             Thread.Sleep(20);
         }
         var keys = sink.Keys.Where(k => k.Device == hk && k.VKey == 0x87).ToList();
         int up = keys.FindIndex(k => (k.Flags & 1) == 1);
-        Console.WriteLine($"  held: {repeats} F24 repeats in {heldMs} ms; after the kill: {string.Join(" ", keys.Select(k => (k.Flags & 1) == 1 ? "up" : "down"))}" +
-                          (released >= 0 ? $"; everything let go at {released} ms" : "") + (gone >= 0 ? $"; the devices gone at {gone} ms" : ""));
+        Console.WriteLine($"  held: {repeats} F24 repeats in {heldMs} ms; after the kill: {string.Join(" ", keys.Select(k => (k.Flags & 1) == 1 ? "up" : "down"))}");
         var vendor = sink.Reports.Where(r => r.Device == hv).Select(r => Convert.ToHexString(r.Report)).ToList();
-        Check("F24 goes up when the consumer is killed, and stops repeating",
-              up >= 0 && keys.Skip(up + 1).All(k => (k.Flags & 1) == 1), $"{keys.Count} F24 messages");
-        // A failed run leaves no key down for the programs that come after.
-        if (up < 0) Bench.LetGo(0x87);
-        Check("button 6 goes up (vendor report 2, 0x00)", vendor.Contains("0200"), string.Join(",", vendor));
         if (usbipChild)
         {
-            Check("the three devices, listed at the kill, leave Raw Input after the release", gone >= 0,
-                  !allListedAtKill ? "not all listed at the kill" : gone >= 0 ? $"{gone} ms after the kill" : "still listed");
+            Check("the three devices, listed at the kill, leave Raw Input with the consumer", released >= 0,
+                  !allListedAtKill ? "not all listed at the kill" : released >= 0 ? $"{released} ms after the kill" : "still listed");
             int late = keys.Count(k => k.Ticks > quietFrom) + sink.Reports.Count(r => r.Device == hv && r.Ticks > quietFrom);
             Check("no F24 and no vendor report once the devices are gone",
-                  gone >= 0 && late == 0,
-                  gone < 0 ? "the devices did not go" : $"{late} after the devices went and {drainMs} ms more, {keys.Count} F24 messages since the kill");
+                  released >= 0 && late == 0,
+                  released < 0 ? "the devices did not go" : $"{late} after the devices went and {drainMs} ms more, {keys.Count} F24 messages since the kill");
+            // Windows keeps F24 down there. The run leaves no key down.
+            Bench.LetGo(0x87);
+        }
+        else
+        {
+            Check("F24 goes up when the consumer is killed, and stops repeating",
+                  up >= 0 && keys.Skip(up + 1).All(k => (k.Flags & 1) == 1), $"{keys.Count} F24 messages");
+            Check("button 6 goes up (vendor report 2, 0x00)", vendor.Contains("0200"), string.Join(",", vendor));
         }
         var moves = sink.Mice.Where(x => x.Device == hp).ToList();
         Check("the absolute pointer stays where it was",
@@ -1566,26 +1587,35 @@ internal static class Program
             Thread.Sleep(100);
             left = held.Where(id => !Removed(id)).ToList();
         }
-        // On USB/IP the host controller removed the three once hmswd.exe
-        // closed their connections, before the cleanup ran, so the check
-        // states what it sees.
+        // On USB/IP the host controller removed the three with the consumer,
+        // before the cleanup ran, so the check states what it sees.
         Check(usbipChild ? "the dead consumer's keyboard and both mice, present before the kill, are gone after the cleanup"
                          : "the cleanup removes the dead consumer's keyboard and both mice",
               held.Count == 3 && left.Count == 0,
               left.Count > 0 ? "left: " + string.Join(", ", left) : $"{held.Count} devices, {cleanupMs} ms");
         WaitGone(Tag(0xBEEF, 0xF0B6), 10000);
-        ExitWithKeyHeld(sink);
+        ExitWithKeyHeld(sink, crash: false);
+        ExitWithKeyHeld(sink, crash: true);
     }
 
-    /// <summary>A consumer that exits with F24 held and disposes nothing,
-    /// while a second thread of it goes on submitting the key.</summary>
-    static void ExitWithKeyHeld(RawInputSink sink)
+    // How .NET ends a process on an unhandled exception.
+    const int UnhandledExit = unchecked((int)0xE0434352);
+
+    [DllImport("kernel32.dll")] static extern uint SetErrorMode(uint mode);
+
+    /// <summary>A consumer that exits with F24 held and disposes nothing, or
+    /// with <paramref name="crash"/> ends on an unhandled exception, while a
+    /// second thread of it goes on submitting the key.</summary>
+    static void ExitWithKeyHeld(RawInputSink sink, bool crash)
     {
         sink.Clear();
-        using var child = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--exit-child")
+        using var child = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, crash ? "--exit-child --crash" : "--exit-child")
         {
-            RedirectStandardOutput = true, RedirectStandardInput = true, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardOutput = true, RedirectStandardInput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true,
         })!;
+        // The runtime writes the exception there.
+        child.ErrorDataReceived += (_, _) => { };
+        child.BeginErrorReadLine();
         string? line;
         while ((line = child.StandardOutput.ReadLine()) != null && !line.StartsWith("HELD")) { }
         if (line == null)
@@ -1608,6 +1638,9 @@ internal static class Program
         bool ended = child.WaitForExit(HangMs);
         long exitMs = exit.ElapsedMilliseconds;
         if (!ended) { child.Kill(); child.WaitForExit(); }
+        // The exit handler removes the keyboard. After a crash it stays on
+        // UMDF2 for the next sweep, and on USB/IP it goes with the process.
+        if (crash) HMContext.RemoveAllVirtualControllers();
         WaitGone(Tag(0xBEEF, 0xF0BC), 10000);
         bool up = Within(false, (long)(1000 * Scale));
         bool[] events = F24();
@@ -1615,8 +1648,8 @@ internal static class Program
         bool still = Bench.IsDown(0x87);
         // One up, and nothing after it.
         bool stays = up && ups == 1 && !events[^1] && !still;
-        Check("a consumer that exits with F24 held and disposes nothing lets it go, and no thread of it presses it again",
-              held && !early && ended && child.ExitCode == 0 && stays,
+        Check($"a consumer that {(crash ? "ends on an unhandled exception with F24 held" : "exits with F24 held and disposes nothing")} lets it go, and no thread of it presses it again",
+              held && !early && ended && child.ExitCode == (crash ? UnhandledExit : 0) && stays,
               $"{line[5..]}, F24 down before the exit {YesNo(held)}, up before it {YesNo(early)}, ups after it {ups}, last event {(events.Length == 0 ? "none" : events[^1] ? "down" : "up")}, still down in Windows {YesNo(still)}, exit code {child.ExitCode} after {exitMs} ms");
         if (!stays) Bench.LetGo(0x87);
     }

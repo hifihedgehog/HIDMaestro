@@ -13,5 +13,6 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\probe_common\SdkConsumers.cs" Link="SdkConsumers.cs" />
+    <Compile Include="..\probe_common\ChildProcesses.cs" Link="ChildProcesses.cs" />
   </ItemGroup>
 </Project>

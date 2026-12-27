@@ -1,49 +1,36 @@
-// The release on exit of a USB/IP keyboard or mouse, on the wire
-// (UsbipReleaseHelper.cs, and hmswd.c "Release on exit"). A child of this
-// probe holds a key or buttons and is killed. Its host is this process: the
-// child imports its own device, as the server admits, and hands the host's
-// end of the connection over (Socket.DuplicateAndClose), so the connection
-// outlives the child as usbip-win2's does. No device reaches Windows.
+// What a USB/IP keyboard or mouse leaves held when its program ends, on the
+// wire. A child of this probe holds a key or buttons and ends. Its host is
+// this process: the child imports its own device, as the server admits, and
+// hands the host's end of the connection over (Socket.DuplicateAndClose), so
+// the connection outlives the child as usbip-win2's does. No device reaches
+// Windows.
 //
-//   1. Three keyboards of one program, two reads out on each, the child
-//      killed with everything it started: one all-zero report each, then
-//      the end of the connection.
-//   2. A mouse with a second report for its extra buttons and no read out
-//      at the kill: both reports let go in order, each on a read that comes
-//      later.
-//   3. A child killed after it has read part of a command: nothing is sent
-//      and the connection ends.
-//   4. Commands the child never read: a keyboard's lights, a control read,
-//      an unlink of the oldest read and another read are answered in order,
-//      and the release goes to the oldest read that is left.
-//   5. A disposed device ends its helper while the program goes on, as a
-//      full removal's UsbipReleaseHelper.End does with a device undisposed,
-//      a new device gets a new one, and a program that returns from Main
-//      without disposing it is let go for like a killed one.
-//   6. A program that ends right as it answers a read: the release goes out
-//      on that read and again on the next, since the host may have dropped
-//      the first.
-//   7. Its hmswd.exe ended by someone else: ReleasesOnConsumerExit turns
-//      false, and the kill then ends the connection with nothing sent, which
-//      is the control for every release above.
-//   8. A gamepad has no slot and starts no helper.
-//   9. A program that wants no helper (HMContext.AllowReleaseHelper false):
-//      none is started, ReleasesOnConsumerExit is false, a kill sends
-//      nothing, and the release the exit handler sends first in a program
-//      that ends on its own goes out as before.
-//
-// hmswd.exe is gone at the end of each.
+//   1. Three keyboards of one program: ReleasesOnConsumerExit is false and
+//      the program has started no process. HIDMaestro keeps none beside a
+//      program.
+//   2. The program is killed: nothing is sent and the connections end, as a
+//      real keyboard goes whose cable is pulled. This is the control for
+//      every release below.
+//   3. A program that returns from Main or calls Environment.Exit without
+//      disposing: each keyboard's host gets one report with every key up,
+//      and then the connection ends.
+//   4. A program that ends on an unhandled exception, thrown on the thread
+//      that submits and on another one, and once inside a submit's lock: the
+//      same, and the process ends with the exception's code. A controller
+//      another thread is stuck submitting to is left out, and the others
+//      still let go.
+//   5. A mouse with a second report for its extra buttons: both reports let
+//      go, in order.
 
 using System;
-using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net.Sockets;
 using System.Reflection;
-using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 
 using HIDMaestro;
 using HIDMaestro.Internal;
@@ -53,121 +40,128 @@ internal static partial class Program
 {
     const int ReleaseIndex = Index + 20;
 
-    [DllImport("ntdll.dll")]
-    static extern int NtSuspendProcess(IntPtr process);
+    // How .NET ends a process on an unhandled exception (the SEH code of a
+    // CLR exception).
+    const int UnhandledExit = unchecked((int)0xE0434352);
 
     /// <summary>The child: <paramref name="args"/> name the parent's
-    /// process ID, the kind of device (keyboard, mouse, device for one with
-    /// no controller, or alone for a keyboard of a program that wants no
-    /// helper) and how many. It prints each device, then takes orders on its
-    /// input until that closes.</summary>
+    /// process ID, the kind of device (keyboard or mouse) and how many. It
+    /// prints each device, then takes orders on its input until that closes,
+    /// and returns from Main.</summary>
     static int ReleaseChild(string[] args)
     {
         SetErrorMode(QuietErrorMode);
         int parent = int.Parse(args[1]), count = int.Parse(args[3]);
         string kind = args[2];
-        HMContext.AllowReleaseHelper = kind != "alone";
+        // As the owner claim of a create registers them.
+        OwnerSweep.RegisterExitCleanup();
         var ctx = new HMContext();
         var server = UsbipServer.GetOrStart();
         var ctor = typeof(HMController).GetConstructor(Private, new[]
         {
             typeof(HMContext), typeof(int), typeof(HMProfile), typeof(string), typeof(UsbipBackendHandle), typeof(string),
         }) ?? throw new MissingMethodException("HMController's private constructor changed.");
-        var devices = new List<UsbipEmulatedDevice>();
         var controllers = new List<HMController>();
-        void Make()
+        for (int i = 0; i < count; i++)
         {
-            for (int i = 0; i < count; i++)
-            {
-                var d = kind == "mouse" ? new HidDescriptorBuilder().Mouse(reportId: 1).VendorButtons(3, 2) : new HidDescriptorBuilder().Keyboard();
-                var p = new HMProfileBuilder().Id($"s43-release-{i}").Name("HIDMaestro Release Check").Vendor("HIDMaestro")
-                    .Vid(0xBEEF).Pid((ushort)(0xF0E0 + i)).ProductString("HIDMaestro Release Check").ManufacturerString("HIDMaestro")
-                    .Type(kind == "mouse" ? "mouse" : "keyboard").Connection("usb").FromDescriptorBuilder(d).Build();
-                var device = new UsbipEmulatedDevice(p.Inner, ReleaseIndex + i);
-                devices.Add(device);
-                server.Register(device);
-                var host = new Client(server.Port);
-                host.SendImport(device.BusId);
-                host.ReadExactly(8);
-                host.ReadExactly(312);
-                host.ControlOut(0x00, 0x09, 1, 0, Array.Empty<byte>());
-                device.AwaitRelease();
-                if (kind == "device") device.Release?.Keep(new[] { new byte[8] }, false);
-                else controllers.Add((HMController)ctor.Invoke(new object?[] { ctx, ReleaseIndex + i, p, null, new UsbipBackendHandle(server, device), null }));
-                bool on = kind == "device" ? SharedMemoryIO.ReleaseOnExitSupported(ReleaseIndex + i) : controllers[^1].ReleasesOnConsumerExit;
-                Console.WriteLine($"DEVICE {(byte)typeof(UsbipEmulatedDevice).GetField("_primaryInEndpoint", Private)!.GetValue(device)! & 0x0F} {(on ? "on" : "off")} {host.HandOver(parent)}");
-            }
-            Console.WriteLine($"HELPER {UsbipReleaseHelper.HelperPid}");
+            var d = kind == "mouse" ? new HidDescriptorBuilder().Mouse(reportId: 1).VendorButtons(3, 2) : new HidDescriptorBuilder().Keyboard();
+            var p = new HMProfileBuilder().Id($"s43-release-{i}").Name("HIDMaestro Release Check").Vendor("HIDMaestro")
+                .Vid(0xBEEF).Pid((ushort)(0xF0E0 + i)).ProductString("HIDMaestro Release Check").ManufacturerString("HIDMaestro")
+                .Type(kind == "mouse" ? "mouse" : "keyboard").Connection("usb").FromDescriptorBuilder(d).Build();
+            var device = new UsbipEmulatedDevice(p.Inner, ReleaseIndex + i);
+            server.Register(device);
+            var host = new Client(server.Port);
+            host.SendImport(device.BusId);
+            host.ReadExactly(8);
+            host.ReadExactly(312);
+            host.ControlOut(0x00, 0x09, 1, 0, Array.Empty<byte>());
+            controllers.Add((HMController)ctor.Invoke(new object?[] { ctx, ReleaseIndex + i, p, null, new UsbipBackendHandle(server, device), null }));
+            Console.WriteLine($"DEVICE {(byte)typeof(UsbipEmulatedDevice).GetField("_primaryInEndpoint", Private)!.GetValue(device)! & 0x0F} {(controllers[^1].ReleasesOnConsumerExit ? "on" : "off")} {host.HandOver(parent)}");
         }
-        Make();
+        Console.WriteLine("READY");
         for (string? order; (order = Console.ReadLine()) != null; )
         {
             if (order == "press")
                 foreach (var c in controllers)
                     if (kind == "mouse") c.SubmitMouse(new HMMouseState { Buttons = HMMouseButtons.Left | HMMouseButtons.Button6 });
                     else c.SubmitKeyboard(HMKeyModifiers.LeftShift, new[] { HMKey.A });
-            if (order == "end") UsbipReleaseHelper.End();
-            if (order == "let go") HMController.ReleaseAll(removing: false);
-            if (order.StartsWith("answering ", StringComparison.Ordinal)) devices[0].Release!.Answering(uint.Parse(order[10..]));
-            if (order == "dispose")
-            {
-                foreach (var d in devices) { server.Unregister(d); d.Dispose(); }
-                for (int i = 0; i < devices.Count; i++) SharedMemoryIO.DestroyController(ReleaseIndex + i);
-                devices.Clear();
-            }
-            if (order == "watched") Console.WriteLine($"WATCHED {controllers[0].ReleasesOnConsumerExit}");
             Console.WriteLine($"DONE {order}");
-            if (order == "again") Make();
+            Console.Out.Flush();
+            if (order == "exit") Environment.Exit(0);
+            if (order == "throw") throw new InvalidOperationException("S43 ends this child on an unhandled exception");
+            if (order == "throw elsewhere")
+            {
+                new Thread(() => throw new InvalidOperationException("S43 ends this child on an unhandled exception of another thread")).Start();
+                Thread.Sleep(Timeout.Infinite);
+            }
+            object SubmitLock() => typeof(HMController).GetField("_submitLock", Private)!.GetValue(controllers[0])!;
+            if (order == "throw in a submit")
+                lock (SubmitLock())
+                    throw new InvalidOperationException("S43 ends this child on an unhandled exception inside a submit");
+            if (order == "throw beside a stuck submit")
+            {
+                using var stuck = new ManualResetEventSlim();
+                new Thread(() => { lock (SubmitLock()) { stuck.Set(); Thread.Sleep(Timeout.Infinite); } }) { IsBackground = true }.Start();
+                stuck.Wait();
+                throw new InvalidOperationException("S43 ends this child on an unhandled exception beside a stuck submit");
+            }
         }
         return 0;
     }
 
-    /// <summary>A child and what this process holds of it: the host's end of
-    /// each of its devices' connections, and its helper.</summary>
+    /// <summary>A child and the host's end of each of its devices'
+    /// connections.</summary>
     sealed class Victim : IDisposable
     {
         public readonly Process Child;
         public readonly List<(Client Host, uint Endpoint, bool On)> Devices = new();
-        public Process? Helper;
 
         public Victim(string kind, int count)
         {
             Child = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, $"--release-child {Environment.ProcessId} {kind} {count}")
             {
-                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardInput = true,
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardInput = true, RedirectStandardError = true,
             })!;
-            Meet();
-        }
-
-        public void Meet()
-        {
-            foreach (var d in Devices) d.Host.Dispose();
-            Devices.Clear();
-            Helper = null;
-            string line;
-            while (!(line = Line()).StartsWith("HELPER ", StringComparison.Ordinal))
+            // The runtime writes the unhandled exception there.
+            Child.ErrorDataReceived += (_, _) => { };
+            Child.BeginErrorReadLine();
+            for (string line; (line = Line()) != "READY"; )
             {
                 string[] p = line.Split(' ');
                 if (p[0] == "DEVICE") Devices.Add((new Client(p[3]), uint.Parse(p[1]), p[2] == "on"));
             }
-            if (int.Parse(line[7..]) is var pid && pid == 0) return;
-            Helper = Process.GetProcessById(pid);
-            _ = Helper.Handle;  // open while it runs, so its end is seen
         }
 
         string Line() => Child.StandardOutput.ReadLine() ?? throw new InvalidOperationException("the child ended early");
 
-        /// <summary>Give an order and wait until it is done. The last line
-        /// the child printed before that.</summary>
-        public string Tell(string order)
+        /// <summary>Give an order and wait until the child has read
+        /// it.</summary>
+        public void Tell(string order)
         {
             Child.StandardInput.WriteLine(order);
-            string last = "";
-            for (string line; (line = Line()) != $"DONE {order}"; ) last = line;
-            return last;
+            while (Line() != $"DONE {order}") { }
         }
 
-        public bool HelperEnds() => Helper != null && Helper.WaitForExit(Hang);
+        /// <summary>Two reads out on every device, as HID class keeps them,
+        /// then the keys or buttons go down. What each host got.</summary>
+        public List<byte[]> Press()
+        {
+            foreach (var d in Devices) { d.Host.Read(d.Endpoint); d.Host.Read(d.Endpoint); }
+            Tell("press");
+            var down = Devices.Select(d => d.Host.NextReport()).ToList();
+            foreach (var d in Devices) d.Host.Read(d.Endpoint);
+            return down;
+        }
+
+        /// <summary>The reports each host still gets, and whether its
+        /// connection ended. All hosts read at once, as usbip-win2 does: a
+        /// report left unread is lost when Windows resets the
+        /// connection.</summary>
+        public List<(List<byte[]> Reports, bool Closed)> Rest() =>
+            Devices.Select(d => Task.Factory.StartNew(() => d.Host.UntilClosed(d.Endpoint), TaskCreationOptions.LongRunning))
+                   .ToList().Select(t => t.Result).ToList();
+
+        public int ExitCode() => Child.WaitForExit(Hang) ? Child.ExitCode : -1;
 
         public void Dispose()
         {
@@ -176,186 +170,77 @@ internal static partial class Program
         }
     }
 
-    static void ReleaseOnExit(HMContext ctx)
+    static void ReleaseOnExit()
     {
         Console.WriteLine("\n-- a USB/IP keyboard or mouse whose program ends with keys or buttons down --");
         static string Show(IEnumerable<byte[]> reports) => string.Join(" ", reports.Select(Convert.ToHexString)) is { Length: > 0 } s ? s : "nothing";
+        static string Shown(IEnumerable<(List<byte[]> Reports, bool Closed)> rest) =>
+            string.Join(", ", rest.Select(a => $"{Show(a.Reports)}{(a.Closed ? "" : " (still open)")}"));
+        static bool Down(List<byte[]> down) => down.All(r => r.Length == 8 && r[0] == 0x02 && r[2] == 0x04);
+        static bool OneUp((List<byte[]> Reports, bool Closed) a) =>
+            a.Closed && a.Reports.Count == 1 && a.Reports[0].Length == 8 && a.Reports[0].All(b => b == 0);
 
         using (var v = new Victim("keyboard", 3))
         {
-            Check("three keyboards of one program read ReleasesOnConsumerExit true, with one hmswd.exe",
-                  v.Devices.Count == 3 && v.Devices.All(d => d.On) && v.Helper is { ProcessName: "hmswd" }, $"{v.Devices.Count(d => d.On)} on, {v.Helper?.ProcessName ?? "no helper"}");
-            foreach (var d in v.Devices) { d.Host.Read(d.Endpoint); d.Host.Read(d.Endpoint); }
-            v.Tell("press");
-            var down = v.Devices.Select(d => d.Host.NextReport()).ToList();
-            Check("each keyboard's host has Left Shift and A down (the control)", down.All(r => r.Length == 8 && r[0] == 0x02 && r[2] == 0x04), Show(down));
-            foreach (var d in v.Devices) d.Host.Read(d.Endpoint);
-            v.Child.Kill(entireProcessTree: true);
-            var after = v.Devices.Select(d => d.Host.UntilClosed(d.Endpoint)).ToList();
-            Check("the program killed with everything it started: each host gets one report with every key up, and then the connection ends",
-                  after.All(a => a.Closed && a.Reports.Count == 1 && a.Reports[0].Length == 8 && a.Reports[0].All(b => b == 0)),
-                  string.Join(", ", after.Select(a => $"{Show(a.Reports)}{(a.Closed ? "" : " (still open)")}")));
-            Check("and hmswd.exe ends", v.HelperEnds());
+            var started = ChildProcesses.Of(v.Child);
+            // The control: this process has started that one.
+            using var self = Process.GetCurrentProcess();
+            bool control = ChildProcesses.Of(self).Contains(Path.GetFileName(Environment.ProcessPath!), StringComparer.OrdinalIgnoreCase);
+            Check("a program with three USB/IP keyboards has no second process, and each reads ReleasesOnConsumerExit false",
+                  control && v.Devices.Count == 3 && v.Devices.All(d => !d.On) && started.Count == 0,
+                  $"{v.Devices.Count(d => !d.On)} read false, started: {(started.Count == 0 ? "none" : string.Join(", ", started))}, control {(control ? "seen" : "NOT seen")}");
+            Check("each keyboard's host has Left Shift and A down", Down(v.Press()));
+            v.Child.Kill();
+            var rest = v.Rest();
+            Check("killed: every connection ends with nothing sent (the control)", rest.All(a => a.Closed && a.Reports.Count == 0), Shown(rest));
+        }
+
+        foreach (var (what, order, code) in new[]
+        {
+            ("returns from Main", "", 0),
+            ("calls Environment.Exit", "exit", 0),
+            ("ends on an unhandled exception", "throw", UnhandledExit),
+            ("ends on an unhandled exception of another thread", "throw elsewhere", UnhandledExit),
+            ("ends on an unhandled exception thrown inside a submit", "throw in a submit", UnhandledExit),
+        })
+        {
+            using var v = new Victim("keyboard", 2);
+            var down = v.Press();
+            if (order == "") v.Child.StandardInput.Close();
+            else v.Tell(order);
+            var rest = v.Rest();
+            int exit = v.ExitCode();
+            Check($"a program that {what} with keys down: each host gets one report with every key up, and then the connection ends",
+                  Down(down) && rest.All(OneUp) && exit == code, $"{Shown(rest)}, exit code 0x{exit:X8}");
+        }
+
+        using (var v = new Victim("keyboard", 2))
+        {
+            var down = v.Press();
+            v.Tell("throw beside a stuck submit");
+            var rest = v.Rest();
+            int exit = v.ExitCode();
+            Check("an unhandled exception while another thread is stuck in a submit to the first keyboard: the second lets go, and the program still ends",
+                  Down(down) && rest[0].Closed && rest[0].Reports.Count == 0 && OneUp(rest[1]) && exit == UnhandledExit, $"{Shown(rest)}, exit code 0x{exit:X8}");
         }
 
         using (var v = new Victim("mouse", 1))
         {
-            var (host, ep, on) = v.Devices[0];
+            var (host, ep, _) = v.Devices[0];
             host.Read(ep);
             host.Read(ep);
             v.Tell("press");
             var down = new List<byte[]> { host.NextReport(), host.NextReport() };
-            Check("a mouse with a report for its extra buttons: the left button and button 6 are down, one in each report (the control)",
-                  on && down[0][0] == 1 && down[0][1] == 1 && down[1].AsSpan().SequenceEqual(new byte[] { 2, 1 }), Show(down));
-            v.Child.Kill();
-            v.Child.WaitForExit();
+            Check("a mouse with a report for its extra buttons: the left button and button 6 are down, one in each report",
+                  down[0][0] == 1 && down[0][1] == 1 && down[1].AsSpan().SequenceEqual(new byte[] { 2, 1 }), Show(down));
             host.Read(ep);
+            host.Read(ep);
+            v.Tell("throw");
             var after = host.UntilClosed(ep);
-            Check("killed with no read out: both reports let go in order on the host's next reads, and then the connection ends",
+            Check("ended on an unhandled exception: both reports let go in order, and then the connection ends",
                   after.Closed && after.Reports.Count == 2 && after.Reports[0].Length == down[0].Length && after.Reports[0][0] == 1
                   && after.Reports[0].Skip(1).All(b => b == 0) && after.Reports[1].AsSpan().SequenceEqual(new byte[] { 2, 0 }),
                   $"{Show(after.Reports)}{(after.Closed ? "" : " (still open)")}");
-            Check("and hmswd.exe ends", v.HelperEnds());
-        }
-
-        using (var v = new Victim("keyboard", 1))
-        {
-            var (host, ep, _) = v.Devices[0];
-            host.Read(ep);
-            host.Read(ep);
-            v.Tell("press");
-            host.NextReport();
-            host.SendPartOfCommand();
-            Thread.Sleep(300);
-            v.Child.Kill();
-            var after = host.UntilClosed(ep);
-            Check("killed with part of a command read: the connection ends with nothing sent", after.Closed && after.Reports.Count == 0, Show(after.Reports));
-            Check("and hmswd.exe ends", v.HelperEnds());
-        }
-
-        using (var v = new Victim("keyboard", 1))
-        {
-            var (host, ep, _) = v.Devices[0];
-            host.Read(ep);
-            uint oldest = host.Read(ep);
-            v.Tell("press");
-            host.NextReport();
-            uint left = host.Read(ep);
-            NtSuspendProcess(v.Child.Handle);
-            uint lights = host.SendControl(0x21, 0x09, 0x0200, 0, new byte[] { 2 }, 0);
-            uint asked = host.SendControl(0x80, 0x06, 0x0100, 0, null, 18);
-            uint unlink = host.NextSeq();
-            host.SendUnlink(unlink, oldest);
-            host.Read(ep);
-            v.Child.Kill();
-            var a = host.ReadRet(lights);
-            var b = host.ReadRet(asked);
-            int c = host.ReadRetUnlink(unlink);
-            var r = host.ReadRet(left);
-            Check("commands the program never read: its lights are taken, a control read stalls and a read is unlinked",
-                  a.Status == 0 && a.ActualLength == 1 && b.Status == -32 && c == -104, $"statuses {a.Status}, {b.Status} and {c}");
-            Check("and the oldest read that is left gets every key up", r.Status == 0 && r.Data.Length == 8 && r.Data.All(x => x == 0) && !host.SawSeqnum(oldest), Show(new[] { r.Data }));
-            var after = host.UntilClosed(ep);
-            Check("and then the connection ends", after.Closed && after.Reports.Count == 0, Show(after.Reports));
-            Check("and hmswd.exe ends", v.HelperEnds());
-        }
-
-        using (var v = new Victim("device", 2))
-        {
-            var first = v.Helper;
-            v.Tell("dispose");
-            // The host ends a disposed device's connection, so it is still
-            // open here.
-            Check("two disposed devices: nothing is sent for them, and hmswd.exe ends while the program runs",
-                  v.Devices.All(d => d.On && d.Host.Within(0) == "nothing") && v.HelperEnds() && !v.Child.HasExited);
-            v.Tell("again");
-            v.Meet();
-            bool ran = v.Helper is { HasExited: false };
-            v.Tell("end");
-            Check("a full removal ends hmswd.exe with the devices undisposed before it deletes the file", ran && v.Helper!.HasExited);
-            v.Tell("dispose");
-            v.Tell("again");
-            v.Meet();
-            Check("two more devices of the program get a new hmswd.exe", v.Devices.Count == 2 && v.Devices.All(d => d.On) && v.Helper != null && v.Helper.Id != first?.Id,
-                  $"{v.Devices.Count(d => d.On)} on");
-            foreach (var d in v.Devices) { d.Host.Read(d.Endpoint); d.Host.Read(d.Endpoint); }
-            v.Child.StandardInput.Close();
-            var after = v.Devices.Select(d => d.Host.UntilClosed(d.Endpoint)).ToList();
-            Check("a program that returns from Main without disposing them: each host gets its release report, and then the connection ends",
-                  after.All(a => a.Closed && a.Reports.Count == 1 && a.Reports[0].Length == 8 && a.Reports[0].All(b => b == 0)),
-                  string.Join(", ", after.Select(a => $"{Show(a.Reports)}{(a.Closed ? "" : " (still open)")}")));
-            Check("and hmswd.exe ends", v.HelperEnds());
-        }
-
-        using (var v = new Victim("device", 1))
-        {
-            var (host, ep, _) = v.Devices[0];
-            uint first = host.Read(ep);
-            host.Read(ep);
-            // Answered after both reads, so the device has both.
-            host.ControlIn(0x80, 0x06, 0x0100, 0, 18);
-            v.Tell($"answering {first}");
-            v.Child.Kill();
-            var after = host.UntilClosed(ep);
-            Check("killed right as it answers a read: the release goes on that read and on the next, and then the connection ends",
-                  after.Closed && after.Reports.Count == 2 && after.Reports.All(r => r.Length == 8 && r.All(b => b == 0)) && host.SawSeqnum(first), Show(after.Reports));
-            Check("and hmswd.exe ends", v.HelperEnds());
-        }
-
-        using (var v = new Victim("keyboard", 1))
-        {
-            var (host, ep, _) = v.Devices[0];
-            host.Read(ep);
-            host.Read(ep);
-            v.Tell("press");
-            host.NextReport();
-            string with = v.Tell("watched");
-            v.Helper!.Kill();
-            v.HelperEnds();
-            string without = v.Tell("watched");
-            v.Child.Kill();
-            var after = host.UntilClosed(ep);
-            Check("hmswd.exe ended by someone else: ReleasesOnConsumerExit turns false, and the kill ends the connection with nothing sent (the control)",
-                  with == "WATCHED True" && without == "WATCHED False" && after.Closed && after.Reports.Count == 0, $"{with}, {without}, {Show(after.Reports)}");
-        }
-
-        using (var v = new Victim("alone", 1))
-        {
-            var (host, ep, on) = v.Devices[0];
-            Check("HMContext.AllowReleaseHelper false: the keyboard starts no hmswd.exe and reads ReleasesOnConsumerExit false", !on && v.Helper == null, $"{(on ? "true" : "false")}, {v.Helper?.ProcessName ?? "no helper"}");
-            host.Read(ep);
-            host.Read(ep);
-            v.Tell("press");
-            var down = host.NextReport();
-            host.Read(ep);
-            v.Tell("let go");
-            var up = host.NextReport();
-            Check("what the exit handler sends first in a program that ends on its own still lets every key up",
-                  down.Length == 8 && down[0] == 0x02 && down[2] == 0x04 && up.Length == 8 && up.All(x => x == 0), Show(new[] { down, up }));
-        }
-
-        using (var v = new Victim("alone", 1))
-        {
-            var (host, ep, _) = v.Devices[0];
-            host.Read(ep);
-            host.Read(ep);
-            v.Tell("press");
-            var down = host.NextReport();
-            v.Child.Kill();
-            var after = host.UntilClosed(ep);
-            Check("killed, that program's connection ends with nothing sent", down[2] == 0x04 && after.Closed && after.Reports.Count == 0, Show(after.Reports));
-        }
-
-        var pad = new UsbipEmulatedDevice(ctx.GetProfile("dualsense-composite")!.Inner, ReleaseIndex);
-        try
-        {
-            Check("a gamepad, which goes with its program and leaves nothing held, has no slot and starts no hmswd.exe",
-                  pad.Release == null && UsbipReleaseHelper.HelperPid == 0);
-        }
-        finally
-        {
-            pad.Dispose();
-            SharedMemoryIO.DestroyController(ReleaseIndex);
         }
     }
 
@@ -408,18 +293,6 @@ internal static partial class Program
                 PumpOne();
             }
         }
-
-        public uint SendControl(byte bmRequestType, byte bRequest, ushort wValue, ushort wIndex, byte[]? data, ushort length)
-        {
-            uint seq = NextSeq();
-            if (data == null) _pendingIn.Add(seq);
-            SendHeader(seq, data == null ? 1u : 0u, 0, 0, data?.Length ?? length, -1, 0,
-                Setup(bmRequestType, bRequest, wValue, wIndex, (ushort)(data?.Length ?? length)));
-            if (data != null) _s.Write(data);
-            return seq;
-        }
-
-        public void SendPartOfCommand() => _s.Write(new byte[] { 0, 0, 0, 1, 0, 0, 0xFF, 1, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 });
 
         /// <summary>Play HID class until the connection ends, a new read
         /// after each report. The reports, and whether the connection ended

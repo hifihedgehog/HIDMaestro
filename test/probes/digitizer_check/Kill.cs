@@ -12,9 +12,8 @@
 // no reader of this probe can see the reports: the release section the
 // driver copies them from is read after the kill instead, every lift frame
 // in order and at the report's full length, the first with the whole count,
-// and the touch report must read back lifted. On USB/IP hmswd.exe sends the
-// release frames and the device then goes, so nothing here can read them:
-// usbip_server_check reads what hmswd.exe sends on the wire.
+// and the touch report must read back lifted. On USB/IP the device goes
+// with the child's process.
 //
 // With "hover", for a machine whose desktop is in use, no tip goes down and
 // no button is pressed: the contacts are in range only, the checks read In
@@ -216,7 +215,8 @@ internal static unsafe partial class Program
         }
         bool usbip = line.Contains(" backend Usbip ");
         int index = int.Parse(line[(line.LastIndexOf(' ') + 1)..]);
-        Check($"{profileId}: {(usbip ? "hmswd.exe" : "the driver")} watches the child's exit", line.Contains("release-on-exit on"), line);
+        Check(usbip ? $"{profileId}: on USB/IP the device goes with the child, so nothing announces a release on exit" : $"{profileId}: the driver watches the child's exit",
+              line.Contains(usbip ? "release-on-exit off" : "release-on-exit on"), line);
         using (var touch = OpenChild(vidPid, "0004"))
         {
             if (touch == null) { Check($"{profileId}: the child's touch collection opens", false); return; }
@@ -235,8 +235,6 @@ internal static unsafe partial class Program
             child.Kill();
             child.WaitForExit();
             Thread.Sleep(1000);
-            // On USB/IP each release frame waits for the host's next read.
-            for (int i = 0; usbip && i < 100 && HidChildren(vidPid).Count > 0; i++) Thread.Sleep(100);
             var after = touch.Input(0x01);
             if (usbip)
             {

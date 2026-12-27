@@ -2070,21 +2070,18 @@ public sealed partial class HMController : IDisposable
         _deliverEvery && SharedMemoryIO.InputAckSupported(Index);
 
     /// <summary>True when every key and button this keyboard or mouse holds
-    /// is let go if the consuming process ends without disposing it, however
-    /// it ends: keys and buttons go up, relative motion stops, and an
-    /// absolute pointer stays where it was. On the UMDF2 backend the driver
-    /// does it. On the USB/IP backend (<see cref="Backend"/>) a small process
-    /// the SDK starts beside the first such device does, hmswd.exe, before
-    /// the host controller unplugs the device. Without it a held key stays
-    /// down in Windows. <see cref="Dispose"/> sends the same release itself,
-    /// and so does the SDK when the program exits normally without disposing.
-    /// False once this program's own Everything sweep has removed the device,
-    /// and on USB/IP when the program turned hmswd.exe off
-    /// (<see cref="HMContext.AllowReleaseHelper"/>), it could not be started
-    /// or someone else ended it.</summary>
+    /// is let go if the consuming process is killed: keys and buttons go up,
+    /// relative motion stops, and an absolute pointer stays where it was. The
+    /// UMDF2 driver does it. False on the USB/IP backend
+    /// (<see cref="Backend"/>), where the device lives in the consuming
+    /// process and goes with it, as a real keyboard goes whose cable is
+    /// pulled: a key that was down then stays down in Windows until it is
+    /// pressed and released again. On both backends <see cref="Dispose"/>
+    /// sends the release itself, and so does the SDK when the program exits
+    /// or ends on an unhandled exception without disposing. False once this
+    /// program's own Everything sweep has removed the device.</summary>
     public bool ReleasesOnConsumerExit =>
-        _deliverEvery && SharedMemoryIO.ReleaseOnExitSupported(Index)
-        && (UsbipHandle == null || !Internal.Usbip.UsbipReleaseHelper.Lost);
+        _deliverEvery && SharedMemoryIO.ReleaseOnExitSupported(Index);
 
     /// <summary>Raised on the output thread when the host sets the
     /// keyboard's LEDs (Num Lock, Caps Lock, Scroll Lock, Compose, Kana).
@@ -2296,7 +2293,6 @@ public sealed partial class HMController : IDisposable
             _releaseFrames.Add(release.ToArray());
         }
         SharedMemoryIO.WriteReleaseFrames(Index, _releaseFrames, withIds);
-        UsbipHandle?.Device.Release?.Keep(_releaseFrames, withIds);
     }
 
     /// <summary>Make the touch report's release frames
@@ -2315,7 +2311,6 @@ public sealed partial class HMController : IDisposable
         _releaseFrames.RemoveAll(Touch);
         _releaseFrames.AddRange(lifts);
         SharedMemoryIO.WriteReleaseFrames(Index, _releaseFrames, withIds);
-        UsbipHandle?.Device.Release?.Keep(_releaseFrames, withIds);
     }
 
     // The IDs of the reports whose last frame holds something down, and when
@@ -2336,8 +2331,7 @@ public sealed partial class HMController : IDisposable
         else _holding.Remove(id);
     }
 
-    // How long a USB/IP device stays after its last input, as hmswd.exe
-    // keeps one whose program was killed.
+    // How long a USB/IP device stays after its last input.
     private const int InputSettleMs = 100;
 
     /// <summary>Hold the removal of a USB/IP device until Windows has had
@@ -2385,16 +2379,19 @@ public sealed partial class HMController : IDisposable
     // of all the controllers together. The rest are sent without a wait.
     private const int ReleaseAllMs = 1000;
 
-    /// <summary>For the two removals of this program's devices that come
-    /// with no Dispose before them, the exit handler
-    /// (OwnerSweep.RemoveOwnDevicesAtExit) and the program's own Everything
+    /// <summary>For the ends of this program's devices that come with no
+    /// Dispose before them, the exit handler
+    /// (OwnerSweep.RemoveOwnDevicesAtExit), an unhandled exception
+    /// (OwnerSweep.RegisterExitCleanup) and the program's own Everything
     /// sweep (DeviceOrchestrator.RemoveEverything): every key and button the
     /// program holds goes up first, as <see cref="Dispose"/> sends it. The
-    /// driver and hmswd.exe let go only once the process has ended. Runs
-    /// again harmlessly, and with <paramref name="removing"/> waits until
-    /// Windows has had time to read what went out
-    /// (<see cref="AwaitInputRead"/>).</summary>
-    internal static void ReleaseAll(bool removing)
+    /// UMDF2 driver lets go only once the process has ended, and on USB/IP
+    /// the devices go with the process. Runs again harmlessly, and with
+    /// <paramref name="removing"/> waits until Windows has had time to read
+    /// what went out (<see cref="AwaitInputRead"/>). A controller another
+    /// thread keeps busy past <paramref name="lockMs"/> is left
+    /// out.</summary>
+    internal static void ReleaseAll(bool removing, int lockMs = Timeout.Infinite)
     {
         HMController[] all;
         lock (s_deliverEvery)
@@ -2402,7 +2399,7 @@ public sealed partial class HMController : IDisposable
             all = new HMController[s_deliverEvery.Count];
             s_deliverEvery.CopyTo(all);
         }
-        ReleaseAll(all);
+        ReleaseAll(all, lockMs);
         // Each waits by its own clock, and they all started above.
         if (removing) foreach (var c in all) c.AwaitInputRead();
     }
@@ -2410,11 +2407,11 @@ public sealed partial class HMController : IDisposable
     /// <summary>The same for the controllers a context disposes together, so
     /// the waits of <see cref="AwaitInputRead"/> run side by side however
     /// few threads dispose them.</summary>
-    internal static void ReleaseAll(HMController[] all)
+    internal static void ReleaseAll(HMController[] all, int lockMs = Timeout.Infinite)
     {
         long end = Environment.TickCount64 + Internal.TimeoutScale.Apply(ReleaseAllMs);
         foreach (var c in all)
-            try { c.ReleaseForGood(wait: Environment.TickCount64 < end); } catch { }
+            try { c.ReleaseForGood(wait: Environment.TickCount64 < end, lockMs); } catch { }
     }
 
     /// <summary>Send the release frames, then let the device go. The
@@ -2422,9 +2419,10 @@ public sealed partial class HMController : IDisposable
     /// would press the key again before the device is removed. So from here
     /// this controller's frames go into memory no device reads, and wait for
     /// no delivery.</summary>
-    private void ReleaseForGood(bool wait)
+    private void ReleaseForGood(bool wait, int lockMs)
     {
-        lock (_submitLock)
+        if (!Monitor.TryEnter(_submitLock, lockMs)) return;
+        try
         {
             if (_disposed || !_deliverEvery) return;
             if (!wait) _deliveryMisses = 3;
@@ -2433,6 +2431,7 @@ public sealed partial class HMController : IDisposable
             _inputEvent = IntPtr.Zero;
             _deliverEvery = false;
         }
+        finally { Monitor.Exit(_submitLock); }
     }
 
     /// <summary>Hold the next frame until the driver has delivered the last

@@ -120,9 +120,11 @@ internal static class OwnerSweep
     private static int s_exitHookRegistered;
 
     /// <summary>Remove this process's devices when it exits without having
-    /// disposed its controllers. Registered with the owner claim. A killed
-    /// process runs no handler, and the next sweep of any program removes
-    /// its devices through its record instead.</summary>
+    /// disposed its controllers, and let go of the keys and buttons it holds
+    /// when it ends on an unhandled exception, after which the runtime raises
+    /// no ProcessExit. Registered with the owner claim. A killed process runs
+    /// no handler, and the next sweep of any program removes its devices
+    /// through its record instead.</summary>
     internal static void RegisterExitCleanup()
     {
         if (Interlocked.Exchange(ref s_exitHookRegistered, 1) != 0) return;
@@ -130,7 +132,20 @@ internal static class OwnerSweep
         {
             try { RemoveOwnDevicesAtExit(); } catch { }
         };
+        // The devices stay as a killed program's do: on UMDF2 for the next
+        // sweep, and on USB/IP they go with the process. This runs on the
+        // thread that threw, which still holds every lock it held, so the
+        // wait for a controller another thread is submitting to is bounded.
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            if (!e.IsTerminating) return;
+            try { HMController.ReleaseAll(removing: true, lockMs: CrashLockMs); } catch { }
+        };
     }
+
+    // How long a program that ends on an unhandled exception waits for one
+    // controller another of its threads is submitting to.
+    private const int CrashLockMs = 250;
 
     /// <summary>The exit handler's bound on its waits for work it does not
     /// control: the join of the phantom cleanup, the wait for a create in

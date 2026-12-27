@@ -256,9 +256,6 @@ internal static partial class Uninstaller
                     // This process's logs live in a folder the next step
                     // deletes, so they close first and take no more lines.
                     DeviceOrchestrator.CloseLogs();
-                    // Keyboards and mice of this process that it has not
-                    // disposed still have hmswd.exe running.
-                    Usbip.UsbipReleaseHelper.End();
                     Step(told, "files", () => ActFiles(told));
                 }
             }
