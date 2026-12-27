@@ -12,14 +12,14 @@
 # root\HIDMaestroXUSB, root\HIDMaestroGipParent), where IsHidMaestroOwned
 # takes any ID that holds "HIDMaestro". Every controller devnode the SDK
 # creates carries one of the four, under any enumerator. Since 2.4.4 every
-# device but a digitizer and an Xbox 360 pad's is a software device in a
-# container of its own, SWD\VID_xxxx&PID_yyyy, as a mouse's has been since
-# 2.4.3 (issue #81), and a Bluetooth profile's is under SWD with the
-# segment it has had since 2.4.2, {00001124-...}_VID&... or
-# {00001812-...}&Dev&VID_... (issue #80). A digitizer's is under
-# ROOT\HIDClass, where every one of them was before, and an Xbox 360
-# pad's under ROOT\VID_xxxx&PID_yyyy&IG_00 with its XUSB companion under
-# SWD\HIDMAESTRO. An Xbox pad that takes xinputhid is under
+# device but a digitizer is a software device in a container of its own,
+# SWD\VID_xxxx&PID_yyyy, as a mouse's has been since 2.4.3 (issue #81),
+# and a Bluetooth profile's is under SWD with the segment it has had since
+# 2.4.2, {00001124-...}_VID&... or {00001812-...}&Dev&VID_... (issue #80).
+# A digitizer's is under ROOT\HIDClass, where every one of them was before.
+# An Xbox 360 pad's is SWD\VID_xxxx&PID_yyyy&REV_rrrr&IG_00, below its XUSB
+# companion, SWD\HIDMAESTRO. It was under ROOT\VID_xxxx&PID_yyyy&IG_00
+# beside the companion. An Xbox pad that takes xinputhid is under
 # SWD\HIDMAESTRO_VID_xxxx_PID_yyyy&IG_00, since 2.4.4 with the pad's own
 # IDs ahead for a pad on a cable,
 # SWD\HIDMAESTRO_VID&xxxx_PID&zzzz_VID_xxxx_PID_yyyy&IG_00, below a device
@@ -359,8 +359,8 @@ function Test-HMUsbipHostHardwareIds {
 # device that $Records (an HMOwnedUsb) names by USB instance id or by port,
 # with every devnode below it. The host controller and the hub are left
 # out. A devnode is listed once, also one that carries a HIDMaestro
-# hardware ID and is the child of another (a pad below its
-# SWD\HIDMAESTRO_GIP device).
+# hardware ID and is the child of another (a pad below its XUSB companion
+# or its SWD\HIDMAESTRO_GIP device).
 function Select-HMOwnedDevnodes {
     param([object[]]$Nodes, [object]$Records = $null)
     if ($null -eq $Records) { $Records = New-Object HMOwnedUsb }

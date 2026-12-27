@@ -22,8 +22,8 @@
 // notification and does not watch its own, so S77 fails when that own
 // notification comes after RemoveDevice let the PnP lock go, or not at
 // all. A DualShock 4, whose parent is a software device, the same pad under
-// ROOT, where a digitizer's parent is, and an Xbox 360 wired are timed,
-// each in a window of its own.
+// ROOT, where a digitizer's parent is, and an Xbox 360 wired, whose parent
+// stands below its XUSB companion, are timed, each in a window of its own.
 //
 // A controller on the USB/IP backend leaves by plug-out: its Dispose
 // unplugs the device from the host controller, and Windows removes the USB
@@ -528,12 +528,11 @@ internal static class Program
         // with its HID child (SwDeviceClose through hmswd.exe), the
         // DualShock 4 above, a ROOT HID device with its child
         // (SetupDiRemoveDevice), a digitizer's kind, made here by the
-        // library's test switch, an Xbox 360's ROOT device and its software
-        // XUSB companion, and an xinputhid software device with its HID
-        // children.
+        // library's test switch, an Xbox 360's two software devices, its HID
+        // parent and then the XUSB companion above it, and an xinputhid
+        // software device with its HID children.
         //
-        // An Xbox 360's ROOT parent defers its child as the root HID device
-        // does, so its child is timed too, in a window of its own. An
+        // An Xbox 360's child is timed too, in a window of its own. An
         // xinputhid device's children are removed after its software close:
         // one still in the tree at its call counts gone without a
         // notification, or not gone, and CheckRemovals fails on either.

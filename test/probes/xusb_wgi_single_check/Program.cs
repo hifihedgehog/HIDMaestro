@@ -1,57 +1,52 @@
 // The XUSB-companion family registers as exactly ONE WGI gamepad (issue #59).
 //
 // A virtual Xbox 360 registered as TWO gamepads in Windows.Gaming.Input, so
-// shell surfaces that aggregate gamepads read every press twice. The xinputhid
-// tripwire (UpperFilters="xinputhid" on the main HID parent, a pure string
-// check inside WGI's OnPnpDeviceAdded) was stamped in creation step 5, two
-// steps after the devnode went live, and WGI usually classified the HID child
-// first: absent-at-arrival in 5 of 5 measured creates, doubled WGI in 4 of 5.
+// shell surfaces that aggregate gamepads read every press twice. WGI makes a
+// gamepad of an XUSB device and one of a HID device, unless the HID device
+// stands below an XUSB device of the setup class XnaComposite, as a real
+// pad's does (PnpDevice::TrySetParent in Windows.Gaming.Input.dll).
 //
-// Fixing the stamp's timing turned out not to be enough, and this probe is
-// how that was learned: with the value written right after registration, and
-// again with it in the SetupDi property state before the devnode existed,
-// WGI still admitted the HID child at FIRST arrival, 2 gamepads in 3 of 3
-// cycles each way. Only a RE-arrival is gated - disabling and re-enabling
-// the live HID child collapsed 2 to 1 every time, the same mechanism as the
-// reporter's clear/restore/restart toggle. The shipped fix is therefore the
-// pair: SPDRP_UPPERFILTERS in the pre-registration property state (so the
-// value is present from birth with no sweep race), plus one deliberate
-// restart of the main devnode in step 5, after the XUSB companion exists,
-// with the HID child re-waited before the controller is handed over.
+// Through 2.4.3 the pad's HID parent stood beside its XUSB companion, under
+// ROOT. The string xinputhid in that parent's UpperFilters kept WGI from
+// taking its HID device, and only at a second arrival: with the string there
+// from birth WGI still listed two gamepads in 3 of 3 creates, and one after
+// the HID device had gone and come back. So every create restarted the
+// parent once, and every program that listens for devices heard the pad
+// arrive twice. Since 2.4.4 the companion is made first, in the class
+// XnaComposite, and the HID parent below it, with no string and no restart.
 //
-// Each create cycle asserts four things:
+// Each create cycle asserts five things:
 //
-//   1. The tripwire is on the main devnode.
+//   1. The pad's XUSB device is the only one that came, has the class
+//      XnaComposite and stands above the pad's HID device. None of the
+//      devices from the HID device up to it has xinputhid for an upper
+//      filter: GameInput takes the string on an XUSB device for an Xbox One
+//      pad, and the filter itself would give the HID device a descriptor of
+//      its own.
 //   2. WGI shows exactly ONE gamepad for the virtual (Gamepad and
 //      RawGameController both, matched by VID/PID, less any 045E:028E entry
 //      WGI listed before the first create, so a real pad or another
 //      program's virtual one cannot contaminate the count). The {EC87F1E3}
 //      XUSB interfaces present are printed.
 //   3. XInput still sees the controller.
-//   4. The HID child still reports exactly 10 buttons. The main parent is
-//      Class HIDClass, so a filter value present at start could in
-//      principle load xinputhid.sys and synthesize its 15-button Xbox
-//      One-style descriptor, the trap that rules out driverMode=xinputhid
-//      for the 360 family. Measured: it does not bind here, and 10 buttons
-//      survive. If this assertion ever fails, the fix traded a doubled
-//      gamepad for a wrong descriptor and must be pulled.
+//   4. The HID child still reports exactly 10 buttons. xinputhid.sys would
+//      give it 15, in its Xbox One descriptor.
+//   5. The pad's HID device arrived once and has not left.
 //
 // Three cycles, because the race this guards against was probabilistic.
 //
 // With no profiles named, a fourth create on UMDF2 runs beside another
 // program that opens the new pad's HID child as it arrives, with a read
 // pending and no removal watch. The probe's own thread is that program.
-// Windows then refuses the create's restart of the main devnode after about
-// 5.5 s. The child's interface still goes and comes back, and the pad has to
-// pass the same four checks while the other program has it open.
+// Through 2.4.3 Windows refused the create's restart then, after about
+// 5.5 s, and the child's interface went and came back meanwhile. The pad has
+// to pass the same five checks while the other program has it open.
 //
 // On the USB/IP backend the controller is the XUSB function: a USB device
 // xusb22 binds, which publishes the XUSB interface and makes the HID child
-// itself. There is no HIDMaestro devnode to carry the tripwire, so check 1
-// becomes what that backend presents in its place: the device's service is
-// xusb22, no xinputhid filter sits on it or on its HID child, and exactly
-// one XUSB interface is the device's own. Check 4 counts the buttons of
-// the HID child xusb22 makes. Checks 2 and 3 are the same on both.
+// itself. The checks are the same there, and check 1 also reads the
+// device's service, xusb22. Check 4 counts the buttons of the HID child
+// xusb22 makes.
 //
 // Arguments: [--backend umdf2|usbip] [--profiles id,id,...|family]. With
 // none, xbox-360-wired on the backend Auto resolves to, as the battery
@@ -147,6 +142,20 @@ static class XusbWgiSingleCheck
     [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
     static extern int CM_Get_Device_Interface_ListW(ref Guid g, string? deviceId,
         char[] buffer, uint bufferLen, uint flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+    static extern int CM_Locate_DevNodeW(out uint devInst, string deviceId, uint flags);
+    [DllImport("cfgmgr32.dll")]
+    static extern int CM_Get_Parent(out uint parent, uint devInst, uint flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+    static extern int CM_Get_Device_IDW(uint devInst, char[] buffer, int length, uint flags);
+    delegate int NotifyCallback(IntPtr notify, IntPtr context, int action, IntPtr eventData, int size);
+    [DllImport("cfgmgr32.dll")]
+    static extern int CM_Register_Notification(byte[] filter, IntPtr context, NotifyCallback callback, out IntPtr notify);
+    [DllImport("cfgmgr32.dll")] static extern int CM_Unregister_Notification(IntPtr notify);
+
+    /// <summary>The setup class of a real Xbox 360 pad's XUSB device
+    /// (xusb22.inf).</summary>
+    static readonly Guid XnaComposite = new("D61CA365-5AF4-4486-998B-9DB4734C6CA3");
 
     /// <summary>Every PRESENT {EC87F1E3} XUSB device interface. Which side
     /// of the doubling this run is on: two of these means two XUSB
@@ -227,6 +236,49 @@ static class XusbWgiSingleCheck
     /// <summary>Whether the path names the identity the cycle runs.</summary>
     static bool OfIdentity(string path) =>
         path.Contains($"vid_{Vid:x4}", StringComparison.OrdinalIgnoreCase) && path.Contains($"pid_{Pid:x4}", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>What a program that listens for HID devices hears of the
+    /// identity: how often one arrived and how often one left since the last
+    /// <see cref="Clear"/>.</summary>
+    sealed class HidArrivals : IDisposable
+    {
+        readonly NotifyCallback _callback;
+        readonly IntPtr _notify;
+        int _came, _left;
+
+        public HidArrivals()
+        {
+            // CM_NOTIFY_FILTER, 416 bytes: the size, no flags, type 0 (a
+            // device interface), a reserved word and the interface class.
+            var filter = new byte[416];
+            BitConverter.GetBytes(filter.Length).CopyTo(filter, 0);
+            HidD_GetHidGuid(out Guid hid);
+            hid.ToByteArray().CopyTo(filter, 16);
+            _callback = OnEvent;
+            int cr = CM_Register_Notification(filter, IntPtr.Zero, _callback, out _notify);
+            if (cr != 0) throw new InvalidOperationException($"CM_Register_Notification answered 0x{cr:X}");
+        }
+
+        public int Came => Volatile.Read(ref _came);
+        public int Left => Volatile.Read(ref _left);
+
+        public void Clear()
+        {
+            Volatile.Write(ref _came, 0);
+            Volatile.Write(ref _left, 0);
+        }
+
+        int OnEvent(IntPtr notify, IntPtr context, int action, IntPtr eventData, int size)
+        {
+            // CM_NOTIFY_EVENT_DATA: two words, the interface class and the
+            // path. Actions 0 and 1 are an interface's arrival and removal.
+            if (action is 0 or 1 && OfIdentity(Marshal.PtrToStringUni(eventData + 24) ?? ""))
+                Interlocked.Increment(ref action == 0 ? ref _came : ref _left);
+            return 0;
+        }
+
+        public void Dispose() => CM_Unregister_Notification(_notify);
+    }
 
     /// <summary>A program that opens the first HID child of the identity to
     /// arrive after it started, reads from it, and does not watch for its
@@ -339,29 +391,53 @@ static class XusbWgiSingleCheck
         WgiPins.Raws().Where(r => r.HardwareVendorId == Vid && r.HardwareProductId == WgiPid)
             .Select(r => r.NonRoamableId).ToHashSet(StringComparer.Ordinal);
 
-    /// <summary>UpperFilters on the main devnode, found by ControllerIndex
-    /// under the &IG_00 enumerator forms the orchestrator uses.</summary>
-    static string[] MainUpperFilters()
+    /// <summary>A device and the devices above it, the nearest first.</summary>
+    static List<string> Upward(string instance)
     {
-        foreach (var enumRoot in new[] { "ROOT", "SWD" })
+        var ids = new List<string>();
+        var buffer = new char[400];
+        for (int cr = CM_Locate_DevNodeW(out uint node, instance, 0);
+             cr == 0 && CM_Get_Device_IDW(node, buffer, buffer.Length, 0) == 0; cr = CM_Get_Parent(out node, node, 0))
+            ids.Add(new string(buffer, 0, Array.IndexOf(buffer, '\0')));
+        return ids;
+    }
+
+    static T? Value<T>(string instance, string name) where T : class
+    {
+        using var k = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\{instance}");
+        return k?.GetValue(name) as T;
+    }
+
+    /// <summary>Check 1 (header) on the devices a create made: the XUSB
+    /// interfaces that hold <paramref name="named"/> and the HID devices of
+    /// the identity, less the ones that were there before it.</summary>
+    static void CheckDevices(HMBackend on, string named, HashSet<string> xusbBefore, HashSet<string> hidBefore)
+    {
+        List<string> xusb;
+        string? hid;
+        var arrival = System.Diagnostics.Stopwatch.StartNew();
+        // On USB/IP they come once xusb22 has bound the device.
+        while (true)
         {
-            using var rootKey = Registry.LocalMachine.OpenSubKey(
-                $@"SYSTEM\CurrentControlSet\Enum\{enumRoot}");
-            if (rootKey == null) continue;
-            foreach (var sub in rootKey.GetSubKeyNames())
-            {
-                if (sub.IndexOf($"VID_{Vid:X4}&PID_{Pid:X4}&IG_00",
-                                StringComparison.OrdinalIgnoreCase) < 0) continue;
-                using var subKey = rootKey.OpenSubKey(sub);
-                if (subKey == null) continue;
-                foreach (var inst in subKey.GetSubKeyNames())
-                {
-                    using var k = subKey.OpenSubKey(inst);
-                    if (k?.GetValue("UpperFilters") is string[] v) return v;
-                }
-            }
+            xusb = XusbInterfaces().Where(s => !xusbBefore.Contains(s) && s.Contains(named, StringComparison.OrdinalIgnoreCase)).ToList();
+            hid = HidPaths().FirstOrDefault(p => OfIdentity(p) && !hidBefore.Contains(p));
+            if ((xusb.Count > 0 && hid != null) || arrival.ElapsedMilliseconds >= 10_000) break;
+            Thread.Sleep(25);
         }
-        return Array.Empty<string>();
+        Check("exactly one XUSB interface came with the pad", xusb.Count == 1, $"{xusb.Count}");
+        string device = xusb.Count > 0 ? InstanceOf(xusb[0]) : "";
+        var up = hid == null ? new List<string>() : Upward(InstanceOf(hid));
+        int at = up.FindIndex(id => id.Equals(device, StringComparison.OrdinalIgnoreCase));
+        Check("the pad's XUSB device stands above its HID device", at > 0,
+              up.Count == 0 ? "no HID device" : string.Join(" < ", up.Take(at > 0 ? at + 1 : up.Count)));
+        string? service = device.Length > 0 ? Value<string>(device, "Service") : null, setupClass = device.Length > 0 ? Value<string>(device, "ClassGUID") : null;
+        string wanted = on == HMBackend.Usbip ? "xusb22" : "WUDFRd";
+        Check($"it has the setup class of a real pad's, XnaComposite, and the service {wanted}",
+              Guid.TryParse(setupClass, out var g) && g == XnaComposite && wanted.Equals(service, StringComparison.OrdinalIgnoreCase),
+              $"class {setupClass ?? "none"}, service {service ?? "none"}");
+        var filtered = up.Take(at + 1).Where(id => Value<string[]>(id, "UpperFilters") is { } f && f.Contains("xinputhid", StringComparer.OrdinalIgnoreCase)).ToList();
+        Check("no device from the HID device up to it has xinputhid for an upper filter", at > 0 && filtered.Count == 0,
+              filtered.Count > 0 ? string.Join(", ", filtered) : $"{at + 1} devices");
     }
 
     static string? FindDevnode(string pattern)
@@ -515,9 +591,9 @@ static class XusbWgiSingleCheck
     }
 
     /// <summary>Three fresh creates of <paramref name="prof"/> on
-    /// <paramref name="backend"/>, each held to the four checks, and with
-    /// <paramref name="held"/> a fourth that another program's open handle
-    /// keeps Windows from restarting.</summary>
+    /// <paramref name="backend"/>, each held to the five checks, and with
+    /// <paramref name="held"/> a fourth of a pad that another program has
+    /// open from its arrival on.</summary>
     static void Cycles(HMContext ctx, HMProfile prof, HMBackend backend, bool held)
     {
         Vid = prof.VendorId;
@@ -553,53 +629,27 @@ static class XusbWgiSingleCheck
             if (info.Pid != null) usbPid = Convert.ToUInt16(info.Pid, 16);
         }
 
+        using var heard = new HidArrivals();
         for (int cycle = 1; cycle <= (held ? 4 : 3); cycle++)
         {
             Console.WriteLine();
             Console.WriteLine($"-- {prof.Id} cycle {cycle}: fresh create{(cycle == 4 ? " of a pad another program opens as it arrives" : "")} --");
             HMController? c = null;
             var xusbBefore = XusbInterfaces().ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var hidBefore = HidPaths().ToHashSet(StringComparer.OrdinalIgnoreCase);
+            heard.Clear();
             PadHolder? holder = cycle == 4 ? new PadHolder() : null;
             try
             {
                 var took = System.Diagnostics.Stopwatch.StartNew();
                 c = ctx.CreateController(prof, null, backend);
-                Console.WriteLine($"  on {c.Backend}");
-                if (holder != null)
-                    Check("control: the other program has the pad open, and Windows refused its restart",
-                          holder.Open && took.ElapsedMilliseconds >= 4000, $"open {holder.Open}, the create took {took.ElapsedMilliseconds} ms");
+                Console.WriteLine($"  on {c.Backend}, in {took.ElapsedMilliseconds} ms");
+                if (holder != null) Check("control: the other program has the pad open", holder.Open);
 
-                if (c.Backend == HMBackend.Umdf2)
-                {
-                    var filters = MainUpperFilters();
-                    Check("the xinputhid tripwire is on the main devnode",
-                          filters.Any(f => string.Equals(f, "xinputhid", StringComparison.OrdinalIgnoreCase)),
-                          filters.Length > 0 ? string.Join(",", filters) : "(absent)");
-                }
-                else
-                {
-                    // In the tripwire's place: the device is xusb22's, no
-                    // xinputhid filter on it, and one XUSB interface its own.
-                    // The device is the one whose XUSB interface arrived with
-                    // this create: its path names its instance.
-                    string? path = null;
-                    var arrival = System.Diagnostics.Stopwatch.StartNew();
-                    // A wireless pad's device is the receiver, of the
-                    // identity the profile's xinput.information gives.
-                    while ((path = XusbInterfaces().FirstOrDefault(s => !xusbBefore.Contains(s)
-                                && s.Contains($"usb#vid_{usbVid:x4}&pid_{usbPid:x4}#", StringComparison.OrdinalIgnoreCase))) == null
-                           && arrival.ElapsedMilliseconds < 10_000) Thread.Sleep(25);
-                    string usb = path == null ? "" : InstanceOf(path);
-                    using var k = usb.Length == 0 ? null : Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\{usb}");
-                    string service = k?.GetValue("Service") as string ?? "(none)";
-                    string[] upper = k?.GetValue("UpperFilters") as string[] ?? Array.Empty<string>();
-                    Check("the USB device's service is xusb22, with no xinputhid filter", string.Equals(service, "xusb22", StringComparison.OrdinalIgnoreCase)
-                          && !upper.Any(f => f.Equals("xinputhid", StringComparison.OrdinalIgnoreCase)), $"{usb}: service {service}, upper filters {string.Join(",", upper)}");
-                    string hash = usb.Replace('\\', '#');
-                    int own = usb.Length == 0 ? 0 : XusbInterfaces().Count(s => s.Contains(hash, StringComparison.OrdinalIgnoreCase));
-                    Check("exactly one XUSB interface is the device's own", own == 1, $"{own}");
-                }
-
+                // On UMDF2 the XUSB device is the companion. On USB/IP it is
+                // the USB device, a wireless pad's the receiver, of the
+                // identity the profile's xinput.information gives.
+                CheckDevices(c.Backend, c.Backend == HMBackend.Usbip ? $"usb#vid_{usbVid:x4}&pid_{usbPid:x4}#" : "swd#hidmaestro#", xusbBefore, hidBefore);
 
                 // WGI settles asynchronously; poll until the virtual shows up,
                 // then hold for a moment so a late second registration would
@@ -654,6 +704,8 @@ static class XusbWgiSingleCheck
                 else
                     Check("the HID child reports its buttons, the same count every cycle", buttons > 0 && buttons == firstButtons,
                           $"buttons={buttons}, first cycle {firstButtons}");
+                Check("a program that listens for HID devices heard the pad arrive once and not leave", heard is { Came: 1, Left: 0 },
+                      $"{heard.Came} arrival(s), {heard.Left} removal(s)");
             }
             catch (Exception ex)
             {
@@ -663,15 +715,17 @@ static class XusbWgiSingleCheck
             {
                 holder?.Dispose();
                 try { c?.Dispose(); } catch { }
-                // XUSB-companion teardown runs several seconds; wait until
-                // WGI has let go so the next cycle starts from zero.
+                // Wait until WGI has let go and Windows has told of the
+                // pad's removal, so the next cycle starts from zero.
                 var gone = System.Diagnostics.Stopwatch.StartNew();
                 while (gone.ElapsedMilliseconds < 30000)
                 {
                     Thread.Sleep(100);
-                    if (WgiCounts(bench) is { Gamepads: 0, Raw: 0 }) break;
+                    if (WgiCounts(bench) is { Gamepads: 0, Raw: 0 } && heard.Left >= heard.Came) break;
                 }
             }
+            Check("control: it heard the pad leave after the Dispose", heard.Came > 0 && heard.Left == heard.Came,
+                  $"{heard.Came} arrival(s), {heard.Left} removal(s)");
         }
     }
 

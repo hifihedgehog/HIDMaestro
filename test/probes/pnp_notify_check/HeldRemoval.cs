@@ -547,7 +547,6 @@ internal static class HeldRemoval
         LeftoverChecks(check);
         SoftwareDeviceChecks(check);
         KeptLeaseChecks(check);
-        RestartWaitChecks(check);
         LeftInPlaceChecks(check);
         FullRemovalEndChecks(check);
         RequestChecks(check);
@@ -1193,8 +1192,8 @@ internal static class HeldRemoval
         // SWD\VID_054C&PID_09CC\<token>. Through 2.4.3 it was
         // ROOT\HIDCLASS\<token>, where a touch screen's still is.
         string token = DeviceIdentity.ForIndex(15).Token;
-        string pad = $@"ROOT\VID_045E&PID_028E&IG_00\{token}", companion = $@"SWD\HIDMAESTRO\{token}";
-        string wireless = $@"ROOT\VID_045E&PID_02A1&IG_00\{token}";
+        string pad = $@"SWD\VID_045E&PID_028E&REV_0114&IG_00\{token}", companion = $@"SWD\HIDMAESTRO\{token}";
+        string wireless = $@"SWD\VID_045E&PID_02A1&REV_0005&IG_00\{token}";
         string mouse = $@"SWD\VID_046D&PID_C08B\{token}", own = $@"SWD\VID_054C&PID_09CC\{token}";
         string root = $@"ROOT\HIDCLASS\{token}";
 
@@ -1209,8 +1208,8 @@ internal static class HeldRemoval
               $"leftovers of {string.Join(", ", taken)}, and of another identity {(ControllerLease.LeftoverOf(census, token) == null ? "none" : "one")}");
 
         // The parent ID each kind of plan gives. Under ROOT it is the one
-        // device a create leaves to its registration gate. No plan names the
-        // companion.
+        // device a create leaves to its registration gate. An Xbox 360 pad's
+        // is the HID parent's, which stands below the companion.
         string ParentOf(string id) => PresentationPlan.Of(Profile(id).Inner).ParentId(token) ?? "";
         var plans = new[]
         {
@@ -1224,7 +1223,7 @@ internal static class HeldRemoval
             ("dualsense-composite", ""),
         };
         var wrong = plans.Where(p => !string.Equals(ParentOf(p.Item1), p.Item2, StringComparison.OrdinalIgnoreCase)).ToList();
-        check("the parent ID a plan gives, by kind: a USB and a Bluetooth pad's and mouse's under SWD, a touch screen's under ROOT, a wired and a wireless Xbox 360 pad's each its own and neither the companion's, none for a composite",
+        check("the parent ID a plan gives, by kind: a USB and a Bluetooth pad's and mouse's and an Xbox 360 pad's under SWD, a wired and a wireless Xbox 360 pad's each its own and neither the companion's, a touch screen's under ROOT, none for a composite",
               wrong.Count == 0, wrong.Count == 0 ? $"{plans.Length} plans" : string.Join("; ", wrong.Select(p => $"{p.Item1}: {ParentOf(p.Item1)}")));
 
         (Machine M, string AtSetup, bool Released, Exception? Thrown) Create(string kind, OwnerCensus.DeviceGroup? left, bool holder, params string[] present)
@@ -1252,24 +1251,33 @@ internal static class HeldRemoval
         OwnerCensus.DeviceGroup Left(params string[] ids) => new(token, 15, ids.ToList(), OwnerCensus.Owner.Dead, null);
         string Calls(Machine m) => $"calls [{string.Join(", ", m.Calls.Select(c => c.Replace(token, "<token>")))}]";
 
+        // An Xbox 360 pad's parent stands below its companion and is closed
+        // before it, as a dispose closes them. The census lists the
+        // companion first, by its name.
         var a = Create("dualshock-4-v2", Left(companion, pad), holder: false, companion, pad);
-        check("a closed program's Xbox 360 pad under the identity of a DualShock 4's create -> its parent and then its companion go before the create makes a device",
+        check("a closed program's Xbox 360 pad under the identity of a DualShock 4's create -> its parent and then its companion are closed before the create makes a device",
               a.AtSetup == "none" && a.M.Violations.Count == 0
-              && a.M.Calls.SequenceEqual(new[] { $"query {pad}", $"remove {pad}", $"close {companion}" }),
+              && a.M.Calls.SequenceEqual(new[] { $"close {pad}", $"close {companion}" }),
               $"in the tree when the create began its device: {a.AtSetup}; {Calls(a.M)}");
 
-        // The companion's ID is the create's own in the next two, and the
-        // companion left goes in both.
-        var other = Create("xbox-360-wireless", Left(companion, pad), holder: false, companion, pad);
-        check("a closed program's wired Xbox 360 pad under the identity of a wireless one's create -> its parent and then its companion go before the create makes a device",
-              other.AtSetup == "none" && other.M.Violations.Count == 0
-              && other.M.Calls.SequenceEqual(new[] { $"query {pad}", $"remove {pad}", $"close {companion}" }),
-              $"in the tree when the create began its device: {other.AtSetup}; {Calls(other.M)}");
+        // The companion's ID is the create's own in the next two, and in the
+        // second the parent's is too.
+        foreach (string kind in new[] { "xbox-360-wireless", "xbox-360-wired" })
+        {
+            var other = Create(kind, Left(companion, pad), holder: false, companion, pad);
+            check($"a closed program's wired Xbox 360 pad under the identity of the create of {kind} -> its parent and then its companion are closed before the create makes a device",
+                  other.AtSetup == "none" && other.M.Violations.Count == 0
+                  && other.M.Calls.SequenceEqual(new[] { $"close {pad}", $"close {companion}" }),
+                  $"in the tree when the create began its device: {other.AtSetup}; {Calls(other.M)}");
+        }
 
-        var same = Create("xbox-360-wired", Left(companion, pad), holder: false, companion, pad);
-        check("a closed program's wired Xbox 360 pad under the identity of a wired one's create -> its companion goes, and its parent, the create's own prior life, is left to the registration gate",
-              same.AtSetup == pad.Replace(token, "<token>") && same.M.Calls.SequenceEqual(new[] { $"close {companion}" }),
-              $"in the tree when the create began its device: {same.AtSetup}; {Calls(same.M)}");
+        // 2.4.3 had the pad's parent under ROOT, beside the companion.
+        string older = $@"ROOT\VID_045E&PID_028E&IG_00\{token}";
+        var before = Create("xbox-360-wired", Left(companion, older), holder: false, companion, older);
+        check("an Xbox 360 pad a closed program on 2.4.3 left under ROOT, under the identity of the same profile's create -> its parent and then its companion go before the create makes a device",
+              before.AtSetup == "none" && before.M.Violations.Count == 0
+              && before.M.Calls.SequenceEqual(new[] { $"query {older}", $"remove {older}", $"close {companion}" }),
+              $"in the tree when the create began its device: {before.AtSetup}; {Calls(before.M)}");
 
         var b = Create(Touchscreen, Left(root, mouse), holder: false, root, mouse);
         check("a closed program's mouse beside a prior life of the create's own ROOT device -> the mouse goes, and the prior life is left to the registration gate",
@@ -1586,7 +1594,7 @@ internal static class HeldRemoval
     static void KeptLeaseChecks(Action<string, bool, string> check)
     {
         string token = DeviceIdentity.ForIndex(15).Token;
-        string mouse = $@"SWD\VID_046D&PID_C08B\{token}", pad = $@"ROOT\VID_045E&PID_028E&IG_00\{token}";
+        string mouse = $@"SWD\VID_046D&PID_C08B\{token}", pad = $@"SWD\VID_045E&PID_028E&REV_0114&IG_00\{token}";
         bool Released(ControllerLease lease) => (int)typeof(ControllerLease).GetField("_released", AnyInstance)!.GetValue(lease)! != 0;
         OwnerCensus.DeviceGroup OnBoth() => new(token, 15, new List<string> { mouse, pad }, OwnerCensus.Owner.Self, null)
         {
@@ -1660,47 +1668,6 @@ internal static class HeldRemoval
               gone is { Back: true, Released: true }, $"{gone}");
         check("control: a device that is still there, or a controller that was not disposed -> its lease stays",
               there is { Back: false, Released: false } && alive is { Back: false, Released: false }, $"still there: {there}; not disposed: {alive}");
-    }
-
-    /// <summary>The waits after the restart of an Xbox 360 type pad's main
-    /// device. Windows can refuse the restart, and through 2.4.2 the create
-    /// went through its waits then too, since the restart answered that it
-    /// had been made.</summary>
-    static void RestartWaitChecks(Action<string, bool, string> check)
-    {
-        const uint Started = 0x8, HasProblem = 0x400, FailedStart = 10;
-        (string Answer, int Looks) After(bool restarted, bool inTree, uint childProblem)
-        {
-            var m = new Machine(holder: false);
-            m.Nodes[Parent].InTree = inTree;
-            int looks = 0;
-            var saved = (DeviceOrchestrator.HidChildOf, DeviceOrchestrator.DevnodeStatus, DeviceOrchestrator.DriverHalf, DeviceOrchestrator.RemovalPending);
-            DeviceOrchestrator.HidChildOf = _ => { looks++; return Child; };
-            DeviceOrchestrator.DevnodeStatus = id => id == Child && childProblem != 0 ? (true, HasProblem, childProblem) : (true, Started, 0);
-            DeviceOrchestrator.DriverHalf = _ => default;
-            DeviceOrchestrator.RemovalPending = _ => false;
-            try
-            {
-                return (Hooked(m, () =>
-                {
-                    try { return DeviceOrchestrator.AwaitRestarted(Parent, 15, restarted) ? "there" : "not there"; }
-                    catch (InvalidOperationException e) { return e.Message; }
-                }), looks);
-            }
-            finally
-            {
-                (DeviceOrchestrator.HidChildOf, DeviceOrchestrator.DevnodeStatus, DeviceOrchestrator.DriverHalf, DeviceOrchestrator.RemovalPending) = saved;
-            }
-        }
-        string failure = $"The device {Child} failed its start, problem code {FailedStart}.";
-        var broken = After(restarted: false, inTree: true, FailedStart);
-        var well = After(restarted: false, inTree: true, 0);
-        var left = After(restarted: false, inTree: false, FailedStart);
-        var control = After(restarted: true, inTree: true, FailedStart);
-        check("Windows refuses the restart of a new pad's main device and its HID child has failed its start -> the create fails and names the child, as after a restart",
-              broken.Answer == failure && control.Answer == failure, $"refused: {broken.Answer}; restarted: {control.Answer}");
-        check("control: refused with the child started -> the child is there; the device out of the tree -> nothing is waited for",
-              well.Answer == "there" && left is { Answer: "not there", Looks: 0 }, $"refused: {well.Answer}; out of the tree: {left.Answer} after {left.Looks} look(s)");
     }
 
     /// <summary>HMContext.CreateUnderLease with its machine steps replaced,
