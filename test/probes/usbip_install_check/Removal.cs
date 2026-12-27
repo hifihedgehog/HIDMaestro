@@ -212,6 +212,37 @@ internal static partial class Program
             Record("remove: with usbip-win2 included, it all goes",
                    Pnp.RootDevnodes(UdeHardwareId).Count == 0 && UdePackages().Count == 0 && foreignCleared.All(e => e.Outcome != "Failed"), Snapshot());
             Registry.LocalMachine.DeleteSubKeyTree(RecordKey, throwOnMissingSubKey: false);
+
+            // ── R02: another program's older release is moved ─────────────
+            // That release on a host controller with no record of
+            // HIDMaestro's, as its own installer leaves it. Its bytes are
+            // none an earlier HIDMaestro installed, so the request layout it
+            // speaks is what names it, and the first composite create of a
+            // process puts the pinned release on it.
+            var (theirs, _) = RegisterOnly();
+            Registry.LocalMachine.DeleteSubKeyTree(RecordKey, throwOnMissingSubKey: false);
+            int put = Pnp.ForceDriver(foreignInf, UdeHardwareId);
+            string? oldOem = Pnp.DriverInf(theirs);
+            bool answered = Answers();
+            string? spokeBefore = SpokenLayout();
+            int movesBefore = LegacyMoves();
+            var moveTook = Stopwatch.StartNew();
+            ResetLegacyCheck();
+            HMContext.InstallUsbipBackend();
+            moveTook.Stop();
+            string? newOem = Pnp.DriverInf(theirs);
+            Record($"remove: the first create moves another program's host controller ({foreignFrom}) to the pinned release",
+                   put == 0 && answered && spokeBefore == "0.9.8.0" && LegacyMoves() == movesBefore + 1
+                   && newOem != null && InfDriverVer(newOem).Equals(PinnedVer, StringComparison.OrdinalIgnoreCase)
+                   && Answers() && SpokenLayout() == "0.9.8.1",
+                   $"force {put}, answered {answered}, {theirs} spoke {spokeBefore ?? "none"} from {oldOem} and speaks {SpokenLayout() ?? "none"} from {newOem} " +
+                   $"at {(newOem == null ? "" : InfDriverVer(newOem))} after {moveTook.ElapsedMilliseconds} ms, {LegacyMoves() - movesBefore} move(s)");
+            Record("remove: the older package leaves the store, and HIDMaestro does not record the host controller as its own",
+                   oldOem != null && UdePackages().Count == 1 && RecordValue("Instance") == null, Snapshot());
+            var movedCleared = Remove("remove: moved, usbip-win2 included", preview: false, includeUnproven: true);
+            Record("remove: after the move, with usbip-win2 included, it all goes",
+                   Pnp.RootDevnodes(UdeHardwareId).Count == 0 && UdePackages().Count == 0 && movedCleared.All(e => e.Outcome != "Failed"), Snapshot());
+            Registry.LocalMachine.DeleteSubKeyTree(RecordKey, throwOnMissingSubKey: false);
         }
 
         // ── R0: an install cut short between its devnode and its driver ────
@@ -660,6 +691,22 @@ internal static partial class Program
         Installer.GetField("s_recordChecked", BindingFlags.NonPublic | BindingFlags.Static)!.SetValue(null, false);
         Installer.GetField("s_lateBindResult", BindingFlags.NonPublic | BindingFlags.Static)!.SetValue(null, -1);
     }
+
+    /// <summary>Let the next create in this process look for an older host
+    /// controller again, as the next process's first create does.</summary>
+    static void ResetLegacyCheck() =>
+        Installer.GetField("s_legacyChecked", BindingFlags.NonPublic | BindingFlags.Static)!.SetValue(null, false);
+
+    /// <summary>How often this process has moved an older host controller to
+    /// the pinned release.</summary>
+    static int LegacyMoves() =>
+        (int)Installer.GetProperty("LegacyMoves", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
+
+    /// <summary>The release whose request layout the running host controller
+    /// speaks, or null when none answers.</summary>
+    static string? SpokenLayout() =>
+        (string?)typeof(HMContext).Assembly.GetType("HIDMaestro.Internal.Usbip.VhciClient", throwOnError: true)!
+            .GetMethod("InstalledLayout", BindingFlags.Public | BindingFlags.Static)!.Invoke(null, null);
 
     static bool RecordChecked() =>
         (bool)Installer.GetField("s_recordChecked", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;

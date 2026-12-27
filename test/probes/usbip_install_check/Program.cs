@@ -55,7 +55,9 @@
 //               (neither the next create, the record update after a move,
 //               nor a default removal takes it. The release is 0.9.8.0,
 //               fetched by the build and checked against
-//               ForeignUsbipPackage.json),
+//               ForeignUsbipPackage.json), the same release on a host
+//               controller of another program (the first create of a process
+//               moves it to the pinned release and records nothing),
 //               a record rebuilt beside a user's identical package and Apps
 //               entry (a default removal keeps that package),
 //               an install cut short before its driver (a default removal
