@@ -2,7 +2,8 @@
 // would share a device instance path. hidclass names a HID child
 // HID\<segment>\<ParentIdPrefix>&<collection>, the segment being the
 // parent's enumerator, the second field of its device ID: ROOT\HIDClass\HM_0000
-// has the child HID\HIDCLASS\1&hash&0&0000, ROOT\VID_045E&PID_028E&IG_00\...
+// has the child HID\HIDCLASS\1&hash&0&0000, SWD\VID_054C&PID_09CC\HM_0000 has
+// HID\VID_054C&PID_09CC\1&hash&0&0000, ROOT\VID_045E&PID_028E&IG_00\...
 // has HID\VID_045E&PID_028E&IG_00\..., and
 // SWD\HIDMAESTRO_VID_045E_PID_0B00&IG_00\... has
 // HID\HIDMAESTRO_VID_045E_PID_0B00&IG_00\... (the design note, mechanism 6,
@@ -13,10 +14,13 @@
 // create for every catalog profile and key form. v1's presentations are
 // the plan record of master 3dd5e2a (layout_audit_check's
 // presentation-plan.txt), whose enumerator rule is v1.12.0's, and
-// AddedAfterRecord for a profile the catalog gained later. v2.0.0's are
-// PresentationPlan.Of. v2.4.2 put a mouse's parent under ROOT, where
-// v2.4.3 makes it under SWD (issue #81), and a Bluetooth mouse's has one
-// segment in both, so v2.4.2's mice are parents here too. The key forms are the default identity of an
+// AddedAfterRecord for a profile the catalog gained later. This release's
+// are PresentationPlan.Of. A plain device's parent was under ROOT, a
+// mouse's up to v2.4.2 and any other's up to v2.4.3, and is under SWD now.
+// A USB one was ROOT\HIDClass there, whose child path no parent of now
+// shares. A Bluetooth one has had one segment in both since v2.4.2, so the
+// parents of v2.4.2 and v2.4.3 under ROOT are parents here too. The key
+// forms are the default identity of an
 // index, the canonical "index:N" key, which v1.8.0 and v1.8.1 also named
 // HM_<hash> with the same prefix, and consumer keys. v1 derives the same
 // token and prefix as v2.0.0 for every key: checked against the released
@@ -111,8 +115,9 @@ internal static class ChildPaths
         using var ctx = new HMContext();
         ctx.LoadDefaultProfiles();
         var slots = new HashSet<(string Version, string Root, string Enumerator)>();
-        int profiles = 0, v1Missing = 0, mice = 0;
-        // The segments a mouse kept when its parent moved from ROOT to SWD.
+        int profiles = 0, v1Missing = 0, plain = 0;
+        // The segments a Bluetooth device kept when its parent moved from
+        // ROOT to SWD.
         var moved = new HashSet<string>(StringComparer.Ordinal);
         var notUnderRoot = new List<string>();
         foreach (var p in ctx.AllProfiles)
@@ -122,14 +127,15 @@ internal static class ChildPaths
             if (Slot(plan.Path.ToString(), plan.Enumerator) is { } v2) slots.Add(("v2", v2.Root, v2.Enumerator));
             if (plan.Path == PresentationPlan.CreatePath.OwnContainer)
             {
-                // v2.4.2's parent for the same mouse. That release runs the
-                // same scan at its create (unchanged since).
+                // The parent v2.4.2 made for the same device, and v2.4.3 for
+                // every one but a mouse. Both releases run the same scan at
+                // their creates (unchanged since).
                 PresentationPlan.MiceUnderRootForTest = true;
                 try
                 {
                     var before = PresentationPlan.Of(p.Inner);
-                    mice++;
-                    if (Slot(before.Path.ToString(), before.Enumerator) is { Root: "ROOT" } v242) slots.Add(("v2", v242.Root, v242.Enumerator));
+                    plain++;
+                    if (Slot(before.Path.ToString(), before.Enumerator) is { Root: "ROOT" } old2) slots.Add(("v2", old2.Root, old2.Enumerator));
                     else notUnderRoot.Add(p.Id);
                     if (before.Enumerator == plan.Enumerator) moved.Add(before.Enumerator!.ToUpperInvariant());
                 }
@@ -144,15 +150,16 @@ internal static class ChildPaths
         check("paths: every profile listed as added after the record is a catalog profile the record lacks",
               listed.Count == 0, string.Join(", ", listed));
 
-        check($"paths: v2.4.2 made the parent of each of the {mice} mice under ROOT",
-              mice > 0 && notUnderRoot.Count == 0, string.Join(", ", notUnderRoot));
+        check($"paths: v2.4.2 made the parent of each of the {plain} plain devices, now in a container of its own, under ROOT",
+              plain > 0 && notUnderRoot.Count == 0, string.Join(", ", notUnderRoot));
 
         // The segments of ROOT and SWD parents coincide for the Bluetooth
-        // mice alone, v2.4.2's under ROOT and v2.4.3's under SWD, so any
-        // other child path is shared only within one enumerator of one root.
+        // devices alone, v2.4.2's and v2.4.3's under ROOT and this release's
+        // under SWD, so any other child path is shared only within one
+        // enumerator of one root.
         var rootSegments = slots.Where(s => s.Root == "ROOT").Select(s => s.Enumerator.ToUpperInvariant()).ToHashSet();
         var swdSegments = slots.Where(s => s.Root == "SWD").Select(s => s.Enumerator.ToUpperInvariant()).ToHashSet();
-        check($"paths: the {rootSegments.Count} ROOT and {swdSegments.Count} SWD child segments share the {moved.Count} Bluetooth mouse segments and no other",
+        check($"paths: the {rootSegments.Count} ROOT and {swdSegments.Count} SWD child segments share the {moved.Count} Bluetooth segments of plain devices and no other",
               moved.Count > 0 && moved.SetEquals(rootSegments.Intersect(swdSegments)), string.Join(", ", rootSegments.Intersect(swdSegments).Except(moved)));
 
         // The key forms, each a (version, token, prefix) a program creates.
@@ -189,7 +196,7 @@ internal static class ChildPaths
         var groups = parents.GroupBy(p => p.ChildPath, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).ToList();
         check($"paths: of {parents.Count} distinct parents, {groups.Count} child paths are reached by more than one",
               groups.Count > 0, "the v1.8.x token of an index beside that index's default identity");
-        check("paths: two parents share a child path only under one enumerator of one root, a Bluetooth mouse's under either",
+        check("paths: two parents share a child path only under one enumerator of one root, a plain Bluetooth device's under either",
               groups.All(g => g.Select(p => (p.Root, p.Enumerator.ToUpperInvariant())).Distinct().Count() == 1
                               || moved.Contains(g.First().Enumerator.ToUpperInvariant())), "");
 

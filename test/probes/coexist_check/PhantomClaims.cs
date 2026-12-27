@@ -4,7 +4,9 @@
 // program makes and transport index 9999. Claims need elevation.
 //
 //   - a phantom of a token whose claim is free: the cleanup holds that
-//     claim until it disposes it, so no create can take it in between,
+//     claim until it disposes it, so no create can take it in between. The
+//     same for a plain device's record, under SWD now and under
+//     ROOT\HIDCLASS up to 2.4.3,
 //   - a token whose claim another holder has: left,
 //   - a default token whose index's v1.12.0 owner pipe is held: left,
 //   - a name older than identity tokens, and a HID child whose parent
@@ -49,18 +51,18 @@ internal static partial class Program
         }
 
         const string token = "HM_7E57C0DE0000F00D";
-        string id = $@"ROOT\HIDCLASS\{token}";
-
-        var free = Ask(id);
-        Check("a phantom whose claim is free: the cleanup takes the claim", free.Claim != null && !free.HeldElsewhere);
-        using (var other = tryClaim(identityPipe(token)))
-            Check("while the cleanup holds it, a create cannot take it", other == null);
-        free.Claim?.Dispose();
-        using (var after = tryClaim(identityPipe(token)))
+        foreach (string id in new[] { $@"SWD\VID_054C&PID_09CC\{token}", $@"ROOT\HIDCLASS\{token}" })
         {
-            Check("once the cleanup disposes it, a create can", after != null);
+            string where = id[..id.LastIndexOf('\\')];
+            var free = Ask(id);
+            Check($"{where}: a phantom whose claim is free: the cleanup takes the claim", free.Claim != null && !free.HeldElsewhere);
+            using (var other = tryClaim(identityPipe(token)))
+                Check($"{where}: while the cleanup holds it, a create cannot take it", other == null);
+            free.Claim?.Dispose();
+            using var after = tryClaim(identityPipe(token));
+            Check($"{where}: once the cleanup disposes it, a create can", after != null);
             var held = Ask(id);
-            Check("a phantom whose claim another holds is left", held.Claim == null && held.HeldElsewhere);
+            Check($"{where}: a phantom whose claim another holds is left", held.Claim == null && held.HeldElsewhere);
         }
 
         using (var legacy = new NamedPipeServerStream("HIDMaestroOwner9999", PipeDirection.InOut, 1))
