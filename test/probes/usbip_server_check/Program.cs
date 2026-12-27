@@ -1525,6 +1525,9 @@ internal static partial class Program
         {
             const int Pkts = 1024, Cap = 196, Per = 192;
             var pcm = MakePattern(Per * 8, 0x21);
+            // A recording starts without the sound from before it, so the
+            // stream is open first.
+            AudioOf(device).SetAltSetting(InterfaceOf(profile, "audioStreamingIn"), 1);
             AudioOf(device).SubmitMicSamples(pcm);
             uint seq = cl.NextSeq();
             cl.SendSubmitIsoIn(seq, 2, Pkts, Cap);

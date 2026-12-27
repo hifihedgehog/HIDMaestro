@@ -83,6 +83,10 @@ internal static partial class Program
         int plugout = Array.IndexOf(argv, "--plugout");
         if (plugout >= 0)
             return PlugoutLive(plugout + 1 < argv.Length && int.TryParse(argv[plugout + 1], out int cycles) ? cycles : 20);
+        // --record [seconds]: a recording's length and times.
+        int record = Array.IndexOf(argv, "--record");
+        if (record >= 0)
+            return RecordLive(record + 1 < argv.Length && int.TryParse(argv[record + 1], out int seconds) ? seconds : 10);
 
         Console.WriteLine("=== USB/IP backend end-to-end (issue #39) ===");
 
@@ -441,6 +445,11 @@ internal static partial class Program
                       usbip.Count > 0 && usbip.All(h => h.Stack.Any(d => d.Equals(@"\Driver\HIDMaestroUsbipFilter", StringComparison.OrdinalIgnoreCase)
                                                                    || d.Equals(@"\Driver\usbip2_filter", StringComparison.OrdinalIgnoreCase))),
                       $"{usbip.Count} USB/IP root hub(s)");
+                if (EarlierFilterInstalled())
+                    Check("a USB/IP root hub with an earlier release's filter lists HIDMaestro's as well",
+                          usbip.All(h => h.Upper.Contains("HIDMaestroUsbipFilter", StringComparer.OrdinalIgnoreCase)
+                                      || !h.Stack.Any(d => d.Equals(@"\Driver\usbip2_filter", StringComparison.OrdinalIgnoreCase))),
+                          string.Join(", ", usbip.Select(h => string.Join(" <- ", h.Stack))));
                 var others = hubs.Where(h => !h.UnderUsbip).ToList();
                 Check("no other USB 3 root hub lists or runs HIDMaestro's filter",
                       others.All(h => !h.Upper.Contains("HIDMaestroUsbipFilter", StringComparer.OrdinalIgnoreCase)
@@ -507,6 +516,7 @@ internal static partial class Program
                                   $"streaming {c.UsbAudio.Microphone.IsStreaming}, capture format {wi.WaveFormat}");
                 Check("capture endpoint recorded data", Interlocked.Read(ref captured) > 0,
                       $"{Interlocked.Read(ref captured)} bytes");
+                RecordingLength(c, capture, 4);
                 // A silent capture is judged against two controls taken in
                 // one window while a tone plays to the composite's speaker: a
                 // loopback of that speaker, a capture that never touches the
