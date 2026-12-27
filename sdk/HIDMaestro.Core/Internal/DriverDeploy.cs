@@ -6,6 +6,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Threading;
+using Microsoft.Win32;
 
 namespace HIDMaestro.Internal;
 
@@ -62,6 +63,7 @@ internal static partial class DriverDeploy
         internal virtual IDisposable Lock() => new Held(Acquire());
         internal virtual List<DriverStamp> Stamps(string infName) => InstalledStamps(infName);
         internal virtual DriverStamp Embedded(string infName) => EmbeddedStamp(infName);
+        internal virtual DriverStamp? Configured(string service, string infName) => ConfiguredStamp(service, infName);
         internal virtual OwnerCensus Census() => OwnerCensus.Take();
         internal virtual bool FastPath() => DriverBuilder.WillTakeFastPath();
         internal virtual void MarkConfirmed() => PnputilHelper.MarkInstalledConfirmed();
@@ -392,6 +394,51 @@ internal static partial class DriverDeploy
         if (OlderThanBuild().Count == 0)
             Volatile.Write(ref s_confirmedManifest, Machine.ManifestHash());
         return deployed;
+    }
+
+    /// <summary>The stamp of the package whose DLL Windows loads for every
+    /// device on the UMDF service <paramref name="service"/>: the one it
+    /// configured a device from last. Null when the service names none or
+    /// that package is gone.</summary>
+    internal static DriverStamp? ConfiguredStamp(string service, string infName)
+    {
+        try
+        {
+            using var k = Registry.LocalMachine.OpenSubKey($@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF\Services\{service}");
+            return k?.GetValue("ImagePath") is string dll && Path.GetDirectoryName(dll) is { Length: > 0 } package
+                ? ParseDriverVer(File.ReadAllText(Path.Combine(package, infName))) : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return null; }
+    }
+
+    /// <summary>Before SwDeviceCreate takes over the record an earlier life
+    /// of <paramref name="instanceId"/> left. Windows installs nothing on
+    /// such a device and starts it on the DLL its UMDF service names. A
+    /// program on 1.12.0 points that at its own driver with every create, by
+    /// UpdateDriverForPlugAndPlayDevices, and the device then started on a
+    /// driver before protocol 4 (2026-12-27). So when the package the service
+    /// names is older than this build's, the record gets
+    /// CONFIGFLAG_REINSTALL, and Windows installs the newest package in the
+    /// store as the device arrives. A device made under ROOT is installed
+    /// with every create, and one without a record as it first
+    /// arrives.</summary>
+    internal static void RefreshRecord(string instanceId, string service, string infName)
+    {
+        try
+        {
+            using var record = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\{instanceId}", writable: true);
+            if (record == null) return;
+            var configured = Machine.Configured(service, infName);
+            if (configured is { } stamp && stamp.CompareTo(Machine.Embedded(infName)) >= 0) return;
+            const int CONFIGFLAG_REINSTALL = 0x20;
+            int flags = record.GetValue("ConfigFlags") is int f ? f : 0;
+            record.SetValue("ConfigFlags", flags | CONFIGFLAG_REINSTALL, RegistryValueKind.DWord);
+            DeviceOrchestrator.LogDiag($"      {instanceId}: {service} runs {configured?.ToString() ?? "no package"}, so Windows installs this device again");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            DeviceOrchestrator.LogDiag($"      {instanceId}: its record takes no reinstall flag: {e.Message}");
+        }
     }
 
     /// <summary>Forgets the confirmed record, as a new process starts. For
