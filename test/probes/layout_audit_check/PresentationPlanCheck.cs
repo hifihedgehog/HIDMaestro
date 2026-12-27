@@ -72,6 +72,45 @@ internal static class PresentationPlanCheck
         return list.OrderBy(c => c.Id, StringComparer.Ordinal).ToList();
     }
 
+    /// <summary>Which profiles a program builds have their parent in a
+    /// container of their own, by type and descriptor. A digitizer's stays
+    /// under ROOT\HIDClass, and so does the parent of an "other" profile
+    /// whose descriptor is a touch device or a pen, the shape a program built
+    /// before those types existed. An "other" profile that is a pad, a mouse
+    /// or a keyboard is a plain device like any.</summary>
+    internal static void Digitizers(Action<string, bool, string> check)
+    {
+        var touchscreen = new HidDescriptorBuilder().Touchscreen();
+        var touchpad = new HidDescriptorBuilder().Touchpad();
+        var pen = new HidDescriptorBuilder().Pen();
+        var pad = new HidDescriptorBuilder().Gamepad().AddStick("Left", 16).AddButtons(11);
+        foreach (var (type, what, descriptor, underRoot) in new[]
+        {
+            ("touchscreen", "a touch screen", touchscreen, true),
+            ("touchpad", "a touchpad", touchpad, true),
+            ("pen", "a pen", pen, true),
+            ("other", "a touch screen", touchscreen, true),
+            ("other", "a touchpad", touchpad, true),
+            ("other", "a pen", pen, true),
+            ("other", "a pad", pad, false),
+            ("other", "a mouse", new HidDescriptorBuilder().Mouse(), false),
+            ("other", "a keyboard", new HidDescriptorBuilder().Keyboard(), false),
+            ("gamepad", "a pad", pad, false),
+        })
+        {
+            var plan = PresentationPlan.Of(new HMProfileBuilder()
+                .Id("check-place").Name("Check Place").Vendor("Bench").Vid(0x1209).Pid(0x0010)
+                .ProductString("Check Place").Type(type).Connection("usb").FromDescriptorBuilder(descriptor).Build().Inner);
+            check($"plan of {what} of type {type}: its parent is {(underRoot ? @"under ROOT\HIDClass" : "a software device in its own container")}",
+                  underRoot
+                      ? plan.Path == PresentationPlan.CreatePath.Root && plan.Enumerator == "HIDClass"
+                        && plan.HardwareIds.SequenceEqual(new[] { @"root\VID_1209&PID_0010", @"root\HIDMaestro" })
+                      : plan.Path == PresentationPlan.CreatePath.OwnContainer && plan.Enumerator == "VID_1209&PID_0010"
+                        && plan.HardwareIds.SequenceEqual(new[] { @"root\VID_1209&PID_0010&REV_0100", @"root\VID_1209&PID_0010", @"root\HIDMaestro" }),
+                  $"{plan.Path}, {plan.Enumerator}, {string.Join(" ", plan.HardwareIds)}");
+        }
+    }
+
     internal static string Record(HMContext ctx) =>
         string.Concat(Cases(ctx).Select(c => PresentationPlan.Of(c.Profile.Inner).Describe(c.Id)));
 
