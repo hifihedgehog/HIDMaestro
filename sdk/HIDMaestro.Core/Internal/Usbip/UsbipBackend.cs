@@ -692,6 +692,19 @@ internal static class UsbipBackend
     /// leave them off.</summary>
     internal const string EvictionObject = "UsbipEviction";
 
+    /// <summary>The event, or null in a process that may not create it: one
+    /// without administrator rights, whose own devices go all the
+    /// same.</summary>
+    private static EventWaitHandle? AnnounceEviction()
+    {
+        try { return new EventWaitHandle(false, EventResetMode.ManualReset, AdminNamespace.Name(EvictionObject)); }
+        catch (Exception ex)
+        {
+            DeviceOrchestrator.LogDiag($"usbip: the sweep's event was not created: {ex.GetType().Name}: {ex.Message}");
+            return null;
+        }
+    }
+
     private static bool Evicted()
     {
         try
@@ -770,7 +783,7 @@ internal static class UsbipBackend
         {
             // The programs whose devices go leave them off while this is
             // there (PlugInAgain).
-            using var eviction = new EventWaitHandle(false, EventResetMode.ManualReset, AdminNamespace.Name(EvictionObject));
+            using var eviction = AnnounceEviction();
             // This process's own devices go first, plugged out and then
             // stopped. They take no part in the stop-event drain the UMDF2
             // controllers use, and a device left registered would answer an

@@ -1300,6 +1300,20 @@ public sealed partial class HMController : IDisposable
         UsbipHandle!.Device.SendGuideReport(report, down);
     }
 
+    /// <summary>On USB/IP, a raw frame that is the pad's Guide report goes
+    /// the way a state's button does: the device sends it as it is, again
+    /// after each layout report while the button is down, and the next state
+    /// starts from the button it carried. False for any other frame. Caller
+    /// holds _submitLock.</summary>
+    private bool SubmitRawGuideReport(ReadOnlySpan<byte> report)
+    {
+        if (_guideReport is not { } guide || report.Length != guide.FrameBytes || report[0] != guide.ReportId) return false;
+        bool down = (report[1 + guide.BitOffset / 8] >> (guide.BitOffset % 8) & 1) != 0;
+        _guideReportDown = down;
+        UsbipHandle!.Device.SendGuideReport(report.ToArray(), down);
+        return true;
+    }
+
     /// <summary>Push the next input frame to the virtual controller.
     /// The SDK encodes <paramref name="state"/> into the active profile's
     /// HID report layout and publishes it via shared memory. The SDK copies
@@ -2079,6 +2093,7 @@ public sealed partial class HMController : IDisposable
                 RememberRawFrame(report, extended: true);
                 return;
             }
+            if (UsbipHandle != null && SubmitRawGuideReport(report)) return;
             AwaitPreviousDelivery();
             SubmitRawExtendedReportCore(report);
             NoteRawFrame(report, extended: true);

@@ -272,4 +272,92 @@ internal static partial class Program
         Check($"a profile whose device is a form encodes output by its own output report ({output.Id}'s)",
               pad2.Controller.EncodeOutput(none).AsSpan().SequenceEqual(HMOutputEncoder.Encode(mine, none)));
     }
+
+    /// <summary>The pad's Guide report sent raw on USB/IP: the device sends
+    /// it, holds the button from it and answers GET_REPORT with it, and the
+    /// next state starts from the button it carried.</summary>
+    static void RawGuideOnUsbip(HMContext ctx)
+    {
+        Console.WriteLine("\n=== offline: a raw Guide report on USB/IP ===");
+        foreach (var pad in Pads.Where(p => !p.Buttons.ContainsKey(HMButton.Guide)))
+        {
+            var profile = ctx.GetProfile(pad.Id)!;
+            var held = new HMGamepadState { Buttons = HMButton.A | HMButton.Guide };
+            var released = new HMGamepadState { Buttons = HMButton.A };
+            void After(string what, string sent, bool down, params Action<HMController>[] acts)
+            {
+                using var p = new UsbipPad(profile);
+                foreach (var act in acts) act(p.Controller);
+                Check($"{pad.Id}: {what}", p.GuideReports == sent && p.Held == down && p.Stored == (down ? "0201" : "0200"),
+                      $"sent {p.GuideReports}, held {p.Held}, GET_REPORT {p.Stored}");
+            }
+            Action<HMController> press = x => x.SubmitRawExtendedReport(new byte[] { 2, 1 }), release = x => x.SubmitRawExtendedReport(new byte[] { 2, 0 });
+            After("a raw release lets go of the button a state held", "0201 0200", false, x => x.SubmitState(held), release);
+            After("a raw press holds the button until the next state without it", "0201 0200", false, x => x.SubmitState(released), press, x => x.SubmitState(released));
+            After("a raw press, a state that holds it too, a raw release", "0201 0200", false, press, x => x.SubmitState(held), release);
+            After("a raw press alone stays down", "0201", true, press);
+        }
+    }
+
+    /// <summary>A controller over a USB/IP device on memory of its own, which
+    /// no host imports: what the device sends of its Guide report waits in
+    /// its queue.</summary>
+    sealed class UsbipPad : IDisposable
+    {
+        static int s_next = 7990;
+        readonly int _index = s_next++;
+        readonly IntPtr _view = Marshal.AllocHGlobal(SharedMemoryIO.SHARED_INPUT_SIZE), _ring = Marshal.AllocHGlobal(SharedMemoryIO.SHARED_OUTPUT_SIZE);
+        readonly UsbipEmulatedDevice _device;
+        public HMController Controller { get; }
+
+        public UsbipPad(HMProfile profile)
+        {
+            Marshal.Copy(new byte[SharedMemoryIO.SHARED_INPUT_SIZE], 0, _view, SharedMemoryIO.SHARED_INPUT_SIZE);
+            Marshal.Copy(new byte[SharedMemoryIO.SHARED_OUTPUT_SIZE], 0, _ring, SharedMemoryIO.SHARED_OUTPUT_SIZE);
+            Views("s_inputViews")[_index] = _view;
+            Views("s_outputViews")[_index] = _ring;
+            var presented = profile.FormOn(HMBackend.Usbip);
+            _device = new UsbipEmulatedDevice(presented.Inner, _index);
+            var handle = new UsbipBackendHandle((UsbipServer)RuntimeHelpers.GetUninitializedObject(typeof(UsbipServer)), _device);
+            var ctor = typeof(HMController).GetConstructor(Instance, new[]
+            {
+                typeof(HMContext), typeof(int), typeof(HMProfile), typeof(string), typeof(UsbipBackendHandle), typeof(string), typeof(HMProfile),
+            }) ?? throw new MissingMethodException("HMController's private constructor changed.");
+            Controller = (HMController)ctor.Invoke(new object?[] { RuntimeHelpers.GetUninitializedObject(typeof(HMContext)), _index, profile, null, handle, null, presented });
+        }
+
+        static Dictionary<int, IntPtr> Views(string field) => (Dictionary<int, IntPtr>)typeof(SharedMemoryIO).GetField(field, Static)!.GetValue(null)!;
+
+        object? Field(string name) => typeof(UsbipEmulatedDevice).GetField(name, Instance)!.GetValue(_device);
+
+        public string GuideReports
+        {
+            get
+            {
+                lock (Field("_hidLock")!)
+                    return string.Join(" ", ((Queue<byte[]>?[])Field("_messages")!).Where(q => q != null).SelectMany(q => q!).Select(Convert.ToHexString));
+            }
+        }
+
+        public bool Held { get { lock (Field("_hidLock")!) return Field("_guideHeld") != null; } }
+
+        public string Stored
+        {
+            get
+            {
+                lock (Field("_hidLock")!)
+                {
+                    int slot = ((int[])Field("_inputSlot")!)[2];
+                    return Convert.ToHexString(((byte[][])Field("_inputReports")!)[slot], 0, ((int[])Field("_inputReportLength")!)[slot]);
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            _device.Dispose();
+            Views("s_inputViews").Remove(_index);
+            Views("s_outputViews").Remove(_index);
+        }
+    }
 }

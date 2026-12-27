@@ -259,6 +259,7 @@ internal static partial class Program
         WiredCopies(ctx);
         FormKeys(ctx);
         RawFrames(ctx);
+        RawGuideOnUsbip(ctx);
 
         Console.WriteLine("\n=== offline: the load rules ===");
         string dir = Path.Combine(Path.GetTempPath(), $"hm-bthid-{Environment.ProcessId}");

@@ -1164,7 +1164,17 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
     /// report).</summary>
     internal void SendGuideReport(byte[] report, bool down)
     {
-        lock (_hidLock) _guideHeld = down ? report : null;
+        lock (_hidLock)
+        {
+            _guideHeld = down ? report : null;
+            // GET_REPORT(Input) answers with the report's latest bytes.
+            int slot = _inputSlot[report[0]];
+            if (slot >= 0 && report.Length <= _inputReports[slot].Length)
+            {
+                report.CopyTo(_inputReports[slot], 0);
+                _inputReportLength[slot] = report.Length;
+            }
+        }
         QueueMessage(_primaryInEndpoint, report);
     }
 
