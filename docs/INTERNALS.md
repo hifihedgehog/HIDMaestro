@@ -142,7 +142,7 @@ On the USB/IP backend a Bluetooth profile's device sits on a USB port, and a rea
 
 On USB/IP Windows' own drivers bind the device as they bind the real one, and the USB/IP pins equal a real device's reading where a record of one exists (`real-devices.txt`, the Xbox Series pad over Bluetooth LE). On UMDF2 the SDK and its driver make the device, and five readings follow from how they make it:
 
-- hidapi names no bus for 199 USB profiles. The UMDF2 node is root-enumerated, or for a mouse since 2.4.3 a software device, and carries no USB compatible ID. SDL reports those pads as USB on both backends.
+- hidapi names USB as the bus of the 199 USB profiles since 2.4.4. The UMDF2 node is root-enumerated, or for a mouse since 2.4.3 a software device, so the SDK gives it one compatible ID that contains `USB` and that no INF matches. hidapi looks for that text in the parent's compatible IDs (`hid_internal_detect_bus_type`). Through 2.4.3 it named no bus for them. SDL reports those pads as USB with and without it.
 
 - Windows.Gaming.Input shows the profile's product name for 92 profiles. The SDK gives the UMDF2 HID child that name, where a USB device's child keeps Windows' own description.
 
@@ -831,7 +831,8 @@ User-Mode Test App
   │     ├─ No WinExInput interface: registering it produced duplicate
   │     │   browser gamepad entries (issue #6), and Ghidra decomp of
   │     │   Windows.Gaming.Input.dll found zero references to its GUID
-  │     └─ BTHENUM or BTHLEDevice IDs (Bluetooth profiles)
+  │     └─ BTHENUM or BTHLEDevice IDs (Bluetooth profiles), or an ID with
+  │         USB in it (USB profiles)
   │
   └──► XUSB Companion (HMXInput.dll, System class)
         SWD\HIDMAESTRO\HM_0000  (non-xinputhid Xbox profiles only)
@@ -859,7 +860,7 @@ Both INFs set `UmdfHostProcessSharing = ProcessSharingDisabled`, so every device
 - **Browser (Xbox Series BT)** ← WGI Gamepad ← xinputhid
 - **Browser (plain HID)** ← Chromium's Raw Input or WGI fetcher. WGI makes a plain HID profile a Gamepad only where Windows ships a mapping for its VID and PID (see Techniques: GameInput Mappings)
 - **Browser (Xbox 360 Wired)** ← WGI Gamepad ← XUSB companion's interface, admitted via the xinputhid UpperFilter tripwire. Chromium `put_Vibration` dispatches `IOCTL_XUSB_SET_STATE` with motor bytes back through this path, where the SDK raises `OutputReceived` to the consumer.
-- **Bluetooth ID**: HIDAPI checks CompatibleIDs, reports bus_type=BT
+- **Bus ID**: HIDAPI checks CompatibleIDs, reports Bluetooth for `BTHENUM` and `BTHLEDevice` and USB for `USB`
 
 ## Why UMDF2 Is Enough
 
