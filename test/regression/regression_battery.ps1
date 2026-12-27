@@ -455,7 +455,10 @@ function Start-HMTestProcess {
     $psi.FileName = $Exe
     # Always pass --profile-dir so the custom profile is loadable in any
     # scenario, whether or not it actually references it.
-    $psi.Arguments = "emulate --backend $AppBackend --rate-hz $RateHz --profile-dir `"$customProfileDir`" " + ($ProfileIds -join ' ')
+    # --no-navigation: the frames keep changing, and nothing in them moves
+    # the focus of a window or presses a button, since a person can be using
+    # this desktop. No scenario reads what the app sends.
+    $psi.Arguments = "emulate --no-navigation --backend $AppBackend --rate-hz $RateHz --profile-dir `"$customProfileDir`" " + ($ProfileIds -join ' ')
     $psi.RedirectStandardInput = $true
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
