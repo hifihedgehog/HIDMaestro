@@ -323,7 +323,7 @@ def check_directinput(repeats: int) -> dict:
                       (ctypes.c_ubyte*8)(*i.guidInstance.d4))
             # guidProduct.Data1 packs (PID << 16) | VID for HID-class devices.
             # Used as VID/PID fallback when DIPROP_GUIDANDPATH path doesn't
-            # contain vid_xxxx&pid_xxxx (e.g. ROOT\HIDClass\* devices).
+            # contain vid_xxxx&pid_xxxx (a Bluetooth pad's, a digitizer's).
             found.append((g, i.tszProductName, i.guidProduct.d1))
             return True
         _vcall(di8, 4, EnumSig)(di8, 4, EnumCb(cb), None, 1)  # GAMECTRL, ATTACHEDONLY
@@ -391,8 +391,8 @@ def check_directinput(repeats: int) -> dict:
                     if m: vid, pid = int(m.group(1),16), int(m.group(2),16)
                 # Fallback: extract from guidProduct.Data1 which DInput packs as
                 # (PID << 16) | VID for any HID gamepad. Required for devices
-                # under ROOT\HIDClass enumerator (e.g. DualSense) whose paths
-                # don't contain vid_/pid_ tokens.
+                # whose paths don't contain vid_/pid_ tokens: a classic
+                # Bluetooth pad's has vid&/pid&, a digitizer's neither.
                 if vid == 0 and pid == 0 and prod_d1:
                     vid = prod_d1 & 0xFFFF
                     pid = (prod_d1 >> 16) & 0xFFFF
