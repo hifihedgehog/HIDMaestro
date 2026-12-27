@@ -67,13 +67,6 @@ def kind(pid):
 # Why the backends differ, by the kind of profile. A kind without an entry
 # reads the same on both, and a difference there stops the run.
 REASON = {
-    'xbox-wired': "Windows.Gaming.Input reads the HID device's IDs on UMDF2, which the profile's hidPid makes "
-                  "045E:02FF, and on USB/IP the GIP device's, the pad's own.",
-
-    'xbox-bt': "On USB/IP xinputhid sits on the device's own node, as on a real Bluetooth pad's, and XInput and "
-               "Windows.Gaming.Input report the pad wireless, with the pad's own descriptor and its collections. "
-               "On UMDF2 xinputhid sits on the HID child, the arrangement of a pad on a cable, and they report it wired.",
-
     'usbip-only': "Only the USB/IP backend presents this profile.",
 }
 
@@ -124,7 +117,7 @@ def pinned(pid, tag, reader, v):
 
 def classify(pid, reader):
     k = kind(pid)
-    return k if k in REASON and (k != 'xbox-wired' or reader == 'wgi') else None
+    return k if k in REASON else None
 
 lines = [
     '# identity_fidelity_check pins: what each reader names every deployable profile, on each backend.',
