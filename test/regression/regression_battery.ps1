@@ -3346,9 +3346,10 @@ function Scenario-Xusb-Persona {
                  -Message 'an Xbox 360 profile on USB/IP no longer presents its XUSB function, does not bind xusb22, or does not round-trip state and rumble through XInput as the companion does (see probe stdout)' -SkipCodes 2
 }
 
-# S113: the five Bluetooth Xbox pads on the USB/IP backend, each as the HID
-# device it is over Bluetooth with xinputhid on the device's node, as Windows
-# installs it for a real pad. Offline: each form's descriptor, version and
+# S113: the five Bluetooth Xbox pads, on the USB/IP backend and on the
+# default driver, each as the HID device it is over Bluetooth with xinputhid
+# on the device's node, as Windows installs it for a real pad. Offline: each
+# form's descriptor, version and
 # button, stick, trigger and hat positions against SDL's and xpadneo's
 # parsers. Live: the device tree, XInput control by control, what XInput and
 # Windows.Gaming.Input report the pad as, the rumble packet, a second create
@@ -3357,7 +3358,11 @@ function Scenario-Xusb-Persona {
 # the two is held at each of its steps: a create waits out the start its
 # device refused, and a device taken off meanwhile leaves the next
 # controller's alone. Then the Xbox button of a pad that sends it in a
-# report of its own, held through a moved stick and pressed fifty times. Exit 2 when another program that embeds HIDMaestro is running.
+# report of its own, held through a moved stick and pressed fifty times.
+# Umdf2, on x64: the same readings on the default driver, where both report
+# the pads wireless too, with the Share bit, XInput's power-off request, what
+# a dispose leaves, a second create on the same path and two pads at once.
+# Exit 2 when another program that embeds HIDMaestro is running.
 function Scenario-Bluetooth-Xbox-Hid {
     $failed = @()
     try {
@@ -3376,6 +3381,12 @@ function Scenario-Bluetooth-Xbox-Hid {
         Invoke-Probe -Dir 'bluetooth_hid_check' -Exe 'BluetoothHidCheck.exe' -Arguments 'guide xbox-one-s-bt 50' -Tag 'guide' -SkipCodes @(2) `
                      -Message 'XInput missed a press or a release of the Xbox button (see probe stdout)'
     } catch { $failed += $_.Exception.Message }
+    if ((Get-MachineArch) -ne 'arm64') {
+        try {
+            Invoke-Probe -Dir 'bluetooth_hid_check' -Exe 'BluetoothHidCheck.exe' -Arguments 'umdf2' -Tag 'umdf2' -SkipCodes @(2) `
+                         -Message 'a Bluetooth Xbox pad on the default driver does not read wireless, lost a control, or left something behind (see probe stdout)'
+        } catch { $failed += $_.Exception.Message }
+    }
     if ($failed.Count -gt 0) { throw ($failed -join ' AND ') }
 }
 

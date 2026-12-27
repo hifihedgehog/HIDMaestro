@@ -83,7 +83,7 @@ internal static class Program
 
     static readonly Family[] Families =
     {
-        new("xbox-series-xs-bt",  "xinputhid (SWD parent, xinputhid.sys on the child)", Xbox: true,  Usbip: false, HidInput: false, 0, 0),
+        new("xbox-series-xs-bt",  "xinputhid (SWD parent, xinputhid.sys on it)", Xbox: true,  Usbip: false, HidInput: false, 0, 0),
         new("xbox-360-wired",     "XUSB companion (ROOT main + SWD companion)",         Xbox: true,  Usbip: false, HidInput: false, 0, 0),
         new("dualsense",          "plain HID (ROOT\\HIDClass, Sony UMDF2)",             Xbox: false, Usbip: false, HidInput: true,  0x02, 48),
         new("identity-generic",   "plain HID generic (HMProfileBuilder, CAFE:0001)",   Xbox: false, Usbip: false, HidInput: true,  0x1C, 0),

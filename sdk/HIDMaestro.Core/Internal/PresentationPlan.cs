@@ -77,6 +77,16 @@ internal sealed class PresentationPlan
     /// <summary>The HID driver's <c>FunctionMode</c> value.</summary>
     public int FunctionMode { get; private init; }
 
+    /// <summary>xinputhid sits on the parent itself, as Windows installs it
+    /// for a Bluetooth pad, by the section of hidmaestro.inf that
+    /// <see cref="XinputBusHardwareId"/> matches.</summary>
+    public bool XinputhidOnParent { get; private init; }
+
+    /// <summary>The hardware ID hidmaestro.inf gives the section with
+    /// xinputhid on the device's own node
+    /// (<c>HIDMaestro_XinputBus_Install</c>).</summary>
+    internal const string XinputBusHardwareId = "root\\HIDMaestroXinputBus";
+
     /// <summary>The create waits for an XInput slot to be claimed.</summary>
     public bool WaitsForXInputSlot { get; private init; }
 
@@ -123,6 +133,10 @@ internal sealed class PresentationPlan
     public static PresentationPlan Of(ControllerProfile profile)
     {
         if (profile == null) throw new ArgumentNullException(nameof(profile));
+        // A Bluetooth Xbox pad's device is its Bluetooth HID form on this
+        // driver too (HMProfile.FormOn), so the profile's plan is that
+        // form's.
+        if (profile.PresentsBluetoothHid) profile = profile.BluetoothHidForm();
         var xi = XInputPresentation.Resolve(profile);
         if (profile.RequiresUsbipBackend)
             return new PresentationPlan { Path = CreatePath.Usbip, HardwarePid = profile.ProductId, PresentationSource = xi.Source };
@@ -161,6 +175,34 @@ internal sealed class PresentationPlan
         // outrank this driver's INF and bind xinputhid's Bluetooth sections
         // to the devnode. It takes the Bluetooth compatible IDs alone.
         var bt = bluetooth ? BluetoothIds(profile, vid, pid) : default;
+        // xinputhid on the device's own node, where Windows puts it for a
+        // Bluetooth pad: from there it reads the pad's own reports, names the
+        // HID device with &IG_00 and reports the pad wireless to XInput and
+        // Windows.Gaming.Input. root\HIDMaestroXinputBus takes the section of
+        // hidmaestro.inf that writes Windows' own three values for it
+        // (UpperFilters, DevicePropertyFlags, ConfigFlags). The segment is
+        // the one a real pad's Bluetooth node has, from which xinputhid makes
+        // the HID device's (TransportSegment). It and the hardware IDs carry
+        // no IG_: xinputhid adds it to the child, and xinputhid.inf lists
+        // HID\VID_vvvv&PID_pppp&IG_00 names, the HID devices of pads on a
+        // cable, whose section would put xinputhid on the child a second
+        // time.
+        if (profile.XinputhidOnTransport)
+        {
+            return new PresentationPlan
+            {
+                Path = CreatePath.XinputhidGamepad,
+                Enumerator = TransportSegment(profile, vid, pid),
+                HardwarePid = profile.ProductId,
+                HardwareIds = new[] { $"root\\VID_{vid}&PID_{pid}", XinputBusHardwareId, "root\\HIDMaestroGamepad", "root\\HIDMaestro" },
+                CompatibleIds = bt.Compatible,
+                FunctionMode = 0,
+                WaitsForXInputSlot = true,
+                XinputhidOnParent = true,
+                BusType = BusTypeStamp.None,
+                PresentationSource = xi.Source,
+            };
+        }
         if (xi.Xinputhid)
         {
             var compat = new List<string>();
@@ -346,6 +388,52 @@ internal sealed class PresentationPlan
         }
     }
 
+    /// <summary>The segment of a real Bluetooth pad's own node, which a
+    /// parent with xinputhid on it is created under:
+    /// <c>{00001124-...}_VID&amp;0002045e_PID&amp;02fd</c> on a classic one and
+    /// <c>{00001812-...}_Dev_VID&amp;02045e_PID&amp;0b13_REV&amp;0523_&lt;address&gt;</c>
+    /// on an LE one. xinputhid makes the HID child's segment from it: it
+    /// exchanges <c>&amp;</c> and <c>_</c>, leaves the vendor ID source out and
+    /// adds <c>&amp;IG_00</c> (<see cref="ChildSegments"/>).</summary>
+    static string TransportSegment(ControllerProfile profile, string vid, string pid) =>
+        profile.BluetoothTransport == "le"
+            ? $"{Hogp}_Dev_VID&{(SigVendorSource(profile) ? 1 : 2):x2}{vid.ToLowerInvariant()}_PID&{pid.ToLowerInvariant()}_REV&{profile.VersionNumber ?? 0x0100:x4}_{NoAddress}"
+            : BluetoothSegment(profile, vid, pid, xinput: false);
+
+    /// <summary>Whether <paramref name="segment"/> has the LE form
+    /// <see cref="TransportSegment"/> gives. The classic form is
+    /// <see cref="BluetoothSegment"/>'s.</summary>
+    static bool IsLeTransportSegment(string segment)
+    {
+        // {00001812-...}_Dev_VID&ssvvvv_PID&pppp_REV&rrrr_aaaaaaaaaaaa:
+        // 38 + 9 + 6 + 5 + 4 + 5 + 4 + 1 + 12 characters.
+        var s = segment.AsSpan();
+        return s.Length == 84 && s.StartsWith(Hogp, StringComparison.OrdinalIgnoreCase)
+            && s.Slice(38, 9).Equals("_Dev_VID&", StringComparison.OrdinalIgnoreCase)
+            && IsHex(s.Slice(47, 6))
+            && s.Slice(53, 5).Equals("_PID&", StringComparison.OrdinalIgnoreCase)
+            && IsHex(s.Slice(58, 4))
+            && s.Slice(62, 5).Equals("_REV&", StringComparison.OrdinalIgnoreCase)
+            && IsHex(s.Slice(67, 4))
+            && s[71] == '_'
+            && IsHex(s.Slice(72, 12));
+    }
+
+    /// <summary>Whether <paramref name="segment"/> is the one xinputhid gives
+    /// the HID child of a classic pad's node,
+    /// <c>{00001124-...}&amp;VID_045e&amp;PID_02fd&amp;IG_00</c>.</summary>
+    static bool IsClassicXinputChildSegment(string segment)
+    {
+        // 38 + 5 + 4 + 5 + 4 + 6 characters.
+        var s = segment.AsSpan();
+        return s.Length == 62 && s.StartsWith(Hid, StringComparison.OrdinalIgnoreCase)
+            && s.Slice(38, 5).Equals("&VID_", StringComparison.OrdinalIgnoreCase)
+            && IsHex(s.Slice(43, 4))
+            && s.Slice(47, 5).Equals("&PID_", StringComparison.OrdinalIgnoreCase)
+            && IsHex(s.Slice(52, 4))
+            && s.Slice(56, 6).Equals("&IG_00", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>Whether <paramref name="segment"/> has the form
     /// <see cref="BluetoothSegment"/> gives, with <c>&amp;IG_00</c> at its
     /// end when <paramref name="xinput"/> and without it otherwise. The
@@ -382,12 +470,15 @@ internal sealed class PresentationPlan
 
     /// <summary>Whether <paramref name="enumerator"/> is a Bluetooth
     /// profile's parent enumerator: under ROOT without <c>&amp;IG_00</c>,
-    /// under SWD with it, and under SWD without it for a mouse (issue #81).
-    /// A shared form: a real classic pad's HID child
-    /// carries the same segment, so every walk proves an instance under it
-    /// HIDMaestro's by its hardware IDs, as under HIDClass.</summary>
+    /// under SWD without it for a mouse (issue #81) and for a pad with
+    /// xinputhid on its own node (<see cref="TransportSegment"/>), and under
+    /// SWD with it for the Bluetooth Xbox pads of 2.4.2 and 2.4.3. A shared
+    /// form: a real classic pad's HID child carries the same segment, so
+    /// every walk proves an instance under it HIDMaestro's by its hardware
+    /// IDs, as under HIDClass.</summary>
     internal static bool IsBluetoothParent(string enumerator) =>
-        IsBluetoothSegment(enumerator, xinput: false) || IsBluetoothSegment(enumerator, xinput: true);
+        IsBluetoothSegment(enumerator, xinput: false) || IsBluetoothSegment(enumerator, xinput: true)
+        || IsLeTransportSegment(enumerator);
 
     static bool IsHex(ReadOnlySpan<char> s)
     {
@@ -419,9 +510,10 @@ internal sealed class PresentationPlan
     /// <summary>Whether <paramref name="enumerator"/> is one a plan creates
     /// SWD parents under: <c>HIDMAESTRO_VID_xxxx_PID_yyyy&amp;IG_00</c>
     /// (the xinputhid path), <c>VID_xxxx&amp;PID_yyyy</c> with four hex digits
-    /// each (a mouse, issue #81), or a Bluetooth profile's segment, with
-    /// <c>&amp;IG_00</c> for an xinputhid pad and without it for a mouse
-    /// (<see cref="IsBluetoothParent"/>). The second is the segment of a real
+    /// each (a mouse, issue #81), or a Bluetooth profile's: a mouse's
+    /// segment, an Xbox pad's own node (<see cref="TransportSegment"/>), or
+    /// the segment with <c>&amp;IG_00</c> of a pad that names no Bluetooth HID
+    /// device (<see cref="IsBluetoothParent"/>). The second is the segment of a real
     /// USB mouse's HID child too, so whoever walks it proves a devnode
     /// HIDMaestro's by its parent's hardware IDs.</summary>
     public static bool IsSwdParentEnumerator(string enumerator)
@@ -442,13 +534,47 @@ internal sealed class PresentationPlan
             && string.Compare(enumerator, 28, "&IG_00", 0, 6, StringComparison.OrdinalIgnoreCase) == 0;
     }
 
+    /// <summary>The segments a parent's HID child can carry. One is the
+    /// parent's own, which HidClass copies. A parent under a Bluetooth
+    /// node's segment (<see cref="TransportSegment"/>) can have xinputhid on
+    /// it, whose child then carries the pad's, the one a Bluetooth LE Xbox
+    /// pad's parent of 2.4.2 and 2.4.3 had itself:
+    /// <c>{00001812-...}&amp;Dev&amp;VID_045e&amp;PID_0b13&amp;REV_0523&amp;&lt;address&gt;&amp;IG_00</c>
+    /// or <c>{00001124-...}&amp;VID_045e&amp;PID_02fd&amp;IG_00</c>.</summary>
+    internal static IReadOnlyList<string> ChildSegments(string enumerator)
+    {
+        // The vendor ID source, "0002" before a classic pad's vendor ID and
+        // "02" before an LE one's, is no part of the child's.
+        if (IsLeTransportSegment(enumerator))
+            return new[] { enumerator, $"{Hogp}&Dev&VID_{enumerator[49..53]}&PID_{enumerator[58..62]}&REV_{enumerator[67..71]}&{enumerator[72..84]}&IG_00" };
+        if (IsBluetoothSegment(enumerator, xinput: false) && enumerator.StartsWith(Hid, StringComparison.OrdinalIgnoreCase))
+            return new[] { enumerator, $"{Hid}&VID_{enumerator[47..51]}&PID_{enumerator[56..60]}&IG_00" };
+        return new[] { enumerator };
+    }
+
     /// <summary>Whether a HID child's enumerator segment,
     /// <c>HID\&lt;segment&gt;\...</c>, is one a plan's parent gives its child.
     /// HidClass takes the segment from the parent's own: ROOT\HIDCLASS\...
     /// has the child HID\HIDCLASS\... (read from the devbox's registry), and
-    /// so on for each enumerator a plan creates parents under.</summary>
-    public static bool IsHidChildEnumerator(string segment) =>
-        IsRootParentEnumerator(segment) || IsSwdParentEnumerator(segment);
+    /// so on for each enumerator a plan creates parents under. xinputhid on
+    /// the parent gives its own (<see cref="ChildSegments"/>). With more than
+    /// one top-level collection each child carries its number,
+    /// <c>&amp;Col01</c>, at the segment's end or before
+    /// <c>&amp;IG_00</c>.</summary>
+    public static bool IsHidChildEnumerator(string segment)
+    {
+        string s = WithoutCollection(segment);
+        return IsRootParentEnumerator(s) || IsSwdParentEnumerator(s) || IsClassicXinputChildSegment(s);
+    }
+
+    static string WithoutCollection(string segment)
+    {
+        // &ColNN: 4 + 2 characters.
+        int at = segment.LastIndexOf("&Col", StringComparison.OrdinalIgnoreCase);
+        if (at < 0 || at + 6 > segment.Length || !IsHex(segment.AsSpan(at + 4, 2))) return segment;
+        var rest = segment.AsSpan(at + 6);
+        return rest.Length == 0 || rest.Equals("&IG_00", StringComparison.OrdinalIgnoreCase) ? segment.Remove(at, 6) : segment;
+    }
 
     static bool IsHex4(string s, int at)
     {

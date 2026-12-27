@@ -1481,6 +1481,42 @@ internal static partial class DeviceOrchestrator
         return usbInstanceId;
     }
 
+    /// <summary>The UMDF2 form of <see cref="AwaitUsbipBluetoothHidStart"/>'s
+    /// wait: the pad's game controller collection under
+    /// <paramref name="parentId"/>, named with <c>&amp;IG_</c> by xinputhid
+    /// and with its XUSB interface, once Windows' installs are done with it.
+    /// The first game controller a Windows ever installs is restarted by that
+    /// install and comes back without the name, so the device is then removed
+    /// and created again through <paramref name="create"/>, twice at most,
+    /// where the USB/IP device is plugged in again. Returns the parent's
+    /// instance ID.</summary>
+    private static string SettleXinputPad(int controllerIndex, string parentId, Func<string?> create)
+    {
+        var sw = Stopwatch.StartNew();
+        int budget = TimeoutScale.Apply(10000);
+        for (int creates = 0; ; creates++)
+        {
+            string? pad;
+            var wait = Stopwatch.StartNew();
+            while ((pad = XinputCollectionOf(parentId)) == null && wait.ElapsedMilliseconds < budget)
+            {
+                // A child that has started without the name has lost it already.
+                if (HidChildOf(parentId) is { } plain && !plain.Contains("&IG_", StringComparison.OrdinalIgnoreCase)
+                    && DevnodeStatus(plain) is (true, var status, _) && (status & DN_STARTED) != 0) break;
+                Thread.Sleep(10);
+            }
+            if (pad != null && WaitForDeviceStarted(pad, parentId, controllerIndex, timeoutMs: 5000) == StartWait.Failed)
+                throw StartError(parentId, controllerIndex, pad);
+            var (left, settled) = SettledXinputCollection(parentId);
+            LogDiag($"    xinput pad under {parentId}: {settled ?? pad ?? "(none)"}, Windows' installs left the collection {left}" +
+                    $"{(creates > 0 ? $", after {creates} more create(s)" : "")} in {sw.ElapsedMilliseconds}ms");
+            if (left != CollectionInstall.Lost || creates >= 2) return parentId;
+            DeviceManager.RemoveDevice(parentId, timeoutMs: 120_000, forceFallbacks: true);
+            parentId = create() ?? parentId;
+            WaitForHidChild(parentId, controllerIndex, timeoutMs: 10000);
+        }
+    }
+
     /// <summary>What Windows' installs left of a pad's game controller
     /// collection (<see cref="SettledXinputCollection"/>).</summary>
     private enum CollectionInstall { Kept, Lost, Unsettled }
@@ -1657,7 +1693,8 @@ internal static partial class DeviceOrchestrator
     /// protocol host (ProtocolHost's reply wait on SectionChannel.Delivered).</summary>
     internal static bool WaitsOnDelivery(ControllerProfile profile) =>
         (profile.HasDescriptor && profile.DeliversEveryReport(profile.GetOrBuildKeyboardMousePacker()))
-        || (!profile.RequiresUsbipBackend && profile.Protocol != null);
+        || (!profile.RequiresUsbipBackend && profile.Protocol != null)
+        || profile.GuideInItsOwnReport;
 
     /// <summary>The LiveFeatureReport value: one plus the ID of a UMDF2
     /// protocol host's live feature report, or null for none.</summary>
@@ -2362,6 +2399,15 @@ internal static partial class DeviceOrchestrator
                 if (gotChild == StartWait.Failed) throw StartError(parentId, controllerIndex);
                 childSeen = gotChild == StartWait.Done;
             }
+        }
+        // A Bluetooth Xbox pad: its game controller collection under
+        // xinputhid, past the installs that can take xinputhid's name from
+        // it.
+        if (plan.XinputhidOnParent && companionId != null)
+        {
+            using var _ts = new TimingScope(controllerIndex, profile.Id, "4.settle_xinput_pad");
+            companionId = SettleXinputPad(controllerIndex, companionId,
+                () => CreateGamepadCompanion(controllerIndex, profile, plan, identity, created));
         }
         // The device node's name, which the parent and any XUSB companion
         // take, and the HID device's, which the HID child takes: the
@@ -3196,7 +3242,10 @@ internal static partial class DeviceOrchestrator
                 if (enumKey == null) continue;
                 foreach (var sub in enumKey.GetSubKeyNames())
                 {
-                    if (!sub.Contains("&IG_00", StringComparison.OrdinalIgnoreCase)) continue;
+                    // A Bluetooth Xbox pad's parent carries no &IG_00 since
+                    // 2.4.4: xinputhid on it gives the name to the child.
+                    if (!sub.Contains("&IG_00", StringComparison.OrdinalIgnoreCase)
+                        && !(enumRoot == "SWD" && PresentationPlan.IsBluetoothParent(sub))) continue;
                     using var vidKey = enumKey.OpenSubKey(sub);
                     if (vidKey == null) continue;
                     foreach (var instName in vidKey.GetSubKeyNames())

@@ -140,7 +140,13 @@ internal static partial class Program
             Console.WriteLine($"\n-- {id} --");
             Check($"its transport is {(le ? "LE" : "classic")}", p.IsBluetoothLe == le, p.BluetoothTransport ?? "none");
             var hm = new HMProfile(p);
-            Check("FormOn(Umdf2) is the profile itself", ReferenceEquals(hm.FormOn(HMBackend.Umdf2), hm));
+            // A Bluetooth Xbox pad is its Bluetooth HID device on both
+            // backends.
+            if (p.PresentsBluetoothHid)
+                Check("FormOn(Umdf2) is the pad's Bluetooth HID device, as FormOn(Usbip) is",
+                    hm.FormOn(HMBackend.Umdf2).DescriptorHex is { } onUmdf2 && onUmdf2 == hm.FormOn(HMBackend.Usbip).DescriptorHex && onUmdf2 != hm.DescriptorHex);
+            else
+                Check("FormOn(Umdf2) is the profile itself", ReferenceEquals(hm.FormOn(HMBackend.Umdf2), hm));
             string why = BackendSelection.NotSupportedReason(p, HMBackend.Usbip) ?? "";
             Check("the USB/IP backend presents it", hm.SupportsBackend(HMBackend.Usbip), why);
             if (!hm.SupportsBackend(HMBackend.Usbip)) continue;

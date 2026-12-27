@@ -239,6 +239,8 @@ internal static class RivalScan
             ("VID_045E&PID_028E&XI_00", false), ("VID_045E&PID_028E&IG_01", false), ("VID_045E&PID_28E&IG_00", false),
             ("VID_045G&PID_028E&IG_00", false), ("HID_IG_00", false), ("HIDMAESTRO", false), ("USB", false), ("SYSTEM", false),
             ("VID_046D&PID_C08B", false),
+            ("{00001124-0000-1000-8000-00805f9b34fb}_VID&0002054c_PID&0ce6", true),
+            ("{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&02045e_PID&0b13_REV&0523_000000000000", false),
         })
             check($"rival: IsRootParentEnumerator({e}) is {want}", PresentationPlan.IsRootParentEnumerator(e) == want, "");
 
@@ -249,9 +251,40 @@ internal static class RivalScan
             ("HIDMAESTRO_VID_045E_PID_0B13&IG_00", true),
             ("VID_046D&PID_C08B", true), ("vid_046d&pid_c08b", true),
             ("{00001124-0000-1000-8000-00805f9b34fb}_VID&0002045e_PID&077c", true),
+            ("{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&02045e_PID&0b13_REV&0523_000000000000", true),
+            ("{00001812-0000-1000-8000-00805F9B34FB}_DEV_VID&02045E_PID&0B13_REV&0523_000000000000", true),
+            ("{00001812-0000-1000-8000-00805f9b34fb}&Dev&VID_045e&PID_0b13&REV_0523&000000000000&IG_00", true),
+            ("{00001124-0000-1000-8000-00805f9b34fb}&VID_045e&PID_02fd&IG_00", false),
+            ("{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&045e_PID&0b13_REV&0523_000000000000", false),
             ("VID_046D&PID_C08B&MI_00", false), ("VID_046D&PID_C08B&IG_00", false), ("VID_046D&PID_C08", false),
             ("VID_046G&PID_C08B", false), ("VID_046D&PID_C08G", false), ("VID_046D_PID_C08B", false), ("HIDClass", false), ("MMDEVAPI", false),
         })
             check($"rival: IsSwdParentEnumerator({e}) is {want}", PresentationPlan.IsSwdParentEnumerator(e) == want, "");
+
+        // xinputhid on a Bluetooth pad's node gives the HID child a segment
+        // of its own. An LE pad's is the enumerator its parent had in 2.4.2
+        // and 2.4.3, so those two parents are rivals on one prefix, a
+        // classic pad's is nobody's enumerator, and the orphan phase walks
+        // both.
+        const string LeNode = "{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&02045e_PID&0b13_REV&0523_000000000000";
+        const string LeChild = "{00001812-0000-1000-8000-00805f9b34fb}&Dev&VID_045e&PID_0b13&REV_0523&000000000000&IG_00";
+        const string ClassicNode = "{00001124-0000-1000-8000-00805f9b34fb}_VID&0002045e_PID&02fd";
+        const string ClassicChild = "{00001124-0000-1000-8000-00805f9b34fb}&VID_045e&PID_02fd&IG_00";
+        foreach (var (node, child) in new[] { (LeNode, LeChild), (ClassicNode, ClassicChild) })
+        {
+            check($"rival: a child of {node} can carry {child}, or its parent's own", PresentationPlan.ChildSegments(node).SequenceEqual(new[] { node, child }), string.Join(" ; ", PresentationPlan.ChildSegments(node)));
+            check($"rival: the orphan phase walks HID\\{child}", DeviceOrchestrator.SweepsOrphanChildren(child.ToUpperInvariant()), "");
+        }
+        check("rival: any other parent's child carries its parent's segment alone",
+              PresentationPlan.ChildSegments(LeChild).SequenceEqual(new[] { LeChild }) && PresentationPlan.ChildSegments("HIDClass").SequenceEqual(new[] { "HIDClass" }), "");
+        foreach (var (mine, theirs) in new[] { (LeNode, LeChild), (LeChild, LeNode) })
+        {
+            var old = new Tree().Add($@"SWD\{theirs}\{Other}", index0.ParentIdPrefix, live: true, owner: OwnerCensus.Owner.Live);
+            g = Gamepad(old, mine, index0);
+            check($"rival: a running program's pad under {theirs} on this pad's prefix refuses the create under {mine}",
+                  g.Error is HMResourceInUseException, g.Error?.GetType().Name ?? $"clear={g.Clear}");
+            g = Gamepad(new Tree().Add($@"SWD\{theirs}\{Other}", "1&0badcafe&0", live: true, owner: OwnerCensus.Owner.Live), mine, index0);
+            check($"rival: under {theirs} on another prefix it does not refuse the create under {mine}", g.Clear && g.Error == null, g.Error?.GetType().Name ?? $"clear={g.Clear}");
+        }
     }
 }

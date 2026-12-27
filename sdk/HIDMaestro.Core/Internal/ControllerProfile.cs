@@ -385,7 +385,7 @@ public sealed class ControllerProfile
     internal bool IsBluetoothLe => IsBluetooth && string.Equals(BluetoothTransport, "le", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>True when the profile presents its
-    /// <see cref="BluetoothHid"/> device on the USB/IP backend: a Bluetooth
+    /// <see cref="BluetoothHid"/> device, on both backends: a Bluetooth
     /// identity that reaches XInput through xinputhid, carries the block and
     /// authors no USB device of its own.</summary>
     [JsonIgnore]
@@ -394,7 +394,8 @@ public sealed class ControllerProfile
 
     /// <summary>Set on the form <see cref="BluetoothHidForm"/> builds: the
     /// device takes xinputhid on its transport node, as Windows installs it
-    /// for a Bluetooth pad (<see cref="Usbip.UsbNodeStamp"/>). The form
+    /// for a Bluetooth pad (<see cref="Usbip.UsbNodeStamp"/> on USB/IP,
+    /// <see cref="PresentationPlan.XinputBusHardwareId"/> on UMDF2). The form
     /// itself names no XInput presentation, so every other reader sees a
     /// plain HID device.</summary>
     [JsonIgnore]
@@ -410,10 +411,18 @@ public sealed class ControllerProfile
     [JsonIgnore]
     internal bool UnnumberedOutputs { get; private set; }
 
+    /// <summary>Whether a pad with xinputhid on its transport node sends its
+    /// Guide button in a report of its own, outside the layout report, as the
+    /// One S pad does over Bluetooth. A button map that places the button in
+    /// the layout report says it does not.</summary>
+    [JsonIgnore]
+    internal bool GuideInItsOwnReport =>
+        XinputhidOnTransport && !(ButtonMap is { Length: > 10 } map && map[10] >= 0) && GetOrBuildReportBuilder().GuideReport != null;
+
     private ControllerProfile? _bluetoothHidForm;
 
-    /// <summary>The profile a device of this profile runs on the USB/IP
-    /// backend when it presents its <see cref="BluetoothHid"/> device: a
+    /// <summary>The profile a device of this profile runs when it presents
+    /// its <see cref="BluetoothHid"/> device: a
     /// copy with that block's descriptor, button and axis maps, version and
     /// product string in place of the profile's own, no XInput presentation
     /// of its own and <see cref="XinputhidOnTransport"/> set. Checked as a

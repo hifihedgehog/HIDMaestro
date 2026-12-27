@@ -2442,7 +2442,11 @@ public static partial class DeviceManager
     /// and the prefix is the parent's ParentIdPrefix. Two parents whose
     /// children share that path make PnP report a duplicate PDO, bugcheck
     /// 0xCA. Two parents under different enumerators give their children
-    /// different paths whatever their prefixes. So a rival is a parent
+    /// different paths whatever their prefixes, but for one case: xinputhid on
+    /// a parent's own node gives the child a segment of its own, which a
+    /// parent of 2.4.2 or 2.4.3 can have as its enumerator, so two parents
+    /// are held against each other by every segment their children can carry
+    /// (<see cref="PresentationPlan.ChildSegments"/>). So a rival is a parent
     /// under <paramref name="enumerator"/>, in either root, whose prefix is
     /// one this create's child can arrive under: <paramref name="prefix"/>,
     /// and with <paramref name="rewriteOwnRecord"/> the value the create's
@@ -2497,18 +2501,23 @@ public static partial class DeviceManager
                 enumerators.Add(enumerator);
             foreach (string e in enumerators)
             {
+                // xinputhid on a parent gives the child a segment of its
+                // own, so parents under two enumerators can give their
+                // children one path.
                 bool sameSegment = Same(e, enumerator);
+                string? childSegment = PresentationPlan.ChildSegments(e)
+                    .FirstOrDefault(s => PresentationPlan.ChildSegments(enumerator).Contains(s, StringComparer.OrdinalIgnoreCase));
                 foreach (string name in src.Instances(r, e))
                 {
                     bool sameToken = Same(name, token);
                     if (sameSegment && sameToken && Same(r, enumRoot)) continue;
                     string rival = $@"{r}\{e}\{name}";
                     string? held = src.ParentIdPrefix(rival);
-                    bool sameChildPath = sameSegment && held != null && childPrefixes.Exists(p => Same(p, held));
+                    bool sameChildPath = childSegment != null && held != null && childPrefixes.Exists(p => Same(p, held));
                     bool leftover = root && rRoot && sameToken && !sameSegment;
                     if (!sameChildPath && !leftover) continue;
                     string why = sameChildPath
-                        ? $"would give its HID child the path HID\\{e.ToUpperInvariant()}\\{held}&..., this controller's child's"
+                        ? $"would give its HID child the path HID\\{childSegment!.ToUpperInvariant()}\\{held}&..., this controller's child's"
                         : $"is this controller's parent left under {e}";
 
                     bool live = src.Live(rival);

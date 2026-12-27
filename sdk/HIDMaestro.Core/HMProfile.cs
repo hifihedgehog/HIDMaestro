@@ -165,16 +165,18 @@ public sealed class HMProfile
     public bool SupportsBackend(HMBackend backend) =>
         IsDeployable && Internal.BackendSelection.NotSupportedReason(Inner, backend) == null;
 
-    private HMProfile? _usbipForm;
+    private HMProfile? _usbipForm, _umdf2Form;
 
     /// <summary>The profile whose descriptor, reports, feature answers and
     /// protocol a controller of this profile presents on
     /// <paramref name="backend"/>. That is this profile, with two
-    /// exceptions on <see cref="HMBackend.Usbip"/>, both for a profile that
-    /// reaches XInput through xinputhid. A Bluetooth pad presents the HID
-    /// device it is over Bluetooth (<c>bluetoothHid</c> in its file): that
+    /// exceptions, both for a profile that reaches XInput through xinputhid.
+    /// A Bluetooth pad presents the HID device it is over Bluetooth
+    /// (<c>bluetoothHid</c> in its file), since 2.4.4 on both backends: that
     /// descriptor, button order and device version under this profile's VID
-    /// and PID. A wired pad presents its GIP form: the GIP model's device
+    /// and PID, which XInput and Windows.Gaming.Input report as a wireless
+    /// pad. On <see cref="HMBackend.Usbip"/> a wired pad presents its GIP
+    /// form: the GIP model's device
     /// (<c>profiles/models/gip-gamepad.json</c>) with the identity
     /// <c>gip.identity</c> names and this profile's VID and PID, whose raw
     /// frame is its state block. Raw frames
@@ -198,8 +200,17 @@ public sealed class HMProfile
             throw new ArgumentException("Auto names no presentation. Pass HMController.Backend, or what HMContext.ResolveBackend returns.", nameof(backend));
         if (backend is not (HMBackend.Umdf2 or HMBackend.Usbip))
             throw new ArgumentOutOfRangeException(nameof(backend), backend, "Not a backend.");
-        if (backend == HMBackend.Umdf2) return this;
         bool bluetoothHid = Inner.PresentsBluetoothHid;
+        if (backend == HMBackend.Umdf2)
+        {
+            if (!bluetoothHid) return this;
+            if (_umdf2Form is { } own) return own;
+            try { return _umdf2Form = new HMProfile(Inner.BluetoothHidForm()); }
+            catch (Exception e) when (Internal.ProfileDefects.IsDefect(e))
+            {
+                throw Internal.ProfileDefects.ToProfileException(Inner, e);
+            }
+        }
         if (!bluetoothHid && !Internal.Usbip.GipFunction.Applies(Inner)) return this;
         if (_usbipForm is { } known) return known;
         try

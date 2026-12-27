@@ -749,6 +749,10 @@ public sealed partial class HMController : IDisposable
         if (usbipHandle is { Device.Derived: true }
             && !(presented.Inner.ButtonMap is { Length: > 10 } map && map[10] >= 0))
             _guideReport = _reportBuilder.GuideReport;
+        // On UMDF2 the same for a Bluetooth Xbox pad's form.
+        else if (usbipHandle == null && presented.Inner.GuideInItsOwnReport)
+            _guideReport = _reportBuilder.GuideReport;
+        _unnumberedOutputs = usbipHandle == null && presented.Inner.UnnumberedOutputs;
         _keptAxes = _reportBuilder.KeepsLookups ? new float[HidReportBuilder.MaxKeptWrites] : null;
 
         // Snapshot the layout projections once (audit 1n): see the field
@@ -1099,8 +1103,65 @@ public sealed partial class HMController : IDisposable
     private readonly (byte ReportId, int FrameBytes, int BitOffset)? _guideReport;
     private bool _guideReportDown;
 
+    // A Bluetooth Xbox pad's form on UMDF2: its output report is numbered and
+    // the profile's own is not, so OutputReceived gets it without its ID, as
+    // UsbipEmulatedDevice hands it over on USB/IP.
+    private readonly bool _unnumberedOutputs;
+
+    // On UMDF2, the layout report as last written for a pad with a Guide
+    // report, and whether this submit left it unwritten. Under _submitLock.
+    private byte[]? _guideLayout;
+    private bool _layoutSkipped;
+    private byte[]? _guideFrame;
+
+    // How long a frame around the Guide report waits for the driver to have
+    // handed the one before it to Windows.
+    private const int GuideDeliveryTimeoutMs = 50;
+
+    /// <summary>On UMDF2, whether a pad that sends its Guide button in a
+    /// report of its own leaves this layout report unwritten: the button is
+    /// down and the report equals the last one. xinputhid reads the button as
+    /// released at each layout report, so a repeated one would let go of it.
+    /// The USB/IP device drops an equal report the same way
+    /// (UsbipEmulatedDevice, _reportsOnChange). Caller holds
+    /// _submitLock.</summary>
+    private bool LeavesLayoutOut(ReadOnlySpan<byte> layout)
+    {
+        var last = _guideLayout ??= new byte[layout.Length];
+        _layoutSkipped = _guideReportDown && last.AsSpan().SequenceEqual(layout);
+        if (!_layoutSkipped) layout.CopyTo(last);
+        return _layoutSkipped;
+    }
+
+    /// <summary>The Guide report on UMDF2. The driver holds one frame, the
+    /// newest, so the layout report before it and the Guide report itself are
+    /// each waited for until the driver has handed them to Windows, and the
+    /// Guide report follows every layout report while the button is down. A
+    /// submit with the button up waits for nothing. Caller holds
+    /// _submitLock.</summary>
+    private void WriteGuideReport((byte ReportId, int FrameBytes, int BitOffset) guide, bool down)
+    {
+        if (down ? _guideReportDown && _layoutSkipped : !_guideReportDown) return;
+        _guideReportDown = down;
+        var report = _guideFrame ??= new byte[guide.FrameBytes];
+        Array.Clear(report);
+        report[0] = guide.ReportId;
+        if (down) report[1 + guide.BitOffset / 8] |= (byte)(1 << (guide.BitOffset % 8));
+        if (!_layoutSkipped) AwaitGuideDelivery();
+        SubmitRawExtendedReportCore(report);
+        AwaitGuideDelivery();
+    }
+
+    private void AwaitGuideDelivery()
+    {
+        if (!SharedMemoryIO.InputAckSupported(Index)) return;
+        int timeout = _deliveryMisses >= 3 ? 0 : GuideDeliveryTimeoutMs;
+        _deliveryMisses = SharedMemoryIO.WaitInputDelivered(Index, _inputSeqNo, timeout) ? 0 : _deliveryMisses + 1;
+    }
+
     private void SubmitGuideReport((byte ReportId, int FrameBytes, int BitOffset) guide, bool down)
     {
+        if (UsbipHandle == null) { WriteGuideReport(guide, down); return; }
         if (down == _guideReportDown) return;
         _guideReportDown = down;
         var report = new byte[guide.FrameBytes];
@@ -1367,6 +1428,8 @@ public sealed partial class HMController : IDisposable
         {
             int dataStart = _reportBuilder.InputReportId != 0 ? 1 : 0;
             int dataLen = Math.Min(report.Length - dataStart, SharedMemoryIO.DATA_CAPACITY);
+            if (_guideReport != null && UsbipHandle == null && LeavesLayoutOut(report.AsSpan(dataStart, dataLen)))
+                return ElapsedMicros(startTicks);
             SharedMemoryIO.WriteInputFrame(
                 _inputView, _inputEvent, ref _inputSeqNo, report, dataLen,
                 _packsGipBuffer ? _gipBuf : null, dataStart,
@@ -2413,6 +2476,12 @@ public sealed partial class HMController : IDisposable
                         reportId = command[0];
                         dataSize = Math.Min(n - 1, buf.Length);
                         Buffer.BlockCopy(command, 1, buf, 0, dataSize);
+                    }
+                    if (_unnumberedOutputs && source == (byte)HMOutputSource.HidOutput && dataSize > 1)
+                    {
+                        reportId = buf[0];
+                        dataSize--;
+                        Buffer.BlockCopy(buf, 1, buf, 0, dataSize);
                     }
                     var data = new ReadOnlyMemory<byte>(buf, 0, dataSize);
                     var pkt = new HMOutputPacket((HMOutputSource)source, reportId, data, lastSeq);

@@ -867,10 +867,17 @@ public sealed class HMContext : IDisposable
         // not install the driver and a payload this build lacks all refuse
         // here, before the lease.
         var resolved = ResolveFor(profile, backend);
-        // The profile the device runs: the one asked for, or on the USB/IP
-        // backend the form a pad that reaches XInput through xinputhid
-        // presents there (HMProfile.FormOn).
+        // The profile the device runs: the one asked for, or the form a pad
+        // that reaches XInput through xinputhid presents (HMProfile.FormOn).
         var presented = profile;
+        if (resolved == HMBackend.Umdf2 && profile.Inner.PresentsBluetoothHid)
+        {
+            try { presented = new HMProfile(profile.Inner.BluetoothHidForm()); }
+            catch (Exception e) when (Internal.ProfileDefects.IsDefect(e))
+            {
+                throw Internal.ProfileDefects.ToProfileException(profile.Inner, e);
+            }
+        }
         if (resolved == HMBackend.Usbip)
         {
             // The USB device the profile presents, so a pin that does not fit
@@ -954,7 +961,7 @@ public sealed class HMContext : IDisposable
             // backend makes a device and before the XInput slots are counted.
             if (lease.Leftover is { } leftover)
                 Internal.OwnerSweep.RemoveLeftover(leftover, lease.TransportIndex,
-                    usbip ? null : Internal.PresentationPlan.Of(profile.Inner).ParentId(lease.Identity.Token));
+                    usbip ? null : Internal.PresentationPlan.Of(presented.Inner).ParentId(lease.Identity.Token));
 
             // The USB/IP backend: a composite persona, whose audio
             // interfaces UMDF2 cannot present, any profile on a machine
@@ -975,12 +982,12 @@ public sealed class HMContext : IDisposable
             {
                 // The parent's ID arrives as soon as the parent exists, so a
                 // start that fails after it is torn down by that ID below.
-                instanceId = SetupDevices(lease.TransportIndex, profile.Inner, lease.Identity, id => instanceId = id);
+                instanceId = SetupDevices(lease.TransportIndex, presented.Inner, lease.Identity, id => instanceId = id);
                 setUp = true;
                 if (instanceId != null)
                     Internal.MachineClaims.SetControllerValue(lease.Identity.Token, "InstanceId", instanceId);
 
-                var controller = new HMController(this, slot, lease, profile, instanceId, identityKey: lease.Identity.Key);
+                var controller = new HMController(this, slot, lease, profile, instanceId, identityKey: lease.Identity.Key, presented: presented);
                 try
                 {
                     AfterControllerBuilt?.Invoke(controller);

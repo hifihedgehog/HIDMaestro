@@ -34,8 +34,10 @@ internal static class SweepCoverage
                   root ? PresentationPlan.IsRootParentEnumerator(e) : PresentationPlan.IsSwdParentEnumerator(e), path.ToString());
             check($"sweeps: the Device Parameters phase walks {e}",
                   DeviceOrchestrator.SweepsDeviceParameters(e, out _), "");
-            check($"sweeps: the HID orphan phase walks HID\\{e.ToUpperInvariant()}",
-                  DeviceOrchestrator.SweepsOrphanChildren(e.ToUpperInvariant()), "");
+            check($"sweeps: the HID orphan phase walks HID\\{e.ToUpperInvariant()}, and each collection of a device with more than one",
+                  PresentationPlan.ChildSegments(e).All(s => DeviceOrchestrator.SweepsOrphanChildren(s.ToUpperInvariant())
+                      && DeviceOrchestrator.SweepsOrphanChildren(s.EndsWith("&IG_00", StringComparison.OrdinalIgnoreCase)
+                          ? s.ToUpperInvariant()[..^6] + "&COL02&IG_00" : s.ToUpperInvariant() + "&COL02")), string.Join(" ; ", PresentationPlan.ChildSegments(e)));
             // A real mouse's HID child carries the same segment.
             if (path == PresentationPlan.CreatePath.OwnContainer)
                 check($"sweeps: {e}'s Device Parameters need the HardwareID proof",
@@ -44,6 +46,7 @@ internal static class SweepCoverage
         check("sweeps: HIDClass's Device Parameters need the HardwareID proof",
               DeviceOrchestrator.SweepsDeviceParameters("HIDCLASS", out bool exclusive) && !exclusive, "");
         check("sweeps: an enumerator no plan makes and no build made is not walked",
-              !DeviceOrchestrator.SweepsDeviceParameters("USB", out _) && !DeviceOrchestrator.SweepsOrphanChildren("VID_046D&PID_C52B&MI_00"), "");
+              !DeviceOrchestrator.SweepsDeviceParameters("USB", out _) && !DeviceOrchestrator.SweepsOrphanChildren("VID_046D&PID_C52B&MI_00")
+              && !DeviceOrchestrator.SweepsOrphanChildren("VID_046D&PID_C52B&MI_01&COL02") && !DeviceOrchestrator.SweepsOrphanChildren("HIDCLASS&COLX1"), "");
     }
 }

@@ -38,6 +38,7 @@ HIDMaestro.dll = 1
 
 [Standard.NTamd64]
 %DeviceDesc% = HIDMaestro_Install, root\HIDMaestro
+%DeviceDesc% = HIDMaestro_XinputBus_Install, root\HIDMaestroXinputBus
 
 ; ----------------------------------------------------------------
 ;  Install sections (Windows 10 compatible, explicit AddService)
@@ -83,6 +84,46 @@ ServiceType    = 1               ; SERVICE_KERNEL_DRIVER
 StartType      = 3               ; SERVICE_DEMAND_START
 ErrorControl   = 1               ; SERVICE_ERROR_NORMAL
 ServiceBinary  = %10%\System32\Drivers\WUDFRd.sys
+
+; ----------------------------------------------------------------
+;  A Bluetooth Xbox pad: xinputhid on the device's own node
+; ----------------------------------------------------------------
+;
+; Windows' xinputhid.inf puts xinputhid on the transport node of a Bluetooth
+; pad (Bth_Bus, Btle_Bus): UpperFilters xinputhid on the node, and
+; DevicePropertyFlags 1 beside ConfigFlags 1 in its driver key. From there it
+; reads the pad's own reports, names the pad's HID device with &IG_, publishes
+; the XUSB interface on it and reports the pad wireless. A Bluetooth Xbox
+; profile's node carries root\HIDMaestroXinputBus ahead of root\HIDMaestro and
+; takes the same three values here, so the first start already has them.
+
+[HIDMaestro_XinputBus_Install.NT]
+CopyFiles = UMDriverCopy
+AddReg    = HIDMaestro_XinputBus_AddReg
+
+[HIDMaestro_XinputBus_AddReg]
+HKR,,"DevicePropertyFlags",0x00010001,1
+HKR,,"ConfigFlags",0x00010001,1
+
+[HIDMaestro_XinputBus_Install.NT.HW]
+AddReg = HIDMaestro_HW_AddReg, HIDMaestro_XinputBus_HW_AddReg
+
+[HIDMaestro_XinputBus_HW_AddReg]
+HKR,,"UpperFilters",0x00010008,"xinputhid"
+
+[HIDMaestro_XinputBus_Install.NT.Services]
+AddService = mshidumdf,0x000001fa,mshidumdf_Service
+AddService = WUDFRd,0x000001f8,WUDFRD_Service
+
+[HIDMaestro_XinputBus_Install.NT.Wdf]
+UmdfService                 = HIDMaestro, HIDMaestro_UmdfService
+UmdfServiceOrder            = HIDMaestro
+UmdfKernelModeClientPolicy  = AllowKernelModeClients
+UmdfFileObjectPolicy        = AllowNullAndUnknownFileObjects
+UmdfMethodNeitherAction     = Copy
+UmdfFsContextUsePolicy      = CanUseFsContext2
+UmdfHostProcessSharing      = ProcessSharingDisabled
+UmdfHostPriority            = PriorityHigh
 
 ; ----------------------------------------------------------------
 ;  WDF / UMDF section

@@ -1,13 +1,14 @@
 // bluetooth_hid_check: a Bluetooth pad that reaches XInput through xinputhid,
-// presented on the USB/IP backend as the HID device it is over the air.
+// presented on each backend as the HID device it is over the air.
 //
 // Windows installs xinputhid for such a pad on the pad's transport node,
 // above the HID driver (xinputhid.inf, Bth_Bus and Btle_Bus: UpperFilters
 // xinputhid on the node, DevicePropertyFlags 1 in its driver key), and the
 // pad's game controller collection sits below as a plain HID device whose
 // path carries &IG_ and that holds the XUSB interface. A profile's
-// bluetoothHid block is that HID device, and a create on USB/IP presents it
-// with the same values on the device's own node.
+// bluetoothHid block is that HID device, and a create presents it with the
+// same values on the device's own node, a USB port's on USB/IP and a software
+// device's on the default driver.
 //
 //   offline          each catalog profile's form: its descriptor and device
 //                    version, where each button, stick, trigger and hat
@@ -30,6 +31,13 @@
 //                    out the start its device refused, and a device taken
 //                    off meanwhile leaves the next controller's alone.
 //                    Elevated.
+//   umdf2 [ids]      each profile created on the default driver, as a
+//                    software device with xinputhid on its own node: the
+//                    device tree, XInput control by control, the Xbox
+//                    button held, what XInput and Windows.Gaming.Input
+//                    report it as, the rumble packet, the Share bit, XInput's
+//                    power-off request, what is left after the dispose, and
+//                    a second create, then two pads at once. Elevated.
 //
 // The parsers: SDL 3.4.18 src/joystick/hidapi/SDL_hidapi_xboxone.c
 // (HIDAPI_DriverXboxOneBluetooth_HandleButtons16 at 1252,
@@ -127,6 +135,10 @@ internal static partial class Program
                     int code = Live(args.Skip(1).ToArray());
                     if (code != 0) return code;
                     break;
+                case "umdf2":
+                    int umdf2Code = LiveUmdf2(args.Skip(1).ToArray());
+                    if (umdf2Code != 0) return umdf2Code;
+                    break;
                 case "hold" when args.Length >= 2:
                     int holdCode = Hold(args[1]);
                     if (holdCode != 0) return holdCode;
@@ -136,7 +148,7 @@ internal static partial class Program
                     if (guideCode != 0) return guideCode;
                     break;
                 default:
-                    Console.WriteLine("usage: BluetoothHidCheck offline | live [profile ids] | guide <profile id> [presses] | polled <profile id> [presses] | hold <profile id>");
+                    Console.WriteLine("usage: BluetoothHidCheck offline | live [profile ids] | umdf2 [profile ids] | guide <profile id> [presses] | polled <profile id> [presses] | hold <profile id>");
                     return 2;
             }
         }
@@ -166,7 +178,18 @@ internal static partial class Program
             var inner = form.Inner;
             Check($"{pad.Id}: the form is its own profile with the pad's VID and PID 045E:{pad.Pid:X4}",
                   !ReferenceEquals(form, profile) && inner.VendorId == 0x045E && inner.ProductId == pad.Pid, $"{inner.VendorId:X4}:{inner.ProductId:X4}");
-            Check($"{pad.Id}: on UMDF2 the profile runs as it is", ReferenceEquals(profile.FormOn(HMBackend.Umdf2), profile));
+            var onUmdf2 = profile.FormOn(HMBackend.Umdf2);
+            Check($"{pad.Id}: on UMDF2 the profile is the same Bluetooth HID device",
+                  !ReferenceEquals(onUmdf2, profile) && onUmdf2.DescriptorHex == form.DescriptorHex && onUmdf2.VendorId == form.VendorId && onUmdf2.ProductId == form.ProductId,
+                  $"{onUmdf2.VendorId:X4}:{onUmdf2.ProductId:X4}, {onUmdf2.DescriptorHex?.Length / 2} bytes of descriptor");
+            var node = PresentationPlan.Of(profile.Inner);
+            Check($"{pad.Id}: on UMDF2 its node has a real pad's Bluetooth name and xinputhid on it",
+                  node.Path == PresentationPlan.CreatePath.XinputhidGamepad && node.XinputhidOnParent
+                  && string.Equals(node.Enumerator, NodeSegment(pad, inner.VersionNumber), StringComparison.OrdinalIgnoreCase)
+                  && node.HardwareIds.Contains(PresentationPlan.XinputBusHardwareId), $"{node.Enumerator} ; {string.Join(" ; ", node.HardwareIds)}");
+            Check($"{pad.Id}: the plan knows the HID name xinputhid gives it, and the clean-up walks it",
+                  PresentationPlan.ChildSegments(node.Enumerator!).Contains(ChildSegment(pad, inner.VersionNumber), StringComparer.OrdinalIgnoreCase)
+                  && Enumerable.Range(0, 3).All(n => DeviceOrchestrator.SweepsOrphanChildren(ChildSegment(pad, inner.VersionNumber, n).ToUpperInvariant())), string.Join(" ; ", PresentationPlan.ChildSegments(node.Enumerator!)));
             var presentation = UsbPresentation.Resolve(inner);
             Check($"{pad.Id}: a derived HID device, one HID interface", presentation.Kind == UsbPresentationKind.DerivedHid, presentation.Kind.ToString());
             byte[] descriptor = inner.GetDescriptorBytes()!;
