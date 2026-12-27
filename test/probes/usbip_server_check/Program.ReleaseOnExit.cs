@@ -27,6 +27,10 @@
 //      false, and the kill then ends the connection with nothing sent, which
 //      is the control for every release above.
 //   8. A gamepad has no slot and starts no helper.
+//   9. A program that wants no helper (HMContext.AllowReleaseHelper false):
+//      none is started, ReleasesOnConsumerExit is false, a kill sends
+//      nothing, and the release the exit handler sends first in a program
+//      that ends on its own goes out as before.
 //
 // hmswd.exe is gone at the end of each.
 
@@ -53,14 +57,16 @@ internal static partial class Program
     static extern int NtSuspendProcess(IntPtr process);
 
     /// <summary>The child: <paramref name="args"/> name the parent's
-    /// process ID, the kind of device (keyboard, mouse, or device for one
-    /// with no controller) and how many. It prints each device, then takes
-    /// orders on its input until that closes.</summary>
+    /// process ID, the kind of device (keyboard, mouse, device for one with
+    /// no controller, or alone for a keyboard of a program that wants no
+    /// helper) and how many. It prints each device, then takes orders on its
+    /// input until that closes.</summary>
     static int ReleaseChild(string[] args)
     {
         SetErrorMode(QuietErrorMode);
         int parent = int.Parse(args[1]), count = int.Parse(args[3]);
         string kind = args[2];
+        HMContext.AllowReleaseHelper = kind != "alone";
         var ctx = new HMContext();
         var server = UsbipServer.GetOrStart();
         var ctor = typeof(HMController).GetConstructor(Private, new[]
@@ -101,6 +107,7 @@ internal static partial class Program
                     if (kind == "mouse") c.SubmitMouse(new HMMouseState { Buttons = HMMouseButtons.Left | HMMouseButtons.Button6 });
                     else c.SubmitKeyboard(HMKeyModifiers.LeftShift, new[] { HMKey.A });
             if (order == "end") UsbipReleaseHelper.End();
+            if (order == "let go") HMController.ReleaseAll(removing: false);
             if (order.StartsWith("answering ", StringComparison.Ordinal)) devices[0].Release!.Answering(uint.Parse(order[10..]));
             if (order == "dispose")
             {
@@ -310,6 +317,33 @@ internal static partial class Program
             var after = host.UntilClosed(ep);
             Check("hmswd.exe ended by someone else: ReleasesOnConsumerExit turns false, and the kill ends the connection with nothing sent (the control)",
                   with == "WATCHED True" && without == "WATCHED False" && after.Closed && after.Reports.Count == 0, $"{with}, {without}, {Show(after.Reports)}");
+        }
+
+        using (var v = new Victim("alone", 1))
+        {
+            var (host, ep, on) = v.Devices[0];
+            Check("HMContext.AllowReleaseHelper false: the keyboard starts no hmswd.exe and reads ReleasesOnConsumerExit false", !on && v.Helper == null, $"{(on ? "true" : "false")}, {v.Helper?.ProcessName ?? "no helper"}");
+            host.Read(ep);
+            host.Read(ep);
+            v.Tell("press");
+            var down = host.NextReport();
+            host.Read(ep);
+            v.Tell("let go");
+            var up = host.NextReport();
+            Check("what the exit handler sends first in a program that ends on its own still lets every key up",
+                  down.Length == 8 && down[0] == 0x02 && down[2] == 0x04 && up.Length == 8 && up.All(x => x == 0), Show(new[] { down, up }));
+        }
+
+        using (var v = new Victim("alone", 1))
+        {
+            var (host, ep, _) = v.Devices[0];
+            host.Read(ep);
+            host.Read(ep);
+            v.Tell("press");
+            var down = host.NextReport();
+            v.Child.Kill();
+            var after = host.UntilClosed(ep);
+            Check("killed, that program's connection ends with nothing sent", down[2] == 0x04 && after.Closed && after.Reports.Count == 0, Show(after.Reports));
         }
 
         var pad = new UsbipEmulatedDevice(ctx.GetProfile("dualsense-composite")!.Inner, ReleaseIndex);

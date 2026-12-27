@@ -1967,8 +1967,9 @@ public sealed partial class HMController : IDisposable
     /// down in Windows. <see cref="Dispose"/> sends the same release itself,
     /// and so does the SDK when the program exits normally without disposing.
     /// False once this program's own Everything sweep has removed the device,
-    /// and on USB/IP when hmswd.exe could not be started or was ended by
-    /// someone else.</summary>
+    /// and on USB/IP when the program turned hmswd.exe off
+    /// (<see cref="HMContext.AllowReleaseHelper"/>), it could not be started
+    /// or someone else ended it.</summary>
     public bool ReleasesOnConsumerExit =>
         _deliverEvery && SharedMemoryIO.ReleaseOnExitSupported(Index)
         && (UsbipHandle == null || !Internal.Usbip.UsbipReleaseHelper.Lost);
