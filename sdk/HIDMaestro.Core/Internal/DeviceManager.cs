@@ -1520,7 +1520,11 @@ public static partial class DeviceManager
     /// Device Parameters and the HID parent's UpperFilters. The Everything
     /// cleanup deletes every HIDMaestro instance's Device Parameters after
     /// its removals, since it removes every program's devices by
-    /// design.</para>
+    /// design. One delete runs outside the lock: a running controller's
+    /// <see cref="RecordFilterWatch"/> undoes an older program's write of
+    /// UpperFilters on the controller's own records, after that write, and
+    /// would otherwise wait for a teardown that ends the watch under the
+    /// lock.</para>
     ///
     /// <para>One hold is one removal or one registration, never both: a
     /// registration's gate removes what it must, each removal in a hold of

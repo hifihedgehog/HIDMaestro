@@ -3038,11 +3038,19 @@ public sealed partial class HMController : IDisposable
     /// (DeviceClock.Wake).</summary>
     private void WakeIdleClock() => _idleClock?.Wake();
 
-    /// <summary>Stops the idle repeat, a protocol host's clock and the
-    /// output reader. Runs again harmlessly: Dispose after a sweep runs it a
-    /// second time.</summary>
+    /// <summary>Watches the controller's records for the filter an older
+    /// program writes there (<see cref="Internal.RecordFilterWatch"/>), from
+    /// the end of its create on.</summary>
+    internal void WatchRecords(Internal.PresentationPlan plan, string token) =>
+        _filterWatch = Internal.RecordFilterWatch.Start(plan, InstanceId!, token);
+    private Internal.RecordFilterWatch? _filterWatch;
+
+    /// <summary>Ends the watch of the records, and stops the idle repeat, a
+    /// protocol host's clock and the output reader. Runs again harmlessly:
+    /// Dispose after a sweep runs it a second time.</summary>
     private void StopWorkers()
     {
+        _filterWatch?.Dispose();
         // Idle frames stop before the output pump, so no repeat can
         // land on a section the teardown is about to unmap.
         try { _idleClock?.Stop(Internal.TimeoutScale.Apply(500)); } catch { }

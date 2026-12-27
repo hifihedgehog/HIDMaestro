@@ -995,6 +995,8 @@ public sealed class HMContext : IDisposable
                 {
                     AfterControllerBuilt?.Invoke(controller);
                     controller.StartProtocol();
+                    if (instanceId != null)
+                        controller.WatchRecords(Internal.PresentationPlan.Of(presented.Inner), lease.Identity.Token);
                 }
                 catch
                 {

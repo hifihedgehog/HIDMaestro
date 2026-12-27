@@ -1986,7 +1986,7 @@ internal static partial class DeviceOrchestrator
     /// or VID_ (under SWD, 2.4.3 only on a VID_ name that ends with
     /// &amp;IG_00) whose index a companion has, and through 2.4.3 every
     /// companion had it from the INF.</summary>
-    private static void TakeXinputhidOffRecord(string instanceId)
+    internal static void TakeXinputhidOffRecord(string instanceId)
     {
         try
         {
