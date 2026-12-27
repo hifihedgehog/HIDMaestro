@@ -27,7 +27,7 @@ internal static class WindowsGamingInput
         try
         {
             byte[] library = File.ReadAllBytes(Path.Combine(Environment.SystemDirectory, "Windows.Gaming.Input.dll"));
-            return library.AsSpan().IndexOf(PresentationPlan.XboxCompositeClass.ToByteArray()) >= 0;
+            return library.AsSpan().IndexOf(PresentationPlan.GipParentClass.ToByteArray()) >= 0;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }

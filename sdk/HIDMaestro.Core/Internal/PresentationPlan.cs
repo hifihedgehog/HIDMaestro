@@ -113,7 +113,7 @@ internal sealed class PresentationPlan
 
     /// <summary>XboxComposite, the setup class xboxgip.inf gives a wired Xbox
     /// One or Series pad.</summary>
-    internal static readonly Guid XboxCompositeClass = new("05F5CFE2-4733-4950-A6BB-07AAD01A3A84");
+    internal static readonly Guid GipParentClass = new("05F5CFE2-4733-4950-A6BB-07AAD01A3A84");
 
     /// <summary>The enumerator of the software device above the parent of a
     /// <see cref="WgiOnCompanion"/> pad.</summary>

@@ -1974,7 +1974,7 @@ internal static partial class DeviceOrchestrator
                 identity.ContainerId,
                 profile.DeviceDescription ?? profile.ProductString ?? "HIDMaestro Gamepad",
                 enumeratorName: PresentationPlan.GipParentEnumerator,
-                setupClass: PresentationPlan.XboxCompositeClass);
+                setupClass: PresentationPlan.GipParentClass);
         }
         if (!result.Success || result.InstanceId == null)
             throw CompanionNotCreated(what, id, profile.Id, controllerIndex, result);
