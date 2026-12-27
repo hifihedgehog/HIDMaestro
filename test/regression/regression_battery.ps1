@@ -1831,16 +1831,17 @@ function Scenario-Multi-RapidMultiSlotSwap {
 # S20: Explicit HMContext.Dispose cascade with a heterogeneous mix.
 # Every prior scenario's `quit` exercises HMContext.Dispose implicitly,
 # but only with up-to-4 controllers. This one stresses the per-controller
-# parallel-dispose path with all four families simultaneously: ROOT-
-# enumerated, SWD-XUSB, SWD-gamepad-xinputhid, and plain HID. The
-# parallel cascade in HMContext.DisposeControllersInParallel must
-# correctly tear down every kind without cross-stack interference.
+# parallel-dispose path with every kind of device at once: a root device
+# with an XUSB companion under SWD, the software devices of two xinputhid
+# pads, and a plain pad's software device. The parallel cascade in
+# HMContext.DisposeControllersInParallel must correctly tear down every
+# kind without cross-stack interference.
 function Scenario-Multi-HeterogeneousCascade {
     $proc = Start-HMTestProcess -ProfileIds @(
         $Profiles.Xbox360,    # ROOT main HID + SWD XUSB companion
         $Profiles.XboxBT,     # SWD gamepad-companion (xinputhid)
         $Profiles.XboxOneBT,  # SWD gamepad-companion (xinputhid, alt INF)
-        $Profiles.DualSense   # plain HID, no companions
+        $Profiles.DualSense   # plain HID under SWD, no companions
     )
     try {
         Wait-Ready -Proc $proc
@@ -2231,16 +2232,19 @@ function Scenario-Sony-BT-Axis-Role-Check {
                  -Message 'Sony BT axis roles swapped or mis-resolved (see probe stdout)'
 }
 
-# S39: Foreign devnode survival regression (v1.3.16, #28). Creates a foreign
-# root-enumerated HIDClass devnode with HardwareID `root\VID_1234&PID_BEAD&
-# REV_0222` (the vJoy shape), runs a full HM CreateController + Dispose
-# cycle, then asserts the foreign device was not disabled, uninstalled,
-# renamed, or had ControllerIndex injected into its Device Parameters by
-# any of the now-HwId-gated sweep paths in DeviceOrchestrator /
-# DeviceNodeCreator / DeviceProperties / DeviceManager.
+# S39: Foreign devnode survival regression (v1.3.16, #28). Creates two
+# devices of other programs, a root-enumerated HIDClass devnode with
+# HardwareID `root\VID_1234&PID_BEAD&REV_0222` (the vJoy shape) and a
+# software device under SWD\VID_054C&PID_0CE6, the name a DualSense's
+# parent has since 2.4.4. Then runs a full HM CreateController + Dispose
+# cycle of a DualSense and asserts neither foreign device was disabled,
+# uninstalled, renamed, given another ParentIdPrefix, or had
+# ControllerIndex injected into its Device Parameters by any of the
+# now-HwId-gated sweep paths in DeviceOrchestrator / DeviceNodeCreator /
+# DeviceProperties / DeviceManager.
 function Scenario-Foreign-Devnode-Survival-Check {
     Invoke-Probe -Dir 'foreign_devnode_survival_check' -Exe 'ForeignDevnodeSurvivalCheck.exe' `
-                 -Message 'HM sweep mutated a foreign root devnode (issue #28; see probe stdout)'
+                 -Message 'HM sweep mutated a foreign device (issue #28; see probe stdout)'
 }
 
 # S40: where each control of an Xbox 360 profile lands (v1.3.17, PadForge
@@ -2817,20 +2821,25 @@ function Scenario-Json-Parity {
 # sequences through the SDK's hooks: a removal is complete, and its id may
 # be registered again, only after the REMOVED notification and the PHANTOM
 # record's removal, and no locate cancels a removal. The live part then
-# requires every removal of three profiles' disposes to end with its devnode
-# gone, and each devnode in the tree when its removal test started to leave
-# on that notification. Between the two, with no device, a stand-in for
-# hmswd.exe (swd_bound_check) shows that a software device's create and
-# remove wait for the helper by the steps it prints, up to the SDK's bound to
-# reach its close and 8 s for the close, run it once, and name why they
-# failed, with the HRESULT, and that the deploy's pnputil adds get Windows'
-# device installation time-out and fail when stopped. It shows as well that
-# the removal of HIDMaestro's packages waits for this process's cleanup of
-# removed devices' records, and runs a delete again when a record went during
-# it. Its slow helper runs at scale 0.25, 5 s. Last, on the UMDF2 backend, a
-# controller is disposed while a second handle keeps its HID child open, once
-# with a holder that never reads and once with one that closes at its read
-# error: the device must go, and the next create at its identity must start.
+# requires every removal of three profiles' disposes, one of them also made
+# under ROOT, to end with its devnode gone, and each devnode in the tree
+# when its removal test started to leave on that notification. Between the
+# two, with no device, a stand-in for hmswd.exe (swd_bound_check) shows that
+# a software device's create and remove wait for the helper by the steps it
+# prints, up to the SDK's bound to reach its close and 8 s for the close,
+# run it once, and name why they failed, with the HRESULT, and that the
+# deploy's pnputil adds get Windows' device installation time-out and fail
+# when stopped. It shows as well that the removal of HIDMaestro's packages
+# waits for this process's cleanup of removed devices' records, and runs a
+# delete again when a record went during it. Its slow helper runs at scale
+# 0.25, 5 s. Last, on the UMDF2 backend, a controller is disposed while a
+# second handle keeps its HID child open, once with a holder that never
+# reads and once with one that closes at its read error, each as the
+# software device it is and under ROOT, where 2.4.3 made it and a
+# touchscreen's parent still is: the device must go, and the next create at
+# its identity must start. A create of the software device must start while
+# the handle is still open too, and a create over a record left without its
+# driver starts on a path of its own in both places.
 function Scenario-Pnp-Notify {
     Invoke-Probe -Dir 'pnp_notify_check' -Exe 'PnpNotifyCheck.exe' -Arguments 'offline' -Tag 'offline' `
                  -Message 'the removal test or the registration gate answered before a removal was complete (see probe stdout)'
@@ -3123,7 +3132,7 @@ function Scenario-Profile-Model {
 
 # S93: the version contract on the live UMDF2 driver. A fresh-token
 # controller's driver reads its index from the identity entry before its
-# first start, on the ROOT path and on the SWD xinputhid path, a device
+# first start, for a plain HID device and an xinputhid pad, a device
 # without report IDs answers its message after HID class's leading 0, each
 # catalog profile with a model, read back by HMDeviceExtractor, names the
 # model its identity gives it and, created on the same index, answers as
@@ -3493,7 +3502,11 @@ function Scenario-Backend-Parity {
 # the strings by index. On UMDF2 the HID device of a profile without a
 # hidDeviceDescription keeps the name Windows gives it, a name written there
 # as releases before 2.4.4 wrote it goes at the next naming pass, and a
-# friendly name of another program's stays. A pinned line holds for both
+# friendly name of another program's stays. GameInput lists pads of
+# different kinds, a wheel and the wired Xbox pads once each under their own
+# IDs and revision, in a program that listened before the device came and in
+# one that starts after it (GameInputIds.cs). A Windows without GameInput
+# leaves that part out with a note. A pinned line holds for both
 # backends unless it names one, and on every Windows unless it names the
 # build it holds from. A line that names either follows a comment that says
 # why. A profile whose device a driver package from outside Windows and
@@ -3517,7 +3530,7 @@ function Scenario-Identity-Fidelity {
     foreach ($backend in $backends) {
         try {
             Invoke-Probe -Dir 'identity_fidelity_check' -Exe 'IdentityFidelityCheck.exe' -Arguments "live $backend `"$sdl`"" -Tag "live-$backend" -SkipCodes @(2) `
-                         -Message "a profile on $backend no longer reads to the HID class, XInput, Windows.Gaming.Input, SDL or Chrome as its pins say, or gives another manufacturer string (see probe stdout)"
+                         -Message "a profile on $backend no longer reads to the HID class, XInput, Windows.Gaming.Input, SDL or Chrome as its pins say, gives another manufacturer string, or is not one device under its own IDs to GameInput (see probe stdout)"
         } catch { $failed += $_.Exception.Message }
     }
     if ($failed.Count -gt 0) { throw ($failed -join ' AND ') }

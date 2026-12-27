@@ -49,7 +49,7 @@ internal static partial class Program
         }
 
         const string token = "HM_7E57C0DE0000F00D";
-        string id = $@"ROOT\HIDCLASS\{token}";
+        string id = $@"SWD\VID_BEEF&PID_F20F\{token}";
 
         var free = Ask(id);
         Check("a phantom whose claim is free: the cleanup takes the claim", free.Claim != null && !free.HeldElsewhere);
@@ -65,16 +65,16 @@ internal static partial class Program
 
         using (var legacy = new NamedPipeServerStream("HIDMaestroOwner9999", PipeDirection.InOut, 1))
         {
-            var v112 = Ask(@"ROOT\HIDCLASS\HM_9999");
+            var v112 = Ask(@"SWD\VID_BEEF&PID_F20F\HM_9999");
             Check("a default token whose index's v1.12.0 owner pipe is held is left", v112.Claim == null && v112.HeldElsewhere);
         }
-        var noV112 = Ask(@"ROOT\HIDCLASS\HM_9999");
+        var noV112 = Ask(@"SWD\VID_BEEF&PID_F20F\HM_9999");
         Check("with that pipe gone, the cleanup takes the default token's claim", noV112.Claim != null && !noV112.HeldElsewhere);
         noV112.Claim?.Dispose();
 
         var old = Ask(@"ROOT\HIDCLASS\0000");
         Check("a name older than identity tokens takes no claim and is not left", old.Claim == null && !old.HeldElsewhere);
-        var orphan = Ask(@"HID\HIDCLASS&COL01\1&7e57c0de&0&0000");
+        var orphan = Ask(@"HID\VID_BEEF&PID_F20F&COL01\1&7e57c0de&0&0000");
         Check("a HID child whose parent cannot be found takes no claim and is not left", orphan.Claim == null && !orphan.HeldElsewhere);
 
         Console.WriteLine($"=== {s_total - s_failures}/{s_total} checks passed ===");

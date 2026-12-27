@@ -99,8 +99,8 @@ internal static partial class P
 
     static bool IsLive(string childId) => CM_Locate_DevNodeW(out _, childId, 0) == CR_SUCCESS;
 
-    /// <summary>The live HID children under the enumerators an
-    /// xbox-360-wired child can take: VID_045E with IG_00, or HIDCLASS.</summary>
+    /// <summary>The live HID children under the enumerator an xbox-360-wired
+    /// child has: VID_045E with IG_00.</summary>
     static HashSet<string> LiveChildren()
     {
         var live = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -111,9 +111,7 @@ internal static partial class P
             foreach (var devName in hid.GetSubKeyNames())
             {
                 string upper = devName.ToUpperInvariant();
-                bool couldBeOurs = (upper.Contains("VID_045E") && upper.Contains("IG_00"))
-                                 || upper.Contains("HIDCLASS");
-                if (!couldBeOurs) continue;
+                if (!upper.Contains("VID_045E") || !upper.Contains("IG_00")) continue;
 
                 using var devKey = hid.OpenSubKey(devName);
                 if (devKey is null) continue;

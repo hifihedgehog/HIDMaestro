@@ -96,8 +96,8 @@ internal static partial class Live
                 while (keyboard == IntPtr.Zero && wait.ElapsedMilliseconds < 15000)
                 {
                     // By the collection's HID attributes, as kbm_live_check finds
-                    // its keyboards: a device on ROOT\HIDClass has no VID or PID
-                    // in its path.
+                    // its keyboards: a Bluetooth device's path has other forms of
+                    // the VID and PID, and a digitizer's has none.
                     keyboard = RawInputSink.Devices()
                         .Where(d => d.Type == RawInputSink.RIM_TYPEKEYBOARD && !keyboardsBefore.Contains(d.Handle)
                                     && RawInputSink.Attributes(d.Name) is { } a && a.Vid == kbp.VendorId && a.Pid == kbp.ProductId)

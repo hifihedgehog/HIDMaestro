@@ -7,7 +7,8 @@
 // Shapes:
 //   A  SWD gamepad companion (hidmaestro.inf, HID child, xinputhid)
 //   B  SWD XUSB companion (hidmaestro_xusb.inf, XUSB interface, no child)
-//   R  ROOT plain-HID parent (hidmaestro.inf, HID child)
+//   R  ROOT HID parent (hidmaestro.inf, HID child), a digitizer's since
+//      2.4.4 and every plain device's before it
 //
 // Axes varied per shape: fixed vs unique instance id, fixed vs changing
 // ContainerId, phantom record retained vs purged between lives, and a

@@ -1,12 +1,34 @@
-// What GameInput lists for an Xbox pad on a cable: one entry, under the
-// pad's own IDs. Windows gives the HID device of every such pad 045E:02FF,
-// and its driver answers with those IDs as an XUSB device. GameInput does
-// not take them for the pad's. It reads the name of the node above that
-// Windows' USB driver for these pads is on, or, with none, of the node
-// xinputhid is on, at the first "VID" in it, as VID_xxxx&PID_yyyy or
-// VID&xxxx_PID&yyyy, and lists a pad whose name has neither form as
-// 0000:0000 (read in GameInputRedist.dll and on the development laptop on
-// 2026-12-27). 2.4.3 and before gave no such name on the UMDF2 driver.
+// What GameInput lists for a device of HIDMaestro's: one entry, under the
+// device's own IDs, both in a program that listened before the device came
+// and in one that starts after it.
+//
+// GameInput keeps one entry for each device container. A pad in the
+// computer's own container, where the UMDF2 driver's plain devices were up to
+// 2.4.3, is behind the computer's entry, so a running program never hears of
+// it. The IDs come from the HID device's instance ID, at the first "VID" in
+// it, as VID_xxxx&PID_yyyy or VID&xxxx_PID&yyyy, and a device whose name has
+// neither form is 0000:0000. The revision comes from the first hardware ID,
+// VID_xxxx&PID_yyyy&REV_rrrr, whose four digits GameInput reads as a decimal
+// number: 0210 is 210. A real classic Bluetooth device's IDs carry none, and
+// neither do those of HIDMaestro's on the UMDF2 driver.
+//
+// Two devices are two entries when their interface paths differ in the first
+// half. GameInput's identity for a device is the SHA-256 of the path, and it
+// hashes as many bytes as the path has characters, at two bytes each. The
+// path of a USB pad has 82 characters, and the half reaches into the
+// instance, which tells two pads apart. The path of a classic Bluetooth pad,
+// \\?\HID#{00001124-0000-1000-8000-00805f9b34fb}_VID&0002054c_PID&0ce6#...,
+// has 125, and the vendor ends at the 59th. So every classic Bluetooth pad of
+// one vendor is one device to GameInput, a pair of real ones too, and it
+// lists the one it finds first.
+//
+// An Xbox pad on a cable is another case. Windows gives the HID device of
+// every such pad 045E:02FF, and its driver answers with those IDs as an XUSB
+// device. GameInput does not take them for the pad's. It reads the name of
+// the node above that Windows' USB driver for these pads is on, or, with
+// none, of the node xinputhid is on, in the same two forms. 2.4.3 and before
+// gave no such name on the UMDF2 driver. (Read in GameInputRedist.dll and on
+// the development laptop on 2026-12-27.)
 //
 // GameInput needs no window for this. A Windows without it is left out with
 // a note.
@@ -18,6 +40,8 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using HIDMaestro;
+using HIDMaestro.Internal;
+using HIDMaestro.Internal.Usbip;
 
 internal static class GameInputIds
 {
@@ -41,7 +65,19 @@ internal static class GameInputIds
     static T Method<T>(IntPtr o, int n) where T : Delegate =>
         Marshal.GetDelegateForFunctionPointer<T>(Marshal.ReadIntPtr(Marshal.ReadIntPtr(o), n * IntPtr.Size));
 
-    static readonly Dictionary<IntPtr, string> s_listed = new();
+    /// <summary>The argument that makes this program the one that starts
+    /// after the devices came: it prints what GameInput lists and
+    /// ends.</summary>
+    public const string ListArgument = "gameinput-list";
+
+    /// <summary>One device GameInput lists: its vendor and product IDs and
+    /// its revision.</summary>
+    readonly record struct Entry(ushort Vendor, ushort Product, ushort Revision)
+    {
+        public override string ToString() => $"{Vendor:X4}:{Product:X4} rev {Revision}";
+    }
+
+    static readonly Dictionary<IntPtr, Entry> s_listed = new();
     static readonly DeviceCallback s_callback = OnDevice;
 
     static void OnDevice(ulong token, IntPtr context, IntPtr device, ulong timestamp, uint current, uint previous)
@@ -53,69 +89,181 @@ internal static class GameInputIds
             // Held to the end of the process, so no later device gets its address.
             Marshal.AddRef(device);
             IntPtr info = Method<GetDeviceInfo>(device, 3)(device);
-            s_listed[device] = $"{(ushort)Marshal.ReadInt16(info, 4):X4}:{(ushort)Marshal.ReadInt16(info, 6):X4}";
+            s_listed[device] = new Entry((ushort)Marshal.ReadInt16(info, 4), (ushort)Marshal.ReadInt16(info, 6), (ushort)Marshal.ReadInt16(info, 8));
         }
     }
 
-    static List<string> Since(HashSet<IntPtr> before)
+    static List<Entry> Since(HashSet<IntPtr> before)
     {
-        lock (s_listed) return s_listed.Where(d => !before.Contains(d.Key)).Select(d => d.Value).OrderBy(x => x, StringComparer.Ordinal).ToList();
+        lock (s_listed) return Sorted(s_listed.Where(d => !before.Contains(d.Key)).Select(d => d.Value));
     }
 
-    public static void Run(HMContext ctx, HMBackend backend, IEnumerable<HMProfile> profiles, double scale, Action<string, bool, string> check)
+    static List<Entry> Sorted(IEnumerable<Entry> entries) => entries.OrderBy(e => e.ToString(), StringComparer.Ordinal).ToList();
+
+    /// <summary>Has GameInput tell of every controller and gamepad, those
+    /// here now before the call returns. Null where Windows has no
+    /// GameInput.</summary>
+    static (IntPtr GameInput, ulong Token)? Listen(out int hr)
     {
-        var pads = profiles.Where(p => p.Inner.HidPid != null).ToList();
-        if (pads.Count == 0) return;
-        int hr;
         IntPtr gameInput = IntPtr.Zero;
         try { hr = GameInputCreate(out gameInput); }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { hr = e.HResult; }
-        if (hr < 0 || gameInput == IntPtr.Zero)
-        {
-            Console.WriteLine($"  [note] this machine has no GameInput (0x{hr:X8}), so what it lists for {pads.Count} Xbox pad(s) on a cable is not read");
-            return;
-        }
+        if (hr < 0 || gameInput == IntPtr.Zero) return null;
         hr = Method<RegisterDeviceCallback>(gameInput, 9)(gameInput, IntPtr.Zero, Kinds, Connected, Blocking, IntPtr.Zero,
                                                           Marshal.GetFunctionPointerForDelegate(s_callback), out ulong token);
+        return (gameInput, token);
+    }
+
+    /// <summary><see cref="ListArgument"/>: what GameInput lists in a
+    /// program that starts now, once the list has stood still for a
+    /// second.</summary>
+    public static int List(double scale)
+    {
+        if (Listen(out int hr) == null || hr < 0) { Console.WriteLine($"NONE|0x{hr:X8}"); return 1; }
+        var sw = Stopwatch.StartNew();
+        long still = 0;
+        int count = -1;
+        while (sw.ElapsedMilliseconds < 8000 * scale)
+        {
+            int now;
+            lock (s_listed) now = s_listed.Count;
+            if (now != count) { count = now; still = sw.ElapsedMilliseconds; }
+            else if (sw.ElapsedMilliseconds - still >= 1000 * scale) break;
+            Thread.Sleep(20);
+        }
+        foreach (var e in Since(new())) Console.WriteLine($"ENTRY|{e.Vendor}|{e.Product}|{e.Revision}");
+        return 0;
+    }
+
+    /// <summary>What GameInput lists in a program that starts now, less
+    /// <paramref name="machine"/>, the entries of the machine's own
+    /// devices.</summary>
+    static List<Entry> InANewProgram(IEnumerable<Entry> machine, double scale)
+    {
+        using var child = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, ListArgument) { RedirectStandardOutput = true, UseShellExecute = false })!;
+        var text = child.StandardOutput.ReadToEndAsync();
+        if (!child.WaitForExit((int)(60_000 * scale)))
+        {
+            child.Kill();
+            throw new TimeoutException($"{ListArgument} did not end");
+        }
+        var entries = text.GetAwaiter().GetResult().Split('\n').Select(l => l.TrimEnd('\r').Split('|')).Where(f => f is ["ENTRY", _, _, _])
+                          .Select(f => new Entry(ushort.Parse(f[1]), ushort.Parse(f[2]), ushort.Parse(f[3]))).ToList();
+        foreach (var e in machine) entries.Remove(e);
+        return Sorted(entries);
+    }
+
+    /// <summary>Plain devices of different kinds. A DualShock 4 has one VID
+    /// and PID on a cable and on Bluetooth, so the two are not created
+    /// together. The Bluetooth pads of one group are of two
+    /// vendors.</summary>
+    static readonly string[][] s_plain =
+    {
+        new[] { "dualshock-4-v2", "dualsense", "switch-pro-usb", "logitech-g29" },
+        new[] { "dualshock-4-v2-bt", "genesis-nso" },
+    };
+
+    /// <summary>Two classic Bluetooth pads of one vendor, which GameInput
+    /// takes for one device on the UMDF2 driver, as it does two real ones. On
+    /// USB/IP they are USB devices to Windows, and it lists both.</summary>
+    static readonly string[] s_oneVendor = { "dualshock-4-v2-bt", "dualsense-bt" };
+
+    /// <summary>The entry GameInput has to have for a profile: its VID and
+    /// PID, and the device's revision, bcdDevice of its USB device
+    /// descriptor. The IDs of a classic Bluetooth device on the UMDF2 driver
+    /// have no revision, as a real one's have none.</summary>
+    static Entry Own(HMProfile p, HMBackend backend)
+    {
+        ushort revision = 0;
+        if (backend == HMBackend.Usbip || p.Inner.Connection != "bluetooth")
+        {
+            // An Xbox pad's device descriptor is the GIP function's.
+            var form = GipFunction.Applies(p.Inner) ? GipFunction.FormOf(p.Inner) : p.Inner;
+            byte[] descriptor = Convert.FromHexString(form.UsbConfiguration?.DeviceDescriptorHex ?? "");
+            revision = descriptor.Length == 18 ? (ushort)(descriptor[12] | descriptor[13] << 8) : p.Inner.VersionNumber ?? 0x0100;
+        }
+        return new Entry(p.VendorId, p.ProductId, ushort.Parse($"{revision:X4}"));
+    }
+
+    /// <summary>Checks the devices of <see cref="s_plain"/> and the Xbox pads
+    /// on a cable, those among <paramref name="profiles"/>, on one
+    /// backend.</summary>
+    /// <param name="underRoot">Puts the plain devices of the UMDF2 driver
+    /// where 2.4.3 had them, under ROOT in the computer's own container. A
+    /// program that listens then hears of none of them, and one that starts
+    /// after them reads 0000:0000 for those on a cable, so those checks have
+    /// to fail.</param>
+    public static void Run(HMContext ctx, HMBackend backend, IReadOnlyCollection<HMProfile> profiles, double scale, Action<string, bool, string> check, bool underRoot = false)
+    {
+        // XInput has four slots, and a pad past them has none.
+        var groups = s_plain.Select(ids => profiles.Where(p => ids.Contains(p.Id)).ToArray())
+            .Concat(profiles.Where(p => p.Inner.HidPid != null).Chunk(4)).Where(g => g.Length > 0).ToList();
+        var oneVendor = profiles.Where(p => s_oneVendor.Contains(p.Id)).ToArray();
+        if (oneVendor.Length == s_oneVendor.Length) groups.Insert(groups.Count(g => g[0].Inner.HidPid == null), oneVendor);
+        if (groups.Count == 0) return;
+        var listening = Listen(out int hr);
+        if (listening is not { } gi)
+        {
+            Console.WriteLine($"  [note] this machine has no GameInput (0x{hr:X8}), so what it lists for {groups.Sum(g => g.Length)} device(s) is not read");
+            return;
+        }
         check("GameInput: it lists its devices", hr >= 0, $"0x{hr:X8}");
         if (hr < 0) return;
+        PresentationPlan.MiceUnderRootForTest = underRoot;
         try
         {
-            // XInput has four slots, and a pad past them has none.
-            foreach (var group in pads.Chunk(4))
-            {
-                HashSet<IntPtr> before;
-                lock (s_listed) before = s_listed.Keys.ToHashSet();
-                var want = group.Select(p => $"{p.VendorId:X4}:{p.ProductId:X4}").OrderBy(x => x, StringComparer.Ordinal).ToList();
-                var made = new List<HMController>();
-                var got = new List<string>();
-                var sw = Stopwatch.StartNew();
-                long readMs = 0;
-                try
-                {
-                    foreach (var p in group) made.Add(ctx.CreateController(p, "fidelity:gameinput:" + p.Id, backend));
-                    // The list has to stay right for a second, since a
-                    // second entry for a pad can come after the first.
-                    sw.Restart();
-                    long right = -1;
-                    while (sw.ElapsedMilliseconds < 8000 * scale)
-                    {
-                        got = Since(before);
-                        readMs = sw.ElapsedMilliseconds;
-                        if (!got.SequenceEqual(want)) right = -1;
-                        else if (right < 0) right = readMs;
-                        else if (readMs - right >= 1000 * scale) break;
-                        Thread.Sleep(20);
-                    }
-                }
-                finally { foreach (var c in made) c.Dispose(); }
-                check($"GameInput: lists {string.Join(", ", group.Select(p => p.Id))} once each, under their own IDs", got.SequenceEqual(want),
-                      $"read {string.Join(" ", got)}" + (got.SequenceEqual(want) ? $" in {readMs} ms" : $", not {string.Join(" ", want)}"));
-                sw.Restart();
-                while (Since(before).Count > 0 && sw.ElapsedMilliseconds < 8000 * scale) Thread.Sleep(20);
-                if (Since(before) is { Count: > 0 } left) check("GameInput: it drops the pads after their dispose", false, string.Join(" ", left));
-            }
+            var machine = InANewProgram(Array.Empty<Entry>(), scale);
+            foreach (var group in groups) One(ctx, backend, group, oneDevice: group == oneVendor && backend == HMBackend.Umdf2, machine, scale, check);
         }
-        finally { Method<UnregisterCallback>(gameInput, 13)(gameInput, token, 1_000_000); }
+        finally
+        {
+            PresentationPlan.MiceUnderRootForTest = false;
+            Method<UnregisterCallback>(gi.GameInput, 13)(gi.GameInput, gi.Token, 1_000_000);
+        }
+    }
+
+    /// <summary>Creates the profiles of one group together and reads both
+    /// lists.</summary>
+    /// <param name="oneDevice">Whether GameInput takes the group for one
+    /// device (<see cref="s_oneVendor"/>). Then one of them is right,
+    /// whichever it found first, and so is each once, which a GameInput that
+    /// hashed the whole path would list.</param>
+    static void One(HMContext ctx, HMBackend backend, HMProfile[] group, bool oneDevice, List<Entry> machine, double scale, Action<string, bool, string> check)
+    {
+        HashSet<IntPtr> before;
+        lock (s_listed) before = s_listed.Keys.ToHashSet();
+        var own = Sorted(group.Select(p => Own(p, backend)));
+        bool Right(List<Entry> got) => got.SequenceEqual(own) || oneDevice && got.Count == 1 && own.Contains(got[0]);
+        var made = new List<HMController>();
+        List<Entry> arrived = new(), present = new();
+        var sw = Stopwatch.StartNew();
+        long readMs = 0;
+        try
+        {
+            foreach (var p in group) made.Add(ctx.CreateController(p, "fidelity:gameinput:" + p.Id, backend));
+            // The list has to stay right for a second, since a second entry
+            // for a device can come after the first.
+            sw.Restart();
+            long right = -1;
+            while (sw.ElapsedMilliseconds < 8000 * scale)
+            {
+                arrived = Since(before);
+                readMs = sw.ElapsedMilliseconds;
+                if (!Right(arrived)) right = -1;
+                else if (right < 0) right = readMs;
+                else if (readMs - right >= 1000 * scale) break;
+                Thread.Sleep(20);
+            }
+            present = InANewProgram(machine, scale);
+        }
+        finally { foreach (var c in made) c.Dispose(); }
+        string names = string.Join(oneDevice ? " or " : ", ", group.Select(p => p.Id));
+        string lists = oneDevice ? $"lists {names}, one device to it, under its own IDs" : $"lists {names} once each, under their own IDs";
+        string Read(List<Entry> got, string when) => $"read {(got.Count > 0 ? string.Join(", ", got) : "nothing")}" + (Right(got) ? when : $", not {string.Join(oneDevice ? " or " : ", ", own)}");
+        check($"GameInput: a program that listened before they came {lists}", Right(arrived), Read(arrived, $" in {readMs} ms"));
+        check($"GameInput: a program that starts after they came {lists}", Right(present), Read(present, ""));
+        sw.Restart();
+        while (Since(before).Count > 0 && sw.ElapsedMilliseconds < 8000 * scale) Thread.Sleep(20);
+        if (Since(before) is { Count: > 0 } left) check("GameInput: it drops the devices after their dispose", false, string.Join(", ", left));
     }
 }

@@ -6,17 +6,22 @@
 // Service: every later create of that identity met problem 19
 // (CM_PROB_REGISTRY), and no user-mode call could remove the record.
 //
-// A Dispose of this release queries the removal first, as Safely Remove
-// Hardware does, which changes nothing when a holder refuses it. Then a
-// driver of protocol 5 fails its device when the Dispose asks, and Windows
-// removes it with its children by surprise removal, which no handle vetoes.
-// Two holders are run, each at an identity of its own made for this run:
+// A plain device's parent is a software device since 2.4.4, and the Dispose
+// closes it. Windows then removes it with its children by surprise removal,
+// which it asks no program about. A digitizer's parent is a root device, as
+// a plain device's was up to 2.4.3. Its Dispose queries the removal first,
+// as Safely Remove Hardware does, which changes nothing when a holder
+// refuses it. Then a driver of protocol 5 fails its device when the Dispose
+// asks, and Windows removes it by surprise removal as well. The persona is
+// run on both, under ROOT through the library's test switch
+// (PresentationPlan.MiceUnderRootForTest). Two holders are run on each, at
+// an identity of its own made for this run:
 //
 //   still  never reads and lets go only when told. A create at the same
-//          identity while it holds is refused with the reason at its start
-//          wait's first look: Windows keeps the previous life's devnodes
-//          until the last handle closes, and a create at that instance id
-//          gets them back.
+//          identity while it holds gets a new HID child that starts. Under
+//          ROOT it is refused with the reason at its start wait's first
+//          look: Windows keeps the previous life's devnodes until the last
+//          handle closes, and a create at that instance id gets them back.
 //   reads  reads its handle on a thread and closes it when a read fails, as
 //          SDL's HIDAPI drivers do ("Read error, device is disconnected",
 //          SDL_hidapi_luna.c, then HIDAPI_JoystickDisconnected).
@@ -25,8 +30,9 @@
 // create at the same identity once the holder let go starts its HID child
 // with no problem code, and at the end no devnode and no record of the
 // child is left without its driver. Three Disposes with no holder are timed
-// first. Then a record as an older build left it, made in the registry at an
-// identity of the run's own: the next create there must start its child on
+// first. Then a record of a child without its driver, as such a removal left
+// it, made in the registry on the child path of an identity of the run's
+// own: the next create there must start its child on
 // a path of its own (DeviceManager.ChildPrefixFor) and its Dispose must end
 // within a hang bound. Last, dualshock-4-v2 and dualsense at their index's
 // default identity, HM_0000 on the bench machine, whose record a vetoed
@@ -59,9 +65,9 @@ internal static class Veto
     /// removal, the parent's 120 s removal budget with the pnputil and devcon
     /// fallbacks after it (7 s each), a child's 2 s with its own, and
     /// Windows' wait of about 5.4 s on a holder that never reads. Load
-    /// slows the steps inside those bounds. Unloaded a Dispose takes 200 ms
-    /// with no holder and 7.5 s with one that never reads (the bench
-    /// machine, 2026-10-19).</summary>
+    /// slows the steps inside those bounds. Unloaded, the Dispose of a root
+    /// device took 200 ms with no holder and 7.5 s with one that never reads
+    /// (the bench machine, 2026-10-19).</summary>
     static int DisposeHangMs => TimeoutScale.Apply(300_000);
 
     /// <summary>A hang detector for one create, past its own bounds: the
@@ -116,9 +122,18 @@ internal static class Veto
         Check("three Disposes with no holder end, each inside the hang detector", times[2] < DisposeHangMs,
               $"{string.Join(", ", times)} ms, hang detector {DisposeHangMs} ms");
 
-        Hold(ctx, profile, run + "-still", reads: false);
-        Hold(ctx, profile, run + "-reads", reads: true);
-        Broken(ctx, profile, run + "-broken");
+        foreach (bool underRoot in new[] { false, true })
+        {
+            PresentationPlan.MiceUnderRootForTest = underRoot;
+            try
+            {
+                string where = underRoot ? "-root" : "";
+                Hold(ctx, profile, run + where + "-still", reads: false, underRoot);
+                Hold(ctx, profile, run + where + "-reads", reads: true, underRoot);
+                Broken(ctx, profile, run + where + "-broken");
+            }
+            finally { PresentationPlan.MiceUnderRootForTest = false; }
+        }
 
         // The default identity of index 0, HM_0000, whose child record a
         // vetoed removal of an older build left without its driver on the
@@ -132,12 +147,13 @@ internal static class Veto
         return s_failures == 0 ? 0 : 1;
     }
 
-    static void Hold(HMContext ctx, HMProfile profile, string key, bool reads)
+    static void Hold(HMContext ctx, HMProfile profile, string key, bool reads, bool underRoot)
     {
         string kind = reads ? "reading holder" : "holder that never reads";
         Console.WriteLine($"  -- {kind}, identity {key}");
         var c = ctx.CreateController(profile, key);
         string parent = c.InstanceId!;
+        Check($"the parent is {(underRoot ? "a root device" : "a software device")}", parent.StartsWith(underRoot ? @"ROOT\" : @"SWD\", StringComparison.OrdinalIgnoreCase), parent);
         string? child = Children(parent).FirstOrDefault();
         Check("the controller's HID child starts", child != null && WaitStarted(child),
               child == null ? "no child" : $"{child}: {Describe(Status(child))}");
@@ -171,7 +187,9 @@ internal static class Veto
             Check("the reading holder's read failed and it closed its handle", closedAt >= 0,
                   closedAt >= 0 ? $"Win32 {readError}, {closedAt - disposeAt} ms after the Dispose began" : "still reading");
         }
-        // A holder that never lets go has Windows refuse the removal query only
+        // A software device's close waits for no holder: 152 ms on the
+        // development laptop on 2026-12-27. Under ROOT a holder that never
+        // lets go has Windows refuse the removal query only
         // after waiting for it, 5,376 ms on the bench machine on 2026-10-19, and
         // the surprise removal after it took 2,081 ms. A reading holder lets go
         // inside that wait. Before v2.0.0 this Dispose took 13 s and broke the
@@ -181,7 +199,9 @@ internal static class Veto
         Check("the Dispose removed the parent while the handle was open, inside the hang detector", !Present(parent) && disposeMs < DisposeHangMs,
               $"{disposeMs} ms (hang detector {DisposeHangMs} ms), parent {Describe(Status(parent))}, child record {Record(child)}");
 
-        if (!reads)
+        if (!reads && !underRoot)
+            Starts(ctx, profile, key, "a create at the same identity while the holder still holds");
+        if (!reads && underRoot)
         {
             // Refused at once means at the start wait's first look: every look
             // the create takes at the identity's devnode finds the previous
@@ -224,6 +244,9 @@ internal static class Veto
                   !ended ? $"the create had not ended when the {CreateHangMs} ms hang detector did"
                   : created ? $"the create succeeded in {ms} ms"
                   : $"{ms} ms, its looks at the previous life [{string.Join(", ", seen)}], {thrown!.GetType().Name}: {thrown.Message}");
+        }
+        if (!reads)
+        {
             holder?.Dispose();
             var gone = Stopwatch.StartNew();
             while (gone.ElapsedMilliseconds < WindowsHangMs && DeviceOrchestrator.RemovalPending(parent))
@@ -263,15 +286,16 @@ internal static class Veto
     /// <summary>A record as an older build's vetoed removal left it on
     /// 2026-10-19: the identity's HID child record, out of the tree, with
     /// the persona's hardware ids and no Driver, Service or ClassGUID. Made
-    /// here in the registry at an identity of this run's own, since a
-    /// vetoed removal of this build no longer leaves one. The next create at
-    /// that identity must start its child on a path of its own, its Dispose
-    /// must not wait on the record, and the record is deleted after.</summary>
+    /// here in the registry at an identity of this run's own, on the path the
+    /// persona's child has, since a vetoed removal of this build no longer
+    /// leaves one. The next create at that identity must start its child on a
+    /// path of its own, its Dispose must not wait on the record, and the
+    /// record is deleted after.</summary>
     static void Broken(HMContext ctx, HMProfile profile, string key)
     {
         Console.WriteLine($"  -- a record an older build left without its driver, identity {key}");
         string prefix = DeviceIdentity.ForKey(key, 0).ParentIdPrefix;
-        string record = $@"HID\HIDCLASS\{prefix}&0000";
+        string record = $@"HID\{PresentationPlan.Of(profile.Inner).Enumerator}\{prefix}&0000";
         using (var k = Registry.LocalMachine.CreateSubKey($@"SYSTEM\CurrentControlSet\Enum\{record}"))
         {
             k.SetValue("HardwareID", new[] { "HID\\VID_1949&PID_0419", "HID\\HIDMaestro", "HID_DEVICE_SYSTEM_GAME", "HID_DEVICE" },
@@ -353,7 +377,8 @@ internal static class Veto
 
     /// <summary>The child's start, within the hang detector
     /// (WindowsHangMs): a start waits for the driver host, which other work
-    /// on the machine slows.</summary>
+    /// on the machine slows. Problem 19 (CM_PROB_REGISTRY) ends the wait:
+    /// no child starts on a record without its driver.</summary>
     static bool WaitStarted(string id)
     {
         var sw = Stopwatch.StartNew();
@@ -361,7 +386,7 @@ internal static class Veto
         {
             var st = Status(id);
             if (st.Present && (st.Status & DN_STARTED) != 0) return true;
-            if (sw.ElapsedMilliseconds > WindowsHangMs) return false;
+            if (st.Present && st.Problem == 19 || sw.ElapsedMilliseconds > WindowsHangMs) return false;
             System.Threading.Thread.Sleep(50);
         }
     }
