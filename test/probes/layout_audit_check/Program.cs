@@ -42,6 +42,9 @@ internal static class Program
 
     static int Main(string[] args)
     {
+        // The plan asks this Windows' Windows.Gaming.Input. The record holds the
+        // answer of one that knows the setup class XboxComposite.
+        HIDMaestro.Internal.WindowsGamingInput.DropsGipDuplicatesForTest = true;
         if (args.Length == 2 && args[0] == "--record-plan")
         {
             using var rec = new HMContext();

@@ -291,6 +291,8 @@ struct HmRequest {
     HmFile    *file;         /* the handle it came through, NULL for none */
     HmDevice  *dev;          /* the device it was sent to */
     void      *context;      /* WdfDeviceInitSetRequestAttributes' context */
+    int        create;       /* a handle's IRP_MJ_CREATE, which no stream records */
+    ULONG      createOptions;
 };
 
 typedef struct HmTimer {
@@ -381,13 +383,14 @@ struct HmDevice {
     int        surprised;     /* IRP_MN_SURPRISE_REMOVAL processed */
     int        smioStarted;   /* the self-managed I/O machine left Created */
     /* WdfDeviceInitSetFileObjectConfig: the file objects' context type and
-     * the close and cleanup callbacks. */
+     * the create, close and cleanup callbacks. */
     PCWDF_OBJECT_CONTEXT_TYPE_INFO fileTypeInfo;
     /* WdfDeviceInitSetRequestAttributes: every request's context type. */
     PCWDF_OBJECT_CONTEXT_TYPE_INFO requestTypeInfo;
     /* WdfFileObjectCanBeOptional in the device's file object class: it
      * takes requests that come with no file object. */
     int        fileOptional;
+    PFN_WDF_DEVICE_FILE_CREATE fileCreate;
     PFN_WDF_FILE_CLOSE   fileClose;
     PFN_WDF_FILE_CLEANUP fileCleanup;
     HmFile    *files;
@@ -451,7 +454,12 @@ HmRequest *Ioctl(HmDevice *dev, const char *tag, ULONG code,
  * any queue, each through the queue's EvtIoCanceledOnQueue
  * (fxpkggeneral.cpp OnCleanup, fxioqueue.cpp FlushByFileObject and
  * CancelForQueue), then IRP_MJ_CLOSE, which runs EvtFileClose. A device's
- * removal closes the handles still open after its queues are purged. */
+ * removal closes the handles still open after its queues are purged.
+ *
+ * A driver with an EvtDeviceFileCreate decides each open. Such a companion
+ * answers the readers with overlapped handles alone, as Windows.Gaming.Input
+ * opens it, and denies a synchronous handle, as XInput opens it. FileOpen
+ * asks the callback for both and stops the run on another answer. */
 HmFile    *FileOpen(HmDevice *dev);
 /* IOCTL_XUSB_WAIT_FOR_INPUT as a reader sends it: a WaitRequest0102 of four
  * bytes (version 0x0102, user index 0, flags 0), which xusb22 requires

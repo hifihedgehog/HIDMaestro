@@ -73,7 +73,7 @@ internal static class XusbContract
                 if (!ok) fails++;
                 Console.WriteLine($"  [{(ok ? "PASS" : "FAIL")}] xusb-contract: {name}{(detail.Length > 0 ? "  " + detail : "")}");
             }
-            Check($"{profiles.Count} catalog profiles present an XUSB companion", profiles.Count == 10);
+            Check($"{profiles.Count} catalog profiles present an XUSB companion", profiles.Count == 17);
 
             // The SDK's blob limits are the companion's (companion.c's
             // HM_XUSB_ANSWERS_* defines, read from the tree's source).

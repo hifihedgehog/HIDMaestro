@@ -222,8 +222,8 @@ static VOID WDFAPI HmWdfDeviceInitSetPnpPowerEventCallbacks(PWDF_DRIVER_GLOBALS 
 }
 
 /* The file object configuration the device keeps: the context every
- * WDFFILEOBJECT gets and the close and cleanup callbacks. A create callback
- * is not modeled: without one the framework completes the create itself
+ * WDFFILEOBJECT gets and the create, close and cleanup callbacks. Without a
+ * create callback the framework completes the create itself
  * (fxpkggeneral.cpp, OnCreate). A UMDF driver's file objects are of the
  * class WdfFileObjectWdfCannotUseFsContexts (um/fxfileobjectum.cpp:48),
  * which WDF_FILEOBJECT_CONFIG_INIT gives. */
@@ -235,10 +235,10 @@ static VOID WDFAPI HmWdfDeviceInitSetFileObjectConfig(PWDF_DRIVER_GLOBALS g, PWD
     Expect(DeviceInit, WK_INIT, "WdfDeviceInitSetFileObjectConfig");
     HmDevice *dev = g_addingDevice;
     if (!dev || dev->context) HmFail("WdfDeviceInitSetFileObjectConfig outside a device add, or after the create");
-    if (FileObjectConfig->EvtDeviceFileCreate) HmFail("an EvtDeviceFileCreate is not modeled");
     if ((FileObjectConfig->FileObjectClass & ~WdfFileObjectCanBeOptional) != WdfFileObjectWdfCannotUseFsContexts)
         HmFail("a UMDF file object class other than WdfFileObjectWdfCannotUseFsContexts");
     dev->fileOptional = (FileObjectConfig->FileObjectClass & WdfFileObjectCanBeOptional) != 0;
+    dev->fileCreate = FileObjectConfig->EvtDeviceFileCreate;
     dev->fileClose = FileObjectConfig->EvtFileClose;
     dev->fileCleanup = FileObjectConfig->EvtFileCleanup;
     dev->fileTypeInfo = FileObjectAttributes ? FileObjectAttributes->ContextTypeInfo : NULL;
@@ -774,6 +774,7 @@ static void Complete(HmRequest *r, NTSTATUS st)
     if (r->inQueue) HmFail("request %u completed while still in a queue", r->serial);
     r->completed = 1;
     r->status = st;
+    if (r->create) return;
     {
         static uint32_t done;
         r->doneNo = ++done;
@@ -796,6 +797,18 @@ static VOID WDFAPI HmWdfRequestComplete(PWDF_DRIVER_GLOBALS g, WDFREQUEST Reques
 {
     (void)g;
     Complete((HmRequest *)Expect(Request, WK_REQUEST, "WdfRequestComplete"), Status);
+}
+
+/* The parameters of a create, the one kind of request a driver here asks
+ * them of (WdfRequestGetParameters, WdfRequestTypeCreate). */
+static VOID WDFAPI HmWdfRequestGetParameters(PWDF_DRIVER_GLOBALS g, WDFREQUEST Request, PWDF_REQUEST_PARAMETERS Parameters)
+{
+    (void)g;
+    HmRequest *r = (HmRequest *)Expect(Request, WK_REQUEST, "WdfRequestGetParameters");
+    if (!r->create) HmFail("WdfRequestGetParameters of a request other than a create is not modeled");
+    if (Parameters->Size != sizeof(*Parameters)) HmFail("WdfRequestGetParameters into a structure of another size");
+    Parameters->Type = WdfRequestTypeCreate;
+    Parameters->Parameters.Create.Options = r->createOptions;
 }
 
 static VOID WDFAPI HmWdfRequestCompleteWithInformation(PWDF_DRIVER_GLOBALS g, WDFREQUEST Request, NTSTATUS Status, ULONG_PTR Information)
@@ -939,6 +952,7 @@ void WdfInit(void)
     SET(WdfMemoryCopyFromBuffer, PFN_WDFMEMORYCOPYFROMBUFFER, HmWdfMemoryCopyFromBuffer);
     SET(WdfRequestSetInformation, PFN_WDFREQUESTSETINFORMATION, HmWdfRequestSetInformation);
     SET(WdfRequestComplete, PFN_WDFREQUESTCOMPLETE, HmWdfRequestComplete);
+    SET(WdfRequestGetParameters, PFN_WDFREQUESTGETPARAMETERS, HmWdfRequestGetParameters);
     SET(WdfRequestCompleteWithInformation, PFN_WDFREQUESTCOMPLETEWITHINFORMATION, HmWdfRequestCompleteWithInformation);
     SET(WdfWaitLockCreate, PFN_WDFWAITLOCKCREATE, HmWdfWaitLockCreate);
     SET(WdfWaitLockAcquire, PFN_WDFWAITLOCKACQUIRE, HmWdfWaitLockAcquire);
@@ -1124,10 +1138,35 @@ static uint8_t *NoAccessPage(void)
     return page;
 }
 
+/* One open as the driver's EvtDeviceFileCreate sees it: the status it
+ * completes the create with, inside the callback. */
+static NTSTATUS CreateStatus(HmDevice *dev, HmFile *f, ULONG options)
+{
+    HmRequest r;
+    memset(&r, 0, sizeof(r));
+    r.kind = WK_REQUEST;
+    r.file = f;
+    r.dev = dev;
+    r.create = 1;
+    r.createOptions = options;
+    dev->fileCreate((WDFDEVICE)dev, (WDFREQUEST)&r, (WDFFILEOBJECT)f);
+    if (!r.completed) HmFail("EvtDeviceFileCreate returned with the create still open");
+    return r.status;
+}
+
 HmFile *FileOpen(HmDevice *dev)
 {
     HmFile *f = (HmFile *)WdfAlloc(sizeof(HmFile), WK_FILE);
     f->dev = dev;
+    if (dev->fileCreate) {
+        /* FILE_SYNCHRONOUS_IO_ALERT and FILE_SYNCHRONOUS_IO_NONALERT, which
+         * CreateFileW gives a handle without FILE_FLAG_OVERLAPPED, then an
+         * overlapped handle, with and without FILE_NO_INTERMEDIATE_BUFFERING. */
+        if (CreateStatus(dev, f, 0x10) != STATUS_ACCESS_DENIED || CreateStatus(dev, f, 0x20) != STATUS_ACCESS_DENIED)
+            HmFail("the driver's EvtDeviceFileCreate took a synchronous handle");
+        if (CreateStatus(dev, f, 0x08) != STATUS_SUCCESS || CreateStatus(dev, f, 0) != STATUS_SUCCESS)
+            HmFail("the driver's EvtDeviceFileCreate refused an overlapped handle");
+    }
     /* The framework zeroes a new context. */
     if (dev->fileTypeInfo) {
         f->context = calloc(1, dev->fileTypeInfo->ContextSize);

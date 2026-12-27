@@ -790,6 +790,26 @@ LSTATUS WINAPI HmRegQueryValueExW(HKEY hKey, LPCWSTR lpValueName, LPDWORD lpRese
     return ERROR_SUCCESS;
 }
 
+/* RegGetValueW's documented contract for one DWORD below HKLM: an absent key
+ * or value gives ERROR_FILE_NOT_FOUND, another type ERROR_UNSUPPORTED_TYPE,
+ * a buffer too small ERROR_MORE_DATA and the size. */
+LSTATUS WINAPI HmRegGetValueW(HKEY hkey, LPCWSTR lpSubKey, LPCWSTR lpValue, DWORD dwFlags,
+                              LPDWORD pdwType, PVOID pvData, LPDWORD pcbData)
+{
+    if (hkey != HKEY_LOCAL_MACHINE) HmFail("RegGetValueW below a key other than HKLM is not modeled");
+    if (dwFlags != RRF_RT_REG_DWORD || !pvData || !pcbData) HmFail("RegGetValueW for other than one DWORD's data is not modeled");
+    HmRegKey *k = KeyFind(lpSubKey);
+    HmRegValue *v = k ? ValueFind(k, lpValue) : NULL;
+    if (!v) return ERROR_FILE_NOT_FOUND;
+    if (v->type != REG_DWORD) return ERROR_UNSUPPORTED_TYPE;
+    if (pdwType) *pdwType = v->type;
+    DWORD room = *pcbData;
+    *pcbData = v->size;
+    if (room < v->size) return ERROR_MORE_DATA;
+    memcpy(pvData, v->data, v->size);
+    return ERROR_SUCCESS;
+}
+
 LSTATUS WINAPI HmRegCloseKey(HKEY hKey)
 {
     HmObj *o = ObjFromHandle((HANDLE)hKey);

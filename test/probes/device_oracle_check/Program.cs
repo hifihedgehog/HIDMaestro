@@ -151,6 +151,9 @@ internal static class Program
         // The SDK's diagnostic log writes a line per Switch 2 Pro command
         // when this is set (millions in case 3). It changes no output.
         Environment.SetEnvironmentVariable("HIDMAESTRO_DIAG", null);
+        // The plan asks this Windows' Windows.Gaming.Input. The records hold
+        // the answer of one that knows the setup class XboxComposite.
+        HIDMaestro.Internal.WindowsGamingInput.DropsGipDuplicatesForTest = true;
         if (args.Length == 0) return Usage();
         string mode = args[0];
         if (mode == "compare")

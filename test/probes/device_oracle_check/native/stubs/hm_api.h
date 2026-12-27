@@ -12,6 +12,7 @@ extern "C" {
 /* Registry: an in-memory map the scenario fills. */
 LSTATUS WINAPI HmRegOpenKeyExW(HKEY hKey, LPCWSTR lpSubKey, DWORD ulOptions, REGSAM samDesired, PHKEY phkResult);
 LSTATUS WINAPI HmRegQueryValueExW(HKEY hKey, LPCWSTR lpValueName, LPDWORD lpReserved, LPDWORD lpType, LPBYTE lpData, LPDWORD lpcbData);
+LSTATUS WINAPI HmRegGetValueW(HKEY hkey, LPCWSTR lpSubKey, LPCWSTR lpValue, DWORD dwFlags, LPDWORD pdwType, PVOID pvData, LPDWORD pcbData);
 LSTATUS WINAPI HmRegCloseKey(HKEY hKey);
 
 /* Sections: in-process buffers the scenario owns. */

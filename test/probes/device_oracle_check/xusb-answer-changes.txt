@@ -53,3 +53,27 @@ xbox-360-wheel-v2 0x8000E004 10=14 | xbox360-attributes | the 36-byte reply carr
 xbox-360-wired 0x8000E004 10=14 | xbox360-attributes | the 36-byte reply carries revision 0x0114, the bcdDevice of the retail wired pad the profile presents on the USB/IP backend, as xusb22 reports it there (ControllersInfo xbox360/DescriptorDump_Controller (Xbox 360 Wired Model X854237-001).txt), where 9bd6279 gave 0x0110
 xbox-360-wireless 0x8000E004 10=05 | xbox360-attributes | the 36-byte reply carries revision 0x0005, byte 15 of the pad's link control packet, as xusb22 reports it for the same pad behind the receiver on the USB/IP backend, where 9bd6279 gave 0x0110
 xbox-360-wireless 0x8000E004 11=00 | xbox360-attributes | the high byte of the same revision, 0x0005, where 9bd6279 gave 0x0110
+
+# wgi-product-id: the companions of the seven wired Xbox One and Series pads, which
+# Windows.Gaming.Input reads. 9bd6279 made none for them, so each line holds what every companion answers.
+xbox-adaptive 0x8000E00C 4=FF | wgi-product-id | GET_STATE carries 0xFF at byte 4, the headset byte for no headset, as every companion's does
+xbox-elite-v1 0x8000E00C 4=FF | wgi-product-id | GET_STATE carries 0xFF at byte 4, the headset byte for no headset, as every companion's does
+xbox-elite-v2 0x8000E00C 4=FF | wgi-product-id | GET_STATE carries 0xFF at byte 4, the headset byte for no headset, as every companion's does
+xbox-one-original 0x8000E00C 4=FF | wgi-product-id | GET_STATE carries 0xFF at byte 4, the headset byte for no headset, as every companion's does
+xbox-one-rev1 0x8000E00C 4=FF | wgi-product-id | GET_STATE carries 0xFF at byte 4, the headset byte for no headset, as every companion's does
+xbox-one-s 0x8000E00C 4=FF | wgi-product-id | GET_STATE carries 0xFF at byte 4, the headset byte for no headset, as every companion's does
+xbox-series-xs 0x8000E00C 4=FF | wgi-product-id | GET_STATE carries 0xFF at byte 4, the headset byte for no headset, as every companion's does
+xbox-adaptive 0x8000E00C 10=14 | wgi-product-id | after the first report GET_STATE carries 0x14 at byte 10, the length of the report copied with the state, as every companion's does
+xbox-elite-v1 0x8000E00C 10=14 | wgi-product-id | after the first report GET_STATE carries 0x14 at byte 10, the length of the report copied with the state, as every companion's does
+xbox-elite-v2 0x8000E00C 10=14 | wgi-product-id | after the first report GET_STATE carries 0x14 at byte 10, the length of the report copied with the state, as every companion's does
+xbox-one-original 0x8000E00C 10=14 | wgi-product-id | after the first report GET_STATE carries 0x14 at byte 10, the length of the report copied with the state, as every companion's does
+xbox-one-rev1 0x8000E00C 10=14 | wgi-product-id | after the first report GET_STATE carries 0x14 at byte 10, the length of the report copied with the state, as every companion's does
+xbox-one-s 0x8000E00C 10=14 | wgi-product-id | after the first report GET_STATE carries 0x14 at byte 10, the length of the report copied with the state, as every companion's does
+xbox-series-xs 0x8000E00C 10=14 | wgi-product-id | after the first report GET_STATE carries 0x14 at byte 10, the length of the report copied with the state, as every companion's does
+xbox-adaptive 0x8000E004 10=14 | wgi-product-id | the 36-byte reply carries revision 0x0114, as a wired companion's does where its profile names none
+xbox-elite-v1 0x8000E004 10=14 | wgi-product-id | the 36-byte reply carries revision 0x0114, as a wired companion's does where its profile names none
+xbox-elite-v2 0x8000E004 10=14 | wgi-product-id | the 36-byte reply carries revision 0x0114, as a wired companion's does where its profile names none
+xbox-one-original 0x8000E004 10=14 | wgi-product-id | the 36-byte reply carries revision 0x0114, as a wired companion's does where its profile names none
+xbox-one-rev1 0x8000E004 10=14 | wgi-product-id | the 36-byte reply carries revision 0x0114, as a wired companion's does where its profile names none
+xbox-one-s 0x8000E004 10=14 | wgi-product-id | the 36-byte reply carries revision 0x0114, as a wired companion's does where its profile names none
+xbox-series-xs 0x8000E004 10=14 | wgi-product-id | the 36-byte reply carries revision 0x0114, as a wired companion's does where its profile names none

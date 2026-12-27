@@ -29,6 +29,7 @@
 
 #define RegOpenKeyExW                                       HmRegOpenKeyExW
 #define RegQueryValueExW                                    HmRegQueryValueExW
+#define RegGetValueW                                        HmRegGetValueW
 #define RegCloseKey                                         HmRegCloseKey
 #define OpenFileMappingW                                    HmOpenFileMappingW
 #define MapViewOfFile                                       HmMapViewOfFile
