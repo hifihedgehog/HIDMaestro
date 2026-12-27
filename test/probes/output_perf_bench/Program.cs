@@ -29,8 +29,8 @@
 //              InFlightLimit packets undelivered, so a reader the
 //              machine's load delays cannot be lapped by the 64-slot
 //              ring. The XInput slot is the one the wheel's create
-//              connected and the HID interface is the one serving the
-//              wheel's serial, so a real pad or another program's pad is
+//              connected and the HID interface is the one below the
+//              wheel's own device node, so a real pad or another program's pad is
 //              never driven.
 //
 // Usage: OutputPerfBench.exe [controllers=4] [idleSeconds=30] [rttSends=200]
@@ -114,19 +114,19 @@ internal static class Program
         return slots;
     }
 
-    /// <summary>The controller's own HID interface: its VID and PID, and the
-    /// serial the driver serves for its transport index. A real pad or
-    /// another program's controller with the same VID and PID serves a
-    /// different serial. Null when none arrives within the hang bound.</summary>
+    /// <summary>The controller's own HID interface: its VID and PID, below
+    /// its own device node (OwnHid.cs), where a real pad's and another
+    /// program's controller's are not. Null when none arrives within the hang
+    /// bound.</summary>
     static string? OwnHidPath(HMController ctrl, HMProfile profile)
     {
-        string serial = DeviceOrchestrator.DriverSerial(ctrl.TransportIndex);
+        string node = OwnHid.NodeOf(ctrl);
         var wait = Stopwatch.StartNew();
         while (true)
         {
             string? path = HidDeviceEnumerator.Enumerate()
                 .FirstOrDefault(d => d.VendorId == profile.VendorId && d.ProductId == profile.ProductId
-                                  && d.SerialNumberString == serial)?.DevicePath;
+                                  && OwnHid.Below(d.DevicePath, node))?.DevicePath;
             if (path != null || wait.ElapsedMilliseconds >= HangMs) return path;
             Thread.Sleep(100);
         }

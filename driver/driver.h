@@ -389,10 +389,9 @@ typedef struct _DEVICE_CONTEXT {
     BOOLEAN ManufacturerStringKnown;
 
     /* Serial number string (returned on IOCTL_HID_GET_STRING / HID_STRING_ID_ISERIALNUMBER).
-     * Built per-instance from ControllerIndex so SDL3/HIDAPI/PadForge can
-     * disambiguate two virtual controllers that share VID/PID/ProductString
-     * (e.g. 2× DualSense). Without a unique serial, hid_enumerate buckets
-     * them as one device. */
+     * The SDK's SerialString value: the serial a real device of the kind
+     * gives, empty when it has none. Without the value, as an SDK before
+     * 2.4.4 leaves it, HM-CTL- and the controller index. */
     WCHAR   SerialString[64];
     ULONG   SerialStringBytes;
 

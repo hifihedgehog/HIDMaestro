@@ -125,12 +125,12 @@ internal static partial class Program
             }) { IsBackground = true };
             pump.Start();
 
-            string serial = SerialOf(ctrl);
+            string node = OwnHid.NodeOf(ctrl);
             string? ownPath = null;
             var sw = Stopwatch.StartNew();
             while (ownPath == null && sw.ElapsedMilliseconds < 15000)
             {
-                ownPath = OwnInterface(profile, serial)?.DevicePath;
+                ownPath = OwnInterface(profile, node)?.DevicePath;
                 if (ownPath == null) Thread.Sleep(50);
             }
             Check("the HID interface enumerates", ownPath != null, ownPath ?? "");

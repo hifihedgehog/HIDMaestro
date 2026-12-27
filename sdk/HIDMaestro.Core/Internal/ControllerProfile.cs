@@ -34,6 +34,14 @@ public sealed class ControllerProfile
     [JsonPropertyName("serialString")]
     public string? SerialString { get; set; }
 
+    /// <summary>2.4.4: the serial number a real device of this kind gives
+    /// through HidD_GetSerialNumberString, or that it has none. On USB/IP
+    /// Windows still names the device by the serial it reads while it
+    /// enumerates it, <see cref="SerialString"/> or the identity's, and the
+    /// HID reads after that get this one.</summary>
+    [JsonPropertyName("serialNumber")]
+    public SerialNumberSpec? SerialNumber { get; set; }
+
     /// <summary>USB iConfiguration string, when the configuration
     /// descriptor names one (the Deck calls its "Full-Speed").</summary>
     [JsonPropertyName("configurationString")]
@@ -1093,6 +1101,7 @@ public sealed class ControllerProfile
         if (HidPid != null) CheckHexId(HidPid, "$.hidPid");
         if (HidProductString is { Length: 0 })
             throw new ProfileDefectException("$.hidProductString", "is empty. Leave the key out to report productString.");
+        SerialNumber?.Validate("$.serialNumber");
         AnswerModels.Validate(this, global::HIDMaestro.Internal.DeviceModel.OwnOf(this), taken: false, new List<string>());
         if (DeviceModel != null && DeviceModel != "none")
             throw new ProfileDefectException("$.deviceModel", $"\"{DeviceModel}\" is not a value it takes. The one value is \"none\".");

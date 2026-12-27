@@ -32,6 +32,7 @@ HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE / "browser_check"))
 
 from launcher import run_browser_check  # type: ignore  # noqa: E402
+from own_devices import controller_index  # noqa: E402
 
 
 def find_pressed_button(pad: dict) -> int:
@@ -53,18 +54,13 @@ def hid_order() -> list[int]:
     except ImportError:
         return []
     indices: list[int] = []
-    seen: set[str] = set()
+    seen: set[int] = set()
     for d in hid.enumerate(0, 0):
-        sn = d.get("serial_number") or ""
-        if not sn.startswith("HM-CTL-"):
+        index = controller_index(d["path"])
+        if index is None or index in seen:
             continue
-        if sn in seen:
-            continue
-        seen.add(sn)
-        try:
-            indices.append(int(sn[len("HM-CTL-"):]))
-        except ValueError:
-            pass
+        seen.add(index)
+        indices.append(index)
     return indices
 
 

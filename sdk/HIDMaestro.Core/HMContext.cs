@@ -743,11 +743,14 @@ public sealed class HMContext : IDisposable
     /// (issue #60). <paramref name="identityKey"/> names the controller
     /// the way the consumer thinks of it, such as a slot number plus a
     /// profile id. Every device path, the container id and, for USB/IP
-    /// personas, the USB serial derive from the key, so a controller
+    /// personas, the serial Windows names the USB device by derive from the
+    /// key, so a controller
     /// created again with the same key comes back at the same paths
     /// after a dispose, a process restart, a reboot or a driver upgrade.
-    /// Programs that store a binding against a device path or a serial
-    /// keep it across those lives.
+    /// Programs that store a binding against a device path keep it across
+    /// those lives. The serial number a program reads from the HID device is
+    /// the one a real device of the profile's kind gives, or none, where the
+    /// profile names it (its <c>serialNumber</c>).
     ///
     /// <para>A null or empty key uses the controller's transport index (see
     /// <see cref="HMController.TransportIndex"/>), which is what

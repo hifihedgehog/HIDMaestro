@@ -22,6 +22,8 @@ import subprocess
 import sys
 import time
 
+from own_devices import controller_index
+
 
 # ---------------------------------------------------------------------------
 #  XInput
@@ -447,14 +449,14 @@ def check_hidapi() -> dict:
     except ImportError:
         return {"available": False, "error": "hidapi not installed (pip install hidapi)"}
 
-    # Enumerate ALL HID devices and filter to HIDMaestro-only via the
-    # HM-CTL-* serial prefix (same approach as check_hid_order). The old
+    # Enumerate ALL HID devices and filter to HIDMaestro-only by the device
+    # node above each (own_devices.py, as check_hid_order does). The old
     # 0x045E-only enumeration missed every non-Xbox profile (DualSense, etc.),
     # which caused false negatives when a multi-profile run included non-Xbox
     # controllers: they would never appear in `non_ig` and `live_data` would
     # be checked against an empty set.
     all_devs = [d for d in hid.enumerate(0, 0)
-                if (d.get("serial_number") or "").startswith("HM-CTL-")]
+                if controller_index(d["path"]) is not None]
     visible = [d for d in all_devs if "&IG_" not in d["path"].decode().upper()]
 
     result = {
@@ -512,8 +514,8 @@ def check_hidapi() -> dict:
 #  HID enumeration order
 # ---------------------------------------------------------------------------
 #
-# Dead-simple ordering check: walk every HID device whose serial starts with
-# "HM-CTL-" (our virtual-controller serial prefix) and confirm they appear in
+# Dead-simple ordering check: walk every HID device below one of our driver's
+# device nodes (own_devices.py) and confirm they appear in
 # the same order they were created. The hid.enumerate() iteration order is
 # the same one Windows.Devices.HumanInterfaceDevice.HidDevice.FindAllAsync
 # uses, which is the same enumerator WGI consumes internally: so this is
@@ -528,18 +530,14 @@ def check_hid_order(expected_count: int) -> dict:
     except ImportError:
         return {"available": False, "error": "hidapi not installed"}
 
-    # Walk every HID device, regardless of VID/PID, and pick the ones our
-    # driver claims via the HM-CTL- serial prefix.
+    # Walk every HID device, regardless of VID/PID, and pick the ones below
+    # our driver's device nodes, whose names carry the controller's index.
     found = []
     for d in hid.enumerate(0, 0):
-        sn = d.get("serial_number") or ""
-        if sn.startswith("HM-CTL-"):
-            try:
-                idx = int(sn[len("HM-CTL-"):])
-            except ValueError:
-                idx = -1
+        idx = controller_index(d["path"])
+        if idx is not None:
             found.append({
-                "serial": sn,
+                "serial": d.get("serial_number") or "",
                 "expected_index": idx,
                 "vid": d["vendor_id"],
                 "pid": d["product_id"],
@@ -547,15 +545,15 @@ def check_hid_order(expected_count: int) -> dict:
             })
 
     # Note: hid.enumerate may return the same device multiple times if it
-    # has multiple top-level collections. Dedupe by serial keeping the
+    # has multiple top-level collections. Dedupe by index keeping the
     # first occurrence (which preserves enumeration order for the FIRST
     # interface of each device).
     seen = set()
     deduped = []
     for f in found:
-        if f["serial"] in seen:
+        if f["expected_index"] in seen:
             continue
-        seen.add(f["serial"])
+        seen.add(f["expected_index"])
         deduped.append(f)
 
     indices = [f["expected_index"] for f in deduped]
@@ -669,7 +667,6 @@ DEFAULT_AXES = 5
 # check entirely (Sony controllers correctly do NOT occupy XInput slots).
 XINPUT_VIDS = {0x045E}
 
-SERIAL_PREFIX = "HM-CTL-"
 TARGET_AXES = 5  # legacy default for --axes when not auto-detecting
 
 
@@ -718,7 +715,7 @@ def main():
     # before anything else that touches HID.
     di = check_directinput(repeats)
 
-    # Now enumerate HIDMaestro devices via HM-CTL-* serial. The result drives
+    # Now enumerate HIDMaestro devices by their device nodes. The result drives
     # auto-skip decisions for XInput (no Xbox device → skip) and per-device
     # axis expectations for DirectInput.
     ho = check_hid_order(controllers) if 'check_hid_order' in globals() else {"available": False}
@@ -779,12 +776,12 @@ def main():
     if not di.get("available"):
         print(f"SKIP  ({di.get('error', 'unavailable')})")
     else:
-        # Filter to HIDMaestro devices: match by (VID, PID) against the HM-CTL-* set
+        # Filter to HIDMaestro devices: match by (VID, PID) against those devices
         hm_vidpids = {(d["vid"], d["pid"]) for d in hm_devices}
         if hm_vidpids:
             hm_di = [d for d in di["devices"] if (d["vid"], d["pid"]) in hm_vidpids]
         else:
-            # No HM-CTL-* devices found (legacy driver, or before serial fix). Fall
+            # No device of ours found (created with identity keys). Fall
             # back to total count of all DI joysticks.
             hm_di = di["devices"]
 
@@ -873,7 +870,7 @@ def main():
     if not ho.get("available"):
         print(f"SKIP  ({ho.get('error', 'unavailable')})")
     elif ho["count"] == 0:
-        print("FAIL  no HM-CTL-* serials found: driver pre-serial-fix or no devices")
+        print("FAIL  no HIDMaestro device found on the UMDF2 driver")
         failures.append("HID order: no HIDMaestro devices visible")
     elif ho["count"] != controllers:
         print(f"FAIL  found {ho['count']} HIDMaestro device(s), expected {controllers}")

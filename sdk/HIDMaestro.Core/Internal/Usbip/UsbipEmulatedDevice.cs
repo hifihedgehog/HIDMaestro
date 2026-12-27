@@ -351,6 +351,11 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
 
     // Device state.
     private volatile byte _configurationValue;
+    // True once the host has set the device up: a read of its serial number
+    // then gets the one a real device gives (UsbDescriptorSet.ServesOwnSerial).
+    // A port reset and a request for the device descriptor begin a new
+    // enumeration, in which Windows reads the serial it names the device by.
+    private volatile bool _enumerated;
 
     private const int MaxFrameQueue = 8;
 
@@ -1638,9 +1643,13 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                         SendError(cmd.Seqnum, -UsbipProtocol.EPipe);
                         return;
                     }
+                    if (recipient == 1 && descType == 0x22) _enumerated = true;
+                    else if (recipient == 0 && descType == 0x01) _enumerated = false;
                     byte[]? d = recipient == 1
                         ? Descriptors.GetHidDescriptor(descType, (byte)(wIndex & 0xFF))
-                        : Descriptors.GetDescriptor(descType, descIndex, wIndex);
+                        : descType == 0x03 && _enumerated && Descriptors.ServesOwnSerial(descIndex)
+                            ? Descriptors.OwnSerialDescriptor
+                            : Descriptors.GetDescriptor(descType, descIndex, wIndex);
                     if (d == null) { SendError(cmd.Seqnum, -UsbipProtocol.EPipe); return; }
                     int n = Math.Min(d.Length, wLength);
                     SendRetSubmitSpan(cmd.Seqnum, 0, n, d.AsSpan(0, n));
@@ -1667,6 +1676,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                 }
                 case 0x09: // SET_CONFIGURATION
                     _configurationValue = (byte)(wValue & 0xFF);
+                    _enumerated = _configurationValue != 0;
                     ResetAltSettings();
                     SendRetSubmit(cmd.Seqnum, 0, 0, null);
                     return;
@@ -2006,6 +2016,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
     private void ResetDeviceState()
     {
         _configurationValue = 0;
+        _enumerated = false;
         ResetAltSettings();
         Audio?.Clear();
         lock (_hidLock)

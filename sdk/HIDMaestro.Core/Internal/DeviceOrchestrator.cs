@@ -962,6 +962,14 @@ internal static partial class DeviceOrchestrator
         // with the product string, as every driver before did.
         bool windowsMakesTheHidDevice = plan.XusbCompanion || profile.HidPid != null;
         key.SetValue("ManufacturerString", windowsMakesTheHidDevice ? "" : profile.ManufacturerString ?? "", RegistryValueKind.String);
+        // 2.4.4: the serial number the HID device gives, empty for a device
+        // that has none and fails the request. The HID device Windows' own
+        // drivers make has none either. Without the value the driver answers
+        // HM-CTL- and the index, as every driver before did (DriverSerial).
+        if (windowsMakesTheHidDevice)
+            key.SetValue("SerialString", "", RegistryValueKind.String);
+        else if (profile.SerialNumber is { } serialNumber)
+            key.SetValue("SerialString", serialNumber.For(controllerIndex), RegistryValueKind.String);
         // Both written or cleared every time, so an index another profile
         // used never keeps its report. The driver keeps its default length
         // for 0, and without InputReportId reads the ID from the descriptor
@@ -1705,9 +1713,9 @@ internal static partial class DeviceOrchestrator
         return ids.Length > 0 ? ids[0] + 1 : null;
     }
 
-    /// <summary>The serial the UMDF2 driver serves for an index
-    /// (driver.c InitInstancePaths): HM-CTL- and the index, at least four
-    /// digits.</summary>
+    /// <summary>The serial the UMDF2 driver serves for an index when the
+    /// profile names none (driver.c InitInstancePaths): HM-CTL- and the
+    /// index, at least four digits.</summary>
     internal static string DriverSerial(int controllerIndex) => $"HM-CTL-{controllerIndex:D4}";
 
     /// <summary>The FeatureAnswers value of a controller: the blob of the

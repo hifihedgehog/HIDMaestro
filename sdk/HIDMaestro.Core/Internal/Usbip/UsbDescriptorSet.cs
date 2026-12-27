@@ -350,6 +350,12 @@ internal sealed class UsbDescriptorSet
                 DeviceDescriptor[16] = next;
             }
         }
+        if (profile.SerialNumber is { } serialNumber)
+        {
+            _servesOwnSerial = true;
+            string own = serialNumber.For(identity.SerialVariant);
+            _ownSerial = own.Length == 0 ? null : Encode(own);
+        }
         _configurationName = profile.ConfigurationString;
         _manufacturer = profile.ManufacturerString;
         _product = profile.ProductString;
@@ -851,6 +857,22 @@ internal sealed class UsbDescriptorSet
         => (HasHidInterface && interfaceNumber == HidInterfaceNumber) || _secondaryHid.ContainsKey(interfaceNumber);
 
     private static readonly byte[] LangIds = { 0x04, 0x03, 0x09, 0x04 }; // one LANGID: en-US
+
+    // The string descriptor of the serial number a real device gives
+    // (profile serialNumber), null for a device that has none.
+    private readonly bool _servesOwnSerial;
+    private readonly byte[]? _ownSerial;
+
+    /// <summary>True for the string index of the serial number when the
+    /// profile names the one a real device gives. Windows names the device
+    /// by <see cref="SerialString"/>, which it reads while it enumerates the
+    /// device, and every read after that gets
+    /// <see cref="OwnSerialDescriptor"/>.</summary>
+    public bool ServesOwnSerial(byte index) => _servesOwnSerial && _iSerial != 0 && index == _iSerial;
+
+    /// <summary>The string descriptor of the serial number a real device
+    /// gives, or null for a device that has none, which stalls.</summary>
+    public byte[]? OwnSerialDescriptor => _ownSerial;
 
     // Each string descriptor, built the first time a host asks for it. The
     // strings never change after construction.

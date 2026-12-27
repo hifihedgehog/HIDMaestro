@@ -6,6 +6,7 @@
   "pid": "0x1102",
   "productString": "Wired Controller",
   "manufacturerString": "Valve Software",
+  "serialNumber": { "value": "", "source": "steam-controller-re, descriptor-wired.txt (28DE:1102): iSerial 0" },
   "type": "gamepad",
   "connection": "usb",
   "backend": "usbip",

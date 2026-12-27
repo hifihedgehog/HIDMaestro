@@ -75,6 +75,7 @@ using System.Linq;
 using System.Text;
 
 using HIDMaestro;
+using HIDMaestro.Internal;
 using HIDMaestro.Internal.Usbip;
 
 internal static class Program
@@ -473,18 +474,29 @@ internal static class Program
     /// pad (xusb22) and of a wired Xbox One or Series pad (its GIP driver).
     /// Until 2.4.4 the UMDF2 driver answered with the product string. It
     /// numbers its three strings as a device the SDK derives for USB/IP
-    /// does, and a further index has none.</summary>
-    static List<string> WrongStrings(HMProfile p, HMBackend backend, string parent)
+    /// does, and a further index has none. The serial number is the one the
+    /// profile's serialNumber gives a real device of the kind, none for a
+    /// device without one and for the HID device Windows' own drivers make,
+    /// and HIDMaestro's own where the profile says nothing.</summary>
+    static List<string> WrongStrings(HMProfile p, HMController c, string parent)
     {
+        var backend = c.Backend;
         static string Q(string? s) => s == null ? "none" : $"\"{s}\"";
         var inner = p.Inner;
         string? own = inner.HidPid != null || inner.RequiresXusbCompanion || string.IsNullOrEmpty(inner.ManufacturerString)
             ? null : inner.ManufacturerString;
+        var usb = c.UsbipHandle?.Device.Descriptors;
+        string? serial = inner.HidPid != null || inner.RequiresXusbCompanion ? null
+            : inner.SerialNumber is { } number ? number.For(usb?.SerialVariant ?? c.TransportIndex)
+            : usb != null ? usb.SerialString : DeviceOrchestrator.DriverSerial(c.TransportIndex);
+        if (serial == "") serial = null;
         var wrong = new List<string>();
         foreach (var h in Hid.Read(parent, out _))
         {
             if (h.Manufacturer != own)
                 wrong.Add($"manufacturer of {h.UsagePage:X4}:{h.Usage:X4} read {Q(h.Manufacturer)}, the device's is {Q(own)}");
+            if (h.Serial != serial)
+                wrong.Add($"serial number of {h.UsagePage:X4}:{h.Usage:X4} read {Q(h.Serial)}, the device's is {Q(serial)}");
             if (backend != HMBackend.Umdf2) continue;
             var indexed = Hid.Indexed(h.Path, 4);
             if (!indexed.SequenceEqual(new[] { own, h.Product, h.Serial, null }))
@@ -606,7 +618,7 @@ internal static class Program
                             ? Readers.Read(parent, before, minimumMs: (int)(2000 * Scale), budgetMs: (int)(10000 * Scale), settled: null, stableMs: (int)(1500 * Scale))
                             : Readers.Read(parent, before, minimumMs: 0, budgetMs: (int)(8000 * Scale), settled: r => Matches(r, want!, either));
                     readMs = sw.ElapsedMilliseconds - createMs;
-                    if (got != null && record == null) strings = WrongStrings(p, c.Backend, parent);
+                    if (got != null && record == null) strings = WrongStrings(p, c, parent);
                 }
                 finally
                 {

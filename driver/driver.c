@@ -897,11 +897,9 @@ RequestStringId(_In_ WDFREQUEST Request)
 
 /* Copies one of the device's strings to a request.
  *
- * The serial is unique per controller, built from ControllerIndex. Without
- * this, two virtual controllers that share VID/PID/ProductString (e.g. two
- * DualSense) get bucketed as one device by SDL3/HIDAPI's hid_enumerate,
- * which uses the serial string as the disambiguator. PadForge has the same
- * problem.
+ * The serial is the profile's (serialNumber), and the request fails when a
+ * real device of the kind has none. Without a value for it the serial is
+ * HM-CTL- and the controller index, unique per controller.
  *
  * The manufacturer's is the profile's. The request fails when the profile
  * has none, as it fails on a device whose descriptor names no manufacturer
@@ -910,8 +908,10 @@ RequestStringId(_In_ WDFREQUEST Request)
 static NTSTATUS
 AnswerString(_In_ WDFREQUEST Request, _In_ PDEVICE_CONTEXT ctx, _In_ ULONG which)
 {
-    if (which == DEVICE_STRING_SERIAL && ctx->SerialStringBytes > 0)
-        return RequestCopyFromBuffer(Request, ctx->SerialString, ctx->SerialStringBytes);
+    if (which == DEVICE_STRING_SERIAL)
+        return ctx->SerialString[0] == 0
+            ? STATUS_INVALID_PARAMETER
+            : RequestCopyFromBuffer(Request, ctx->SerialString, ctx->SerialStringBytes);
     if (which == DEVICE_STRING_MANUFACTURER && ctx->ManufacturerStringKnown)
         return ctx->ManufacturerString[0] == 0
             ? STATUS_INVALID_PARAMETER
@@ -1022,6 +1022,22 @@ ReadConfigFromRegistry(
             RtlCopyMemory(ctx->ManufacturerString, strBuf, sizeof(strBuf));
             ctx->ManufacturerStringBytes = (length + 1) * sizeof(WCHAR);
             ctx->ManufacturerStringKnown = TRUE;
+        }
+    }
+
+    /* Read SerialString (REG_SZ), the serial a real device of the kind
+     * gives, empty when it has none. Without the value the serial
+     * InitInstancePaths built stays. */
+    {
+        WCHAR strBuf[ARRAYSIZE(ctx->SerialString)] = { 0 };
+        DWORD strSize = sizeof(strBuf) - sizeof(WCHAR);
+        result = RegQueryValueExW(hKey, L"SerialString", NULL,
+                                  &regType, (LPBYTE)strBuf, &strSize);
+        if (result == ERROR_SUCCESS && regType == REG_SZ) {
+            ULONG length = 0;
+            while (strBuf[length] != 0) length++;
+            RtlCopyMemory(ctx->SerialString, strBuf, sizeof(strBuf));
+            ctx->SerialStringBytes = (length + 1) * sizeof(WCHAR);
         }
     }
 

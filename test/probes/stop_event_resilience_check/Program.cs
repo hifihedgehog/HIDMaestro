@@ -122,12 +122,12 @@ internal static class Program
         return saw00 && sawFF;
     }
 
-    /// <summary>The HID interface of the virtual DualSense serving
-    /// <paramref name="serial"/>, or null.</summary>
-    static string? OurInterface(string serial) =>
+    /// <summary>The HID interface of the virtual DualSense below the device
+    /// node <paramref name="node"/>, or null.</summary>
+    static string? OurInterface(string node) =>
         HidDeviceEnumerator.Enumerate()
             .FirstOrDefault(d => d.VendorId == 0x054C && d.ProductId == 0x0CE6
-                && string.Equals(d.SerialNumberString, serial, StringComparison.Ordinal))?.DevicePath;
+                && OwnHid.Below(d.DevicePath, node))?.DevicePath;
 
     static int Main()
     {
@@ -152,19 +152,18 @@ internal static class Program
         Console.WriteLine("  Creating dualsense virtual controller...");
         var ctrl = ctx.CreateController(profile);
 
-        // This run's pad only. A real DualSense on the box shares VID/PID and
-        // serves its MAC, and another program's virtual serves the serial of
-        // its own index, so the match is the exact serial of this
-        // controller's index.
+        // This run's pad only. A real DualSense on the box and another
+        // program's virtual share VID and PID, so the match is the HID device
+        // below this controller's own node.
         int index = ctrl.TransportIndex;
-        string serial = DeviceOrchestrator.DriverSerial(index);
+        string node = OwnHid.NodeOf(ctrl);
         string? path = null;
         for (int i = 0; i < 50 && path == null; i++)
         {
-            path = OurInterface(serial);
+            path = OurInterface(node);
             if (path == null) Thread.Sleep(100);
         }
-        Check($"virtual HID interface enumerates (VID 054C PID 0CE6, serial {serial})", path != null, path ?? "");
+        Check($"virtual HID interface enumerates (VID 054C PID 0CE6, below {node})", path != null, path ?? "");
         if (path == null) { ctrl.Dispose(); return 1; }
 
         s_readEvent = CreateEventW(IntPtr.Zero, true, false, IntPtr.Zero);
@@ -209,7 +208,7 @@ internal static class Program
         bool gone = false;
         for (int i = 0; i < 50 && !gone; i++)
         {
-            gone = OurInterface(serial) == null;
+            gone = OurInterface(node) == null;
             if (!gone) Thread.Sleep(100);
         }
         Check("HID interface disappears after dispose", gone);

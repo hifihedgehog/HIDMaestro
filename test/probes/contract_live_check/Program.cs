@@ -54,9 +54,8 @@
 // On the USB/IP backend no HIDMaestro driver serves the device, so where a
 // check reads the driver's half of the version section, the USB/IP device
 // must leave that half empty and report no DriverVersion. The device is
-// found by the serial its backend serves, the index's HM-CTL serial on
-// UMDF2 and the identity's serial on USB/IP, and the checks of the index's
-// FeatureAnswers, the unnumbered reports, the extractor and the starts run
+// found below the controller's own device node (OwnHid.cs), and the checks
+// of the index's FeatureAnswers, the unnumbered reports, the extractor and the starts run
 // on whichever backend each create resolved to.
 // Each create that throws is a named failure with the exception, the
 // driver's half of its index's version section and the problem code
@@ -112,18 +111,14 @@ internal static class Program
         public short LX, LY, RX, RY;
     }
 
-    /// <summary>The HID device a controller presents, by the serial its
-    /// backend serves: HM-CTL- and the transport index from the UMDF2
-    /// driver (driver.c InitInstancePaths), the identity's serial from the
-    /// USB/IP device's string descriptor.</summary>
+    /// <summary>The HID device a controller presents, the one below its own
+    /// device node (OwnHid.cs).</summary>
     static HMHidDeviceInfo? Find(HMController c)
     {
-        string serial = c.Backend == HMBackend.Usbip
-            ? c.UsbipHandle!.Device.Descriptors.SerialString ?? ""
-            : $"HM-CTL-{c.TransportIndex:D4}";
+        string node = OwnHid.NodeOf(c);
         for (int i = 0; i < 50; i++)
         {
-            var d = HMDeviceExtractor.ListDevices().FirstOrDefault(x => x.SerialNumberString == serial);
+            var d = HMDeviceExtractor.ListDevices().FirstOrDefault(x => OwnHid.Below(x.DevicePath, node));
             if (d != null) return d;
             Thread.Sleep(100);
         }
@@ -456,8 +451,8 @@ internal static class Program
     }
 
     /// <summary>The answer a controller's device gives to each report,
-    /// read through the HID collection whose serial its backend serves, in
-    /// the order given. Null for a GET that fails.</summary>
+    /// read through the HID collection below its own device node, in the
+    /// order given. Null for a GET that fails.</summary>
     static List<byte[]?> Answers(HMController c, IEnumerable<byte> reports)
     {
         var d = Find(c);

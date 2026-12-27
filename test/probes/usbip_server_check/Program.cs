@@ -299,9 +299,34 @@ internal static partial class Program
         var msOs = cl.ControlIn(0x80, 0x06, 0x03EE, 0, 255);
         Check("MS OS string 0xEE stalls (real pad has none)", msOs.Status == -32);
 
+        // Windows names the device by the serial number it reads while it
+        // enumerates it. HidUsb's request for the report descriptor and
+        // SET_CONFIGURATION end the enumeration, and a DualSense has no
+        // serial number to give after it. A port reset and a request for the
+        // device descriptor begin another.
+        string? Serial()
+        {
+            var r = cl.ControlIn(0x80, 0x06, (ushort)(0x0300 | set.DeviceDescriptor[16]), 0x0409, 255);
+            return r.Status != 0 ? null : System.Text.Encoding.Unicode.GetString(r.Data, 2, r.Data.Length - 2);
+        }
+        void Request(byte type, byte request, ushort value, ushort index) => cl.ControlOut(type, request, value, index, Array.Empty<byte>());
+        string? enumerating = Serial();
         var report = cl.ControlIn(0x81, 0x06, 0x2200, 3, 512);
         Check("HID report descriptor == profile's 273 bytes",
               report.Status == 0 && report.Data.SequenceEqual(profile.GetDescriptorBytes()!));
+        string? started = Serial();
+        Request(0x23, 0x03, 4, 1);
+        string? reset = Serial();
+        Request(0x00, 0x09, 1, 0);
+        string? configured = Serial();
+        cl.ControlIn(0x80, 0x06, 0x0100, 0, 18);
+        string? described = Serial();
+        Request(0x23, 0x03, 4, 1);
+        Check("the serial number is the one Windows names the device by while it enumerates it, after a port reset and after a request for the device descriptor",
+              set.SerialString is { Length: > 0 } && enumerating == set.SerialString && reset == set.SerialString && described == set.SerialString,
+              $"{enumerating} / {reset} / {described}");
+        Check("it stalls once the report descriptor was read and once a configuration was set, as on a DualSense, which has none",
+              started == null && configured == null, $"{started ?? "stall"} / {configured ?? "stall"}");
 
         var status = cl.ControlIn(0x80, 0x00, 0, 0, 2);
         Check("GET_STATUS(device) reports self-powered",

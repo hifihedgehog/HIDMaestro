@@ -45,6 +45,32 @@
       ],
       "description": "String returned for manufacturer query (iManufacturer). Null if unknown."
     },
+    "serialNumber": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [ "value", "source" ],
+      "properties": {
+        "value": {
+          "type": "string",
+          "maxLength": 62,
+          "pattern": "^[ -~]*$",
+          "description": "The serial number of one unit, or empty for a device that has none: the request fails, as on the real one."
+        },
+        "shared": {
+          "type": "boolean",
+          "description": "True when every unit gives this same one. Otherwise a further controller gives the next in the same format, counted in its trailing digits."
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Where the real device's serial number was read."
+        }
+      },
+      "description": "2.4.4: what a real device of this kind gives through HidD_GetSerialNumberString. On USB/IP Windows still names the device by the serial it reads while it enumerates it, which is HIDMaestro's or serialString. Without the key the HID device gives HM-CTL- and the controller's index on the UMDF2 driver, and on USB/IP the serial Windows names it by."
+    },
     "type": {
       "type": "string",
       "enum": [

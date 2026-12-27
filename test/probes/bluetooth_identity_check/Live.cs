@@ -67,15 +67,15 @@ internal static partial class Program
         var decoded = new List<IReadOnlyDictionary<string, object>>();
         ctrl.OutputDecoded += (_, e) => { lock (decoded) decoded.Add(e.Fields); };
 
-        string serial = SerialOf(ctrl);
+        string node = OwnHid.NodeOf(ctrl);
         var all = new List<HMHidDeviceInfo>();
         var sw = Stopwatch.StartNew();
         while (all.Count == 0 && sw.ElapsedMilliseconds < 15000)
         {
-            all = Collections(profile, serial);
+            all = Collections(profile, node);
             if (all.Count == 0) Thread.Sleep(50);
         }
-        Check($"its HID collections enumerate (serial {serial})", all.Count > 0, $"{all.Count}");
+        Check($"its HID collections enumerate below {node}", all.Count > 0, $"{all.Count}");
         if (all.Count == 0) return;
 
         // The bus hidapi reads: Bluetooth for a Bluetooth profile and USB for
@@ -201,10 +201,11 @@ internal static partial class Program
     }
 
     /// <summary>Every HID collection of the device with
-    /// <paramref name="profile"/>'s VID and PID and this serial.</summary>
-    internal static List<HMHidDeviceInfo> Collections(HMProfile profile, string serial) =>
+    /// <paramref name="profile"/>'s VID and PID below this device node
+    /// (OwnHid.cs).</summary>
+    internal static List<HMHidDeviceInfo> Collections(HMProfile profile, string node) =>
         HMDeviceExtractor.ListDevices().Where(d => d.VendorId == profile.VendorId
-            && d.ProductId == profile.ProductId && d.SerialNumberString == serial).ToList();
+            && d.ProductId == profile.ProductId && OwnHid.Below(d.DevicePath, node)).ToList();
 
     /// <summary>The HID interface of <paramref name="profile"/> that carries
     /// its reports: the one interface of a single-HID device, or on the
@@ -214,9 +215,9 @@ internal static partial class Program
     /// order, and on the ARM64 test system (2026-11-20) amazon-luna-ble's
     /// vendor collection, col02, came first, which SDL lists as no
     /// joystick.</summary>
-    internal static HMHidDeviceInfo? OwnInterface(HMProfile profile, string serial)
+    internal static HMHidDeviceInfo? OwnInterface(HMProfile profile, string node)
     {
-        var all = Collections(profile, serial);
+        var all = Collections(profile, node);
         if (all.Count <= 1) return all.FirstOrDefault();
         var hid = profile.Inner.UsbConfiguration?.Interfaces?.FirstOrDefault(i => i.Function == "hid");
         string? mi = hid == null ? null : $"&mi_{hid.InterfaceNumber:D2}";
@@ -229,10 +230,6 @@ internal static partial class Program
     /// 0x05 and 0x08): the collections SDL opens as joysticks.</summary>
     static bool IsGameController(HMHidDeviceInfo d) =>
         d.TopLevelUsagePage == 0x01 && d.TopLevelUsage is 0x04 or 0x05 or 0x08;
-
-    /// <summary>The serial the controller's HID device serves.</summary>
-    internal static string SerialOf(HMController c) =>
-        c.Backend == HMBackend.Usbip ? c.UsbipHandle!.Device.Descriptors.SerialString! : DeviceOrchestrator.DriverSerial(c.TransportIndex);
 
     // ── Win32 ────────────────────────────────────────────────────────────
 

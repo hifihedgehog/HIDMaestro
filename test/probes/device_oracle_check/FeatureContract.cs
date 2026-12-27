@@ -918,6 +918,9 @@ internal static class FeatureContract
             .Append(Block("sony", ds, With(dsValues, "ManufacturerString", 1, new byte[2]), "ds-nomaker"))
             .Append(Block("sony", ds, With(dsValues, "ManufacturerString", 1, Encoding.Unicode.GetBytes("Unended")), "ds-unended"))
             .Append(Block("sony", ds, With(dsValues, "ManufacturerString", 1, Encoding.Unicode.GetBytes(LongMaker + "\0")), "ds-longmaker"))
+            .Append(Block("sony", ds, With(dsValues, "SerialString", 1, new byte[2]), "ds-noserial"))
+            .Append(Block("sony", ds, With(dsValues, "SerialString", 1, Encoding.Unicode.GetBytes(OwnSerial)), "ds-ownserial"))
+            .Append(Block("sony", ds, With(dsValues, "SerialString", 1, Encoding.Unicode.GetBytes(LongMaker[..SerialNumberSpec.MaxLength] + "\0")), "ds-longserial"))
             .Append(Block("sony", ds, With(dsValues, "HidAttrPid", RegDword, BitConverter.GetBytes(1)), "ds-attrpid"))
             .Append(Block("xusb", xbox, xboxValues, "xbox"))
             .Append(Block("xusb", xbox, xboxValues, "xbox-noindex", "nohwindex", "noidentity"))
@@ -943,7 +946,7 @@ internal static class FeatureContract
         s.Append("stream no-descriptor\nversion absent\ndevice ds-nodescriptor 2 driver\n");
         s.Append("stream no-identity-values\nversion absent\ndevice ds-noidentityvalues 2 driver\n").Append(Attributes)
          .Append($"ioctl 0x{GetString:X8} 0E000000 256\nioctl 0x{GetString:X8} 0F000000 256\nremove\n");
-        foreach (string d in new[] { "ds", "ds-oldsdk", "ds-nomaker", "ds-unended", "ds-longmaker" })
+        foreach (string d in new[] { "ds", "ds-oldsdk", "ds-nomaker", "ds-unended", "ds-longmaker", "ds-noserial", "ds-ownserial", "ds-longserial" })
         {
             s.Append($"stream strings-{d}\nversion absent\ndevice {d} 2 driver\n");
             foreach (var (code, id) in StringRequests) s.Append($"ioctl 0x{code:X8} {id:X2}000000 256\n");
@@ -980,6 +983,7 @@ internal static class FeatureContract
         (GetString, 14), (GetString, 15), (GetString, 16),
         (GetIndexedString, 1), (GetIndexedString, 2), (GetIndexedString, 3), (GetIndexedString, 4), (GetIndexedString, 0),
     };
+    const string OwnSerial = "9B300YCAC60001";
     /// <summary>126 characters, the longest string a USB descriptor holds.</summary>
     static readonly string LongMaker = string.Concat(Enumerable.Range(0, 126).Select(i => (char)('A' + i % 26)));
 
@@ -1040,6 +1044,12 @@ internal static class FeatureContract
                 new[] { "Unended", product, serial, "Unended", product, serial, null, null }),
             ("ds-longmaker", "a manufacturer of 126 characters whole",
                 new[] { LongMaker, product, serial, LongMaker, product, serial, null, null }),
+            ("ds-noserial", "with an empty SerialString, no serial number",
+                new[] { ds.ManufacturerString, product, null, ds.ManufacturerString, product, null, null, null }),
+            ("ds-ownserial", "with a SerialString that lacks its null, that serial number with one",
+                new[] { ds.ManufacturerString, product, OwnSerial, ds.ManufacturerString, product, OwnSerial, null, null }),
+            ("ds-longserial", "the longest serial number a profile takes whole",
+                new[] { ds.ManufacturerString, product, LongMaker[..SerialNumberSpec.MaxLength], ds.ManufacturerString, product, LongMaker[..SerialNumberSpec.MaxLength], null, null }),
         })
             Add($"the strings of {device}: {what}", () =>
             {
