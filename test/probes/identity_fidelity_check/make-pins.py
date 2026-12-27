@@ -67,10 +67,6 @@ def kind(pid):
 # Why the backends differ, by the kind of profile. A kind without an entry
 # reads the same on both, and a difference there stops the run.
 REASON = {
-    'xbox360': "On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID "
-               "version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB "
-               "companion answers XInput and the HID device is HIDMaestro's own.",
-
     'xbox-wired': "Windows.Gaming.Input reads the HID device's IDs on UMDF2, which the profile's hidPid makes "
                   "045E:02FF, and on USB/IP the GIP device's, the pad's own.",
 
@@ -86,6 +82,8 @@ REASON = {
 OTHER_IDS = {
     ('genesis-nso', 'sdl'): "SDL's Switch driver names a pad by the type it answers over the Switch protocol, 057E:201E for "
                             "the Genesis pad (SDL_hidapi_switch.c, HIDAPI_SetDeviceProduct), as it names the real pad.",
+    ('xbox-360-wireless', 'xinput'): "Windows gives the pad behind the Xbox 360 wireless receiver no product ID of its "
+                                     "own, so XInput reports 045E:0000 for it.",
     ('xbox-360-wireless', 'wgi'): "Windows gives the pad behind the Xbox 360 wireless receiver no product ID of its own, "
                                   "so Windows.Gaming.Input reports 045E:0000 for it.",
 }

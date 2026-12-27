@@ -1153,157 +1153,68 @@ vrs-dfp-pedals
   chrome rawinput: DirectForce Pro Pedals (Vendor: 0483 Product: a3be)
 
 xbox-360-arcade-stick
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:hid 045E:028E version 0100 usage 0001:0005 product "Arcade Stick (XBOX 360 For Windows)" bus USB IG_
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:hid 045E:028E version 0000 usage 0001:0005 product "Arcade Stick (XBOX 360 For Windows)" bus USB IG_
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:xinput type 1 subtype 3 wired 045E:028E revision 0110
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:xinput type 1 subtype 3 wired 045E:028E revision 0114
+  hid 045E:028E version 0000 usage 0001:0005 product "Arcade Stick (XBOX 360 For Windows)" bus USB IG_
+  xinput type 1 subtype 3 wired 045E:028E revision 0114
   wgi "Xbox 360 Controller for Windows" 045E:028E wired gamepad no buttons 14 axes 2 switches 0
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:sdl "Xbox 360 Controller" 045E:028E version 0110 bus USB driver x type 3 gamepad xbox360/xbox360 connection unknown
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:sdl "Xbox 360 Controller" 045E:028E version 0114 bus USB driver x type 3 gamepad xbox360/xbox360 connection unknown
+  sdl "Xbox 360 Controller" 045E:028E version 0114 bus USB driver x type 3 gamepad xbox360/xbox360 connection unknown
 
 xbox-360-dance-pad
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:hid 045E:028E version 0100 usage 0001:0005 product "Dance Pad (XBOX 360 For Windows)" bus USB IG_
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:hid 045E:028E version 0000 usage 0001:0005 product "Dance Pad (XBOX 360 For Windows)" bus USB IG_
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:xinput type 1 subtype 5 wired 045E:028E revision 0110
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:xinput type 1 subtype 5 wired 045E:028E revision 0114
+  hid 045E:028E version 0000 usage 0001:0005 product "Dance Pad (XBOX 360 For Windows)" bus USB IG_
+  xinput type 1 subtype 5 wired 045E:028E revision 0114
   wgi "Xbox 360 Controller for Windows" 045E:028E wired gamepad no buttons 14 axes 6 switches 0
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:sdl "Xbox 360 Controller" 045E:028E version 0110 bus USB driver x type 5 gamepad xbox360/xbox360 connection unknown
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:sdl "Xbox 360 Controller" 045E:028E version 0114 bus USB driver x type 5 gamepad xbox360/xbox360 connection unknown
+  sdl "Xbox 360 Controller" 045E:028E version 0114 bus USB driver x type 5 gamepad xbox360/xbox360 connection unknown
 
 xbox-360-flight-stick
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:hid 045E:028E version 0100 usage 0001:0004 product "Flight Stick (XBOX 360 For Windows)" bus USB IG_
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:hid 045E:028E version 0000 usage 0001:0004 product "Flight Stick (XBOX 360 For Windows)" bus USB IG_
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:xinput type 1 subtype 4 wired 045E:028E revision 0110
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:xinput type 1 subtype 4 wired 045E:028E revision 0114
+  hid 045E:028E version 0000 usage 0001:0004 product "Flight Stick (XBOX 360 For Windows)" bus USB IG_
+  xinput type 1 subtype 4 wired 045E:028E revision 0114
   wgi "Xbox 360 Controller for Windows" 045E:028E wired gamepad no buttons 14 axes 6 switches 0
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:sdl "Xbox 360 Controller" 045E:028E version 0110 bus USB driver x type 4 gamepad xbox360/xbox360 connection unknown
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:sdl "Xbox 360 Controller" 045E:028E version 0114 bus USB driver x type 4 gamepad xbox360/xbox360 connection unknown
+  sdl "Xbox 360 Controller" 045E:028E version 0114 bus USB driver x type 4 gamepad xbox360/xbox360 connection unknown
 
 xbox-360-guitar-v1
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:hid 045E:028E version 0100 usage 0001:0005 product "Guitar (XBOX 360 For Windows)" bus USB IG_
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:hid 045E:028E version 0000 usage 0001:0005 product "Guitar (XBOX 360 For Windows)" bus USB IG_
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:xinput type 1 subtype 6 wired 045E:028E revision 0110
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:xinput type 1 subtype 6 wired 045E:028E revision 0114
+  hid 045E:028E version 0000 usage 0001:0005 product "Guitar (XBOX 360 For Windows)" bus USB IG_
+  xinput type 1 subtype 6 wired 045E:028E revision 0114
   wgi "Xbox 360 Controller for Windows" 045E:028E wired gamepad no buttons 14 axes 6 switches 0
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:sdl "Xbox 360 Controller" 045E:028E version 0110 bus USB driver x type 6 gamepad xbox360/xbox360 connection unknown
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:sdl "Xbox 360 Controller" 045E:028E version 0114 bus USB driver x type 6 gamepad xbox360/xbox360 connection unknown
+  sdl "Xbox 360 Controller" 045E:028E version 0114 bus USB driver x type 6 gamepad xbox360/xbox360 connection unknown
 
 xbox-360-guitar-v2
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:hid 045E:028E version 0100 usage 0001:0005 product "Guitar (XBOX 360 For Windows)" bus USB IG_
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:hid 045E:028E version 0000 usage 0001:0005 product "Guitar (XBOX 360 For Windows)" bus USB IG_
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:xinput type 1 subtype 7 wired 045E:028E revision 0110
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:xinput type 1 subtype 7 wired 045E:028E revision 0114
+  hid 045E:028E version 0000 usage 0001:0005 product "Guitar (XBOX 360 For Windows)" bus USB IG_
+  xinput type 1 subtype 7 wired 045E:028E revision 0114
   wgi "Xbox 360 Controller for Windows" 045E:028E wired gamepad no buttons 14 axes 6 switches 0
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:sdl "Xbox 360 Controller" 045E:028E version 0110 bus USB driver x type 6 gamepad xbox360/xbox360 connection unknown
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:sdl "Xbox 360 Controller" 045E:028E version 0114 bus USB driver x type 6 gamepad xbox360/xbox360 connection unknown
+  sdl "Xbox 360 Controller" 045E:028E version 0114 bus USB driver x type 6 gamepad xbox360/xbox360 connection unknown
 
 xbox-360-type2
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:hid 045E:028E version 0100 usage 0001:0005 product "Controller (XBOX 360 For Windows)" bus USB IG_
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:hid 045E:028E version 0000 usage 0001:0005 product "Controller (XBOX 360 For Windows)" bus USB IG_
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:xinput type 1 subtype 1 wired 045E:028E revision 0110
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:xinput type 1 subtype 1 wired 045E:028E revision 0114
+  hid 045E:028E version 0000 usage 0001:0005 product "Controller (XBOX 360 For Windows)" bus USB IG_
+  xinput type 1 subtype 1 wired 045E:028E revision 0114
   wgi "Xbox 360 Controller for Windows" 045E:028E wired gamepad yes buttons 14 axes 6 switches 0
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:sdl "Xbox 360 Controller" 045E:028E version 0110 bus USB driver x type 1 gamepad xbox360/xbox360 connection unknown
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:sdl "Xbox 360 Controller" 045E:028E version 0114 bus USB driver x type 1 gamepad xbox360/xbox360 connection unknown
+  sdl "Xbox 360 Controller" 045E:028E version 0114 bus USB driver x type 1 gamepad xbox360/xbox360 connection unknown
   chrome wgi: Xbox 360 Controller (XInput STANDARD GAMEPAD)
 
 xbox-360-wheel-v1
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:hid 045E:028E version 0100 usage 0001:0005 product "Wheel (XBOX 360 For Windows)" bus USB IG_
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:hid 045E:028E version 0000 usage 0001:0005 product "Wheel (XBOX 360 For Windows)" bus USB IG_
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:xinput type 1 subtype 2 wired 045E:028E revision 0110
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:xinput type 1 subtype 2 wired 045E:028E revision 0114
+  hid 045E:028E version 0000 usage 0001:0005 product "Wheel (XBOX 360 For Windows)" bus USB IG_
+  xinput type 1 subtype 2 wired 045E:028E revision 0114
   wgi "Xbox 360 Controller for Windows" 045E:028E wired gamepad no buttons 14 axes 3 switches 0
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:sdl "Xbox 360 Controller" 045E:028E version 0110 bus USB driver x type 2 gamepad xbox360/xbox360 connection unknown
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:sdl "Xbox 360 Controller" 045E:028E version 0114 bus USB driver x type 2 gamepad xbox360/xbox360 connection unknown
+  sdl "Xbox 360 Controller" 045E:028E version 0114 bus USB driver x type 2 gamepad xbox360/xbox360 connection unknown
 
 xbox-360-wheel-v2
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:hid 045E:028E version 0100 usage 0001:0005 product "Wheel (XBOX 360 For Windows)" bus USB IG_
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:hid 045E:028E version 0000 usage 0001:0005 product "Wheel (XBOX 360 For Windows)" bus USB IG_
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:xinput type 1 subtype 2 wired 045E:028E revision 0110
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:xinput type 1 subtype 2 wired 045E:028E revision 0114
+  hid 045E:028E version 0000 usage 0001:0005 product "Wheel (XBOX 360 For Windows)" bus USB IG_
+  xinput type 1 subtype 2 wired 045E:028E revision 0114
   wgi "Xbox 360 Controller for Windows" 045E:028E wired gamepad no buttons 14 axes 3 switches 0
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:sdl "Xbox 360 Controller" 045E:028E version 0110 bus USB driver x type 2 gamepad xbox360/xbox360 connection unknown
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:sdl "Xbox 360 Controller" 045E:028E version 0114 bus USB driver x type 2 gamepad xbox360/xbox360 connection unknown
+  sdl "Xbox 360 Controller" 045E:028E version 0114 bus USB driver x type 2 gamepad xbox360/xbox360 connection unknown
 
 xbox-360-wired
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:hid 045E:028E version 0100 usage 0001:0005 product "Controller (XBOX 360 For Windows)" bus USB IG_
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:hid 045E:028E version 0000 usage 0001:0005 product "Controller (XBOX 360 For Windows)" bus USB IG_
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:xinput type 1 subtype 1 wired 045E:028E revision 0110
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:xinput type 1 subtype 1 wired 045E:028E revision 0114
+  hid 045E:028E version 0000 usage 0001:0005 product "Controller (XBOX 360 For Windows)" bus USB IG_
+  xinput type 1 subtype 1 wired 045E:028E revision 0114
   wgi "Xbox 360 Controller for Windows" 045E:028E wired gamepad yes buttons 14 axes 6 switches 0
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:sdl "Xbox 360 Controller" 045E:028E version 0110 bus USB driver x type 1 gamepad xbox360/xbox360 connection unknown
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:sdl "Xbox 360 Controller" 045E:028E version 0114 bus USB driver x type 1 gamepad xbox360/xbox360 connection unknown
+  sdl "Xbox 360 Controller" 045E:028E version 0114 bus USB driver x type 1 gamepad xbox360/xbox360 connection unknown
   chrome wgi: Xbox 360 Controller (XInput STANDARD GAMEPAD)
 
 xbox-360-wireless
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:hid 045E:02A1 version 0100 usage 0001:0005 product "Controller (Xbox 360 Wireless Receiver for Windows)" bus USB IG_
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:hid 045E:02A1 version 0000 usage 0001:0005 product "Controller (Xbox 360 Wireless Receiver for Windows)" bus USB IG_
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:xinput type 1 subtype 1 wireless 045E:0000 revision 0110
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:xinput type 1 subtype 1 wireless 045E:0000 revision 0005
+  hid 045E:02A1 version 0000 usage 0001:0005 product "Controller (Xbox 360 Wireless Receiver for Windows)" bus USB IG_
+  # Windows gives the pad behind the Xbox 360 wireless receiver no product ID of its own, so XInput reports 045E:0000 for it.
+  xinput type 1 subtype 1 wireless 045E:0000 revision 0005
   # Windows gives the pad behind the Xbox 360 wireless receiver no product ID of its own, so Windows.Gaming.Input reports 045E:0000 for it.
   wgi "Xbox 360 Wireless Receiver for Windows" 045E:0000 wireless gamepad yes buttons 14 axes 6 switches 0
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  umdf2:sdl "Xbox 360 Wireless Controller" 045E:02A1 version 0110 bus USB driver x type 1 gamepad xbox360/xbox360 connection unknown
-  # On USB/IP Windows' own xusb22 drives the pad and makes its HID device, as for a real pad: HID version 0000, the revision of the pad's own descriptor, and xusb22.inf's name. On UMDF2 the XUSB companion answers XInput and the HID device is HIDMaestro's own.
-  usbip:sdl "Xbox 360 Wireless Controller" 045E:02A1 version 0005 bus USB driver x type 1 gamepad xbox360/xbox360 connection unknown
+  sdl "Xbox 360 Wireless Controller" 045E:02A1 version 0005 bus USB driver x type 1 gamepad xbox360/xbox360 connection unknown
   chrome wgi: Xbox 360 Wireless Receiver for Windows (STANDARD GAMEPAD)
 
 xbox-adaptive
