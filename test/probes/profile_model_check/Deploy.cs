@@ -806,34 +806,38 @@ internal static class Deploy
         c.Check("HMDriverVersionProblem names only the two start cases",
                 Enum.GetNames(typeof(HMDriverVersionProblem)).OrderBy(x => x, StringComparer.Ordinal).SequenceEqual(new[] { "ProtocolNotServed", "ValueNotRead" }),
                 string.Join(", ", Enum.GetNames(typeof(HMDriverVersionProblem))));
-        c.Run("a value the driver could not read: Problem ValueNotRead, Blockers the create's own device, and no older-driver advice", () =>
+        c.Run("a value the driver could not read: Problem ValueNotRead, and Blockers the create's own device", () =>
         {
             var error = With(_ => (true, HasProblem, 10u), _ => null, _ => (4, 4, new Version(2, 0, 0), 1), () => DeviceOrchestrator.StartError(Node, 3));
-            return (error is HMDriverVersionException v && Problem(v) == "ValueNotRead" && v.Blockers.SequenceEqual(new[] { Node })
-                    && !v.Message.Contains("older", StringComparison.Ordinal), $"{(error is HMDriverVersionException x ? Problem(x) : error.GetType().Name)}: {error.Message}");
+            return (error is HMDriverVersionException v && Problem(v) == "ValueNotRead" && v.Blockers.SequenceEqual(new[] { Node }), $"{(error is HMDriverVersionException x ? Problem(x) : error.GetType().Name)}: {error.Message}");
         });
-        // InstallDriver advice only where it would replace the driver. At
-        // b92e3d0c a value a newer driver, or one of this release, could
-        // not read always asked for InstallDriver, which keeps both.
+        // The advice to create the controller again only where that changes
+        // the driver: on one older than this SDK's, which a program on an
+        // older release set up. The next create marks the record for a new
+        // install (DriverDeploy.RefreshRecord). InstallDriver installs
+        // nothing for a record, so no text names it. At b92e3d0c each of the
+        // three did.
+        const string again = "Create the controller again";
+        static bool NamesInstallDriver(Exception e) => e.Message.Contains("InstallDriver", StringComparison.Ordinal);
         foreach (var (name, version, wantAdvice) in new[] { ("a newer 3.0.0", new Version(3, 0, 0), false), ("this release's", new Version(2, 0, 0), false), ("an older release's", new Version(1, 99, 0), true) })
-            c.Run($"a value {name} driver could not read: the message {(wantAdvice ? "asks" : "does not ask")} for InstallDriver", () =>
+            c.Run($"a value {name} driver could not read: the message {(wantAdvice ? "asks" : "does not ask")} for another create", () =>
             {
                 // This SDK's driver is the fake machine's, 2.0.0.
                 var error = On(new FakeMachine(), () =>
                     With(_ => (true, HasProblem, 10u), _ => null, _ => (4, 4, version, 1), () => DeviceOrchestrator.StartError(Node, 3)));
-                bool asks = error.Message.Contains("InstallDriver", StringComparison.Ordinal);
-                return (asks == wantAdvice && (wantAdvice || version.Major < 3 || error.Message.Contains("SDK of its release", StringComparison.Ordinal)), error.Message);
+                bool asks = error.Message.Contains(again, StringComparison.Ordinal);
+                return (asks == wantAdvice && !NamesInstallDriver(error) && (wantAdvice || version.Major < 3 || error.Message.Contains("SDK of its release", StringComparison.Ordinal)), error.Message);
             });
-        c.Run("a newer driver that dropped protocol 4: Problem ProtocolNotServed, and the message does not ask for InstallDriver", () =>
+        c.Run("a newer driver that dropped protocol 4: Problem ProtocolNotServed, and the message does not ask for another create", () =>
         {
             var e = Half(5, 5, new Version(3, 0, 0));
-            return (e is HMDriverVersionException v && Problem(v) == "ProtocolNotServed" && !v.Message.Contains("InstallDriver", StringComparison.Ordinal),
+            return (e is HMDriverVersionException v && Problem(v) == "ProtocolNotServed" && !v.Message.Contains(again, StringComparison.Ordinal) && !NamesInstallDriver(v),
                     e == null ? "passed" : $"{e.Message}");
         });
-        c.Run("an older driver that serves protocols 2 to 3: Problem ProtocolNotServed, and the message asks for InstallDriver, which installs this SDK's whoever runs on that one", () =>
+        c.Run("an older driver that serves protocols 2 to 3: Problem ProtocolNotServed, and the message asks for another create", () =>
         {
             var e = Half(2, 3, new Version(1, 13, 0));
-            return (e is HMDriverVersionException v && Problem(v) == "ProtocolNotServed" && v.Message.Contains("InstallDriver", StringComparison.Ordinal),
+            return (e is HMDriverVersionException v && Problem(v) == "ProtocolNotServed" && v.Message.Contains(again, StringComparison.Ordinal) && !NamesInstallDriver(v),
                     e == null ? "passed" : $"{e.Message}");
         });
     }
