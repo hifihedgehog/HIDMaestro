@@ -19,8 +19,8 @@ namespace HIDMaestro;
 /// streams it to whatever is recording, silence when the buffer runs
 /// dry).</para>
 ///
-/// <para>FramesReceived fires on the audio pump, which paces the stream,
-/// so its handlers must be quick, the same contract as
+/// <para>FramesSubmitted and FramesReceived fire on the audio pump, which
+/// paces the stream, so their handlers must be quick, the same contract as
 /// <see cref="HMController.OutputReceived"/>. ControlChanged and both
 /// StreamingChanged events fire on the device's audio event thread, in the
 /// order the host made the changes. Handlers must be thread-safe.</para></summary>
@@ -146,6 +146,45 @@ public sealed class HMAudioOutput
     /// dropped, and the host's transfer still completes.</summary>
     public event Action<HMAudioOutput, ReadOnlyMemory<byte>>? FramesReceived;
 
+    /// <summary>The PCM of <see cref="FramesReceived"/>, handed over when
+    /// the host's transfer arrives and not when its window ends. A program
+    /// that plays the stream on another device gets it that much earlier.
+    /// Raised once for each transfer, in the order the transfers arrive, and
+    /// always before FramesReceived carries the same bytes. The host sends
+    /// transfers ahead of time and in its own rhythm, so this event is not
+    /// paced as FramesReceived is. A transfer that the host takes back
+    /// afterward raises nothing more, and FramesReceived never carries it.
+    /// The memory is only valid for the duration of the callback. Copy it to
+    /// keep it. Raised on the audio pump thread. An exception a handler
+    /// throws is caught and dropped, and the host's transfer still
+    /// completes.</summary>
+    public event Action<HMAudioOutput, ReadOnlyMemory<byte>>? FramesSubmitted
+    {
+        add
+        {
+            lock (_submittedLock)
+            {
+                bool first = _framesSubmitted == null;
+                _framesSubmitted += value;
+                // The engine wakes its pump for arrivals only while somebody
+                // subscribes.
+                if (first && _framesSubmitted != null) _engine.OutSubmitted += RaiseSubmitted;
+            }
+        }
+        remove
+        {
+            lock (_submittedLock)
+            {
+                if (_framesSubmitted == null) return;
+                _framesSubmitted -= value;
+                if (_framesSubmitted == null) _engine.OutSubmitted -= RaiseSubmitted;
+            }
+        }
+    }
+
+    private readonly object _submittedLock = new();
+    private Action<HMAudioOutput, ReadOnlyMemory<byte>>? _framesSubmitted;
+
     /// <summary>Raised when the host opens or parks the stream. Where the
     /// transport never forwards SET_INTERFACE, the close is raised within
     /// about half a second of the last isochronous transfer. Raised on the
@@ -177,6 +216,8 @@ public sealed class HMAudioOutput
     }
 
     internal void RaiseFrames(ReadOnlyMemory<byte> pcm) => EventRaise.Each(FramesReceived, this, pcm, nameof(FramesReceived));
+
+    private void RaiseSubmitted(ReadOnlyMemory<byte> pcm) => EventRaise.Each(_framesSubmitted, this, pcm, nameof(FramesSubmitted));
 
     internal void SetStreaming(bool streaming)
     {

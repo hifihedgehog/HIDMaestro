@@ -158,6 +158,7 @@ internal static partial class Program
         }
         if (!args.Contains("teardown")) ProtocolInputGetReport(ctx, server);
         if (!args.Contains("teardown")) LongIsoUrbs(ctx, server);
+        if (!args.Contains("teardown")) Arrivals(ctx, server);
         Teardown(ctx, server);
         if (!args.Contains("teardown")) DisposeWakesPump(ctx);
 

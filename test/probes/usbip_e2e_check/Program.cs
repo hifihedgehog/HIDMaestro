@@ -14,7 +14,9 @@
 //   4. The Sony feature stub serves HidD_GetFeature(0x05) through the
 //      real stack.
 //   5. Audio out: WASAPI renders a tone to the endpoint and the SDK's
-//      UsbAudio.Output delivers the PCM windows (speaker/haptic lanes).
+//      UsbAudio.Output delivers the PCM windows (speaker/haptic lanes), each
+//      transfer at its arrival (FramesSubmitted) and again at its end
+//      (FramesReceived).
 //   6. Microphone: the SDK's feed is captured by WASAPI as live audio. A
 //      silent capture is a skip only when, in one window with a tone on the
 //      composite's speaker, a loopback of that speaker is silent while the
@@ -401,6 +403,9 @@ internal static partial class Program
                           new[] { "speakerLeft", "speakerRight", "hapticLeft", "hapticRight" }));
             }
 
+            Console.WriteLine("\n-- The host's transfers at their arrival and at their end --");
+            if (render != null) ArrivalsAndEnds(render, c);
+
             // ── The speaker's drain cadence (issue #76) ─────────────────
             Console.WriteLine("\n-- Speaker drain cadence --");
             if (render != null)
@@ -521,6 +526,76 @@ internal static partial class Program
                 Check("mic stream open observed", micStreamed);
             }
         }
+    }
+
+    /// <summary>A tone played to <paramref name="render"/> and heard on both
+    /// events of <paramref name="c"/>'s speaker stream. FramesSubmitted
+    /// carries each transfer as it comes and FramesReceived the same bytes at
+    /// the end of its window, so the two also tell how many transfers Windows'
+    /// audio driver keeps waiting, and how long each is.</summary>
+    static void ArrivalsAndEnds(MMDevice render, HMController c)
+    {
+        const int Enough = 60;
+        var output = c.UsbAudio!.Output;
+        var log = new List<(bool Arrival, long At, byte[] Pcm)>();
+        void Log(bool arrival, ReadOnlyMemory<byte> pcm)
+        {
+            long at = Stopwatch.GetTimestamp();
+            lock (log) log.Add((arrival, at, pcm.ToArray()));
+        }
+        void Arrival(HMAudioOutput _, ReadOnlyMemory<byte> pcm) => Log(true, pcm);
+        void End(HMAudioOutput _, ReadOnlyMemory<byte> pcm) => Log(false, pcm);
+        int Ends() { lock (log) return log.Count(e => !e.Arrival); }
+        output.FramesSubmitted += Arrival;
+        output.FramesReceived += End;
+        try
+        {
+            using var wo = new WasapiOut(render, AudioClientShareMode.Shared, true, 50);
+            wo.Init(new SignalGenerator(48000, 2) { Type = SignalGeneratorType.Sin, Frequency = 440, Gain = 0.5 });
+            wo.Play();
+            var played = Stopwatch.StartNew();
+            while (played.ElapsedMilliseconds < 10_000 && Ends() < Enough) Thread.Sleep(10);
+            wo.Stop();
+        }
+        finally
+        {
+            output.FramesSubmitted -= Arrival;
+            output.FramesReceived -= End;
+        }
+
+        // The transfers wait in the order they came, so each end is that of
+        // the oldest one waiting.
+        var waiting = new Queue<(long At, byte[] Pcm)>();
+        var leads = new List<double>();
+        var depths = new List<int>();
+        var lengths = new List<int>();
+        int unannounced = 0, different = 0;
+        lock (log)
+            foreach (var e in log.SkipWhile(e => !e.Arrival))
+            {
+                if (e.Arrival)
+                {
+                    waiting.Enqueue((e.At, e.Pcm));
+                    depths.Add(waiting.Count);
+                    lengths.Add(e.Pcm.Length);
+                }
+                else if (waiting.TryDequeue(out var came))
+                {
+                    if (!came.Pcm.AsSpan().SequenceEqual(e.Pcm)) different++;
+                    leads.Add((e.At - came.At) * 1000.0 / Stopwatch.Frequency);
+                }
+                else unannounced++;
+            }
+        leads.Sort();
+        static string Counts(IEnumerable<int> values) =>
+            string.Join(", ", values.GroupBy(v => v).OrderByDescending(g => g.Count()).Select(g => $"{g.Key} x{g.Count()}"));
+        int perMs = output.Channels * (output.BitsPerSample / 8) * output.SampleRateHz / 1000;
+        Check("FramesSubmitted carries each of the host's transfers before FramesReceived carries the same bytes",
+              leads.Count >= Enough / 2 && unannounced == 0 && different == 0,
+              $"{leads.Count} transfers, {unannounced} not raised at their arrival, {different} with other bytes");
+        if (leads.Count > 0)
+            Console.WriteLine($"  [note] milliseconds per transfer: {Counts(lengths.Select(l => l / perMs))}. Waiting as one arrives, itself included: " +
+                              $"{Counts(depths)}. From arrival to end: {leads[leads.Count / 2]:F1} ms at the median, {leads[0]:F1} to {leads[^1]:F1}");
     }
 
     /// <summary>A 440 Hz tone played to <paramref name="render"/> for about

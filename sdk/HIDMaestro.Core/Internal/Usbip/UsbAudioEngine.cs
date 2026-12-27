@@ -52,6 +52,7 @@ internal sealed partial class UsbAudioEngine : IDisposable
         public UsbipServer.Connection? Import; // the connection the URB came on, which its answer goes to
         public bool Unlinked;           // an unlink came while the pump completed it
         public uint UnlinkSeqnum;       // that unlink's seqnum
+        public bool Announced;          // OUT only: OutSubmitted has carried it, or had no subscriber at its end
     }
 
     private readonly object _lock = new();
@@ -140,6 +141,17 @@ internal sealed partial class UsbAudioEngine : IDisposable
     /// with the interleaved PCM the host sent for that window. The memory
     /// is only valid for the duration of the callback.</summary>
     public event Action<ReadOnlyMemory<byte>>? OutFrames;
+
+    /// <summary>Raised on the pacing thread once for each OUT URB, at its
+    /// arrival and before <see cref="OutFrames"/> carries the same PCM at
+    /// the end of its window, in the order the URBs came. The memory is
+    /// only valid for the duration of the callback. An URB the host takes
+    /// back afterward is not reported a second time. Only while somebody
+    /// subscribes does a submit wake the pump for it.</summary>
+    public event Action<ReadOnlyMemory<byte>>? OutSubmitted;
+
+    // The PCM of the URB OutSubmitted carries, the pump's alone.
+    private byte[] _arrived = Array.Empty<byte>();
 
     /// <summary>Raised when the host selects an alternate setting on a
     /// streaming interface: (interfaceNumber, altSetting). Raised on the
@@ -300,6 +312,7 @@ internal sealed partial class UsbAudioEngine : IDisposable
         urb.OutLength = outLength;
         urb.Import = null;
         urb.Unlinked = false;
+        urb.Announced = false;
         return urb;
     }
 
@@ -344,8 +357,9 @@ internal sealed partial class UsbAudioEngine : IDisposable
             }
             // The pump wakes for an URB due before the tick it waits for, or
             // when it is parked. A later one it finds at that tick's pass,
-            // which scans the whole list.
-            if (urb.DueTick < _armedDue) _wake.Set();
+            // which scans the whole list. A subscriber to OutSubmitted hears
+            // of an OUT URB at once.
+            if (urb.DueTick < _armedDue || (!urb.IsIn && OutSubmitted != null)) _wake.Set();
         }
     }
 
@@ -770,6 +784,7 @@ internal sealed partial class UsbAudioEngine : IDisposable
             failures.NextPass();
             long nextDue = long.MaxValue;
             completedThisTick.Clear();
+            if (OutSubmitted != null) RaiseArrivals();
             long now = Stopwatch.GetTimestamp();
 
             if (now >= _nextInferCheck)
@@ -860,6 +875,34 @@ internal sealed partial class UsbAudioEngine : IDisposable
 
     private const uint WAIT_FAILED = 0xFFFFFFFF;
 
+    /// <summary>Raises <see cref="OutSubmitted"/> for each OUT URB that came
+    /// since the last pass. Its PCM is copied under the lock first, because
+    /// an unlink can take the URB back, and the next submit fill it again,
+    /// while the handler runs.</summary>
+    private void RaiseArrivals()
+    {
+        while (!_stop)
+        {
+            int length = 0;
+            lock (_lock)
+            {
+                // In submit order, both directions mixed.
+                foreach (var p in _pending)
+                {
+                    if (p.IsIn || p.Announced) continue;
+                    p.Announced = true;
+                    if (p.OutLength == 0) continue;
+                    length = p.OutLength;
+                    if (_arrived.Length < length) _arrived = new byte[length];
+                    p.OutPayload.AsSpan(0, length).CopyTo(_arrived);
+                    break;
+                }
+            }
+            if (length == 0) return;
+            OutSubmitted?.Invoke(new ReadOnlyMemory<byte>(_arrived, 0, length));
+        }
+    }
+
     private void CompleteIso(PendingIso p)
     {
         if (p.IsIn)
@@ -891,7 +934,17 @@ internal sealed partial class UsbAudioEngine : IDisposable
         else
         {
             if (p.OutLength > 0)
-                OutFrames?.Invoke(new ReadOnlyMemory<byte>(p.OutPayload, 0, p.OutLength));
+            {
+                var pcm = new ReadOnlyMemory<byte>(p.OutPayload, 0, p.OutLength);
+                // One that came after the pass looked for arrivals and was
+                // due at once: its arrival is raised here, ahead of its end.
+                if (!p.Announced)
+                {
+                    p.Announced = true;
+                    OutSubmitted?.Invoke(pcm);
+                }
+                OutFrames?.Invoke(pcm);
+            }
             _complete(p, ReadOnlySpan<byte>.Empty, 0);
         }
         // Sent, and no list holds it: the URB goes back for the next submit,
