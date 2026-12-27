@@ -158,7 +158,7 @@ A second lock was the other way to keep the order: the thread that took a report
 
 ## The acknowledgement event
 
-`HMController` waits on `Global\HIDMaestroInputAckEvent<N>` only to deliver every report of a keyboard or mouse (`DeliversEveryReport`) and for a protocol host's replies (`ProtocolHost`). At create the SDK writes `Controller<N>\AckSignal`, 0 when neither applies (`DeviceOrchestrator.WaitsOnDelivery`). The driver reads it at add, under the contract, and with 0 stores `DeliveredSeqNo` on every delivery as before and skips only the `SetEvent`. A value it cannot read, or none, which is every program before 2.1.0, and it signals every delivery.
+`HMController` waits on `Global\HIDMaestroInputAckEvent<N>` only to deliver every report of a keyboard or mouse (`DeliversEveryReport`), for a protocol host's replies (`ProtocolHost`) and, since 2.4.4, for the Guide report of `xbox-one-s-bt` and `xbox-one-s-bt-full` (`GuideInItsOwnReport`). At create the SDK writes `Controller<N>\AckSignal`, 0 when none applies (`DeviceOrchestrator.WaitsOnDelivery`). The driver reads it at add, under the contract, and with 0 stores `DeliveredSeqNo` on every delivery as before and skips only the `SetEvent`. A value it cannot read, or none, which is every program before 2.1.0, and it signals every delivery.
 
 ## The locks
 
