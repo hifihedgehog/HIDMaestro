@@ -244,7 +244,7 @@ internal static class RivalScan
         })
             check($"rival: IsRootParentEnumerator({e}) is {want}", PresentationPlan.IsRootParentEnumerator(e) == want, "");
 
-        // And SWD parents: an xinputhid pad's, and a mouse's (issue #81),
+        // And SWD parents: an xinputhid pad's, and a plain device's,
         // VID_vvvv&PID_pppp or its Bluetooth segment.
         foreach (var (e, want) in new[]
         {

@@ -84,6 +84,7 @@ internal static class OrphanOwnership
               Ours("1&2d595ca7&1499&0000", @"HTREE\ROOT\0"), "");
         check("orphans: a child whose parent record is gone is ours by an owner record's token",
               Ours($"{claimed.ParentIdPrefix}&0000", @"ROOT\HIDCLASS\" + claimed.Token)
+              && Ours($"{claimed.ParentIdPrefix}&0000", @"SWD\VID_054C&PID_0CE6\" + claimed.Token)
               && Ours($"{claimed.ParentIdPrefix}&0001", null), "");
         check("orphans: a child of a removed index-default parent is ours by that index's prefix",
               Ours($"{DeviceIdentity.ForIndex(3).ParentIdPrefix}&0000", @"HTREE\ROOT\0")
@@ -105,21 +106,24 @@ internal static class OrphanOwnership
         // phase comes after. A keyed controller, as PadForge creates with
         // its own keys, has no owner record once its program is gone, so
         // its phantom child is known only by the prefix its parent record
-        // held. The prefixes are taken before the records go.
+        // held. The prefixes are taken before the records go. A plain pad's
+        // record is under SWD, and up to 2.4.3 was under ROOT\HIDClass.
         var pad1 = DeviceIdentity.ForKey("padforge:slot0:xbox-elite-v2", 0);
         var pad2 = DeviceIdentity.ForKey("padforge:slot1:dualsense", 0);
+        var pad3 = DeviceIdentity.ForKey("padforge:slot2:dualsense", 0);
         var sweep = new Tree();
         sweep.Records[$@"SWD\HIDMAESTRO_VID_045E_PID_0B00&IG_00\{pad1.Token}"] = (true, pad1.ParentIdPrefix);
-        sweep.Records[$@"ROOT\HIDClass\{pad2.Token}"] = (true, pad2.ParentIdPrefix);
+        sweep.Records[$@"SWD\VID_054C&PID_0CE6\{pad2.Token}"] = (true, pad2.ParentIdPrefix);
+        sweep.Records[$@"ROOT\HIDClass\{pad3.Token}"] = (true, pad3.ParentIdPrefix);
         var before = DeviceOrchestrator.OwnedPrefixes(sweep);
         sweep.Records.Clear();
         var after = DeviceOrchestrator.OwnedPrefixes(sweep);
         bool Phantom(DeviceIdentity d, HashSet<string> p) =>
             DeviceOrchestrator.OrphanChildIsOurs($"{d.ParentIdPrefix}&0000", @"HTREE\ROOT\0", sweep, p);
         check("orphans: keyed phantom children are removed with the prefixes taken before the records go",
-              Phantom(pad1, before) && Phantom(pad2, before), "");
+              Phantom(pad1, before) && Phantom(pad2, before) && Phantom(pad3, before), "");
         check("orphans: taken after the records go, the same prefixes would leave them",
-              !Phantom(pad1, after) && !Phantom(pad2, after), "");
+              !Phantom(pad1, after) && !Phantom(pad2, after) && !Phantom(pad3, after), "");
         string? source = SourceOf(Path.Combine("sdk", "HIDMaestro.Core", "Internal", "DeviceOrchestrator.cs"));
         if (source == null)
         {

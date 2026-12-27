@@ -83,6 +83,7 @@ internal static class Program
     static readonly string[] DriverHwids =
     {
         @"root\hidmaestro",
+        @"root\hidmaestroxinputbus",
         @"root\vid_045e&pid_028e&xi_00",
         @"root\vid_045e&pid_0291&xi_00",
         @"root\vid_045e&pid_0719&xi_00",
@@ -113,7 +114,7 @@ internal static class Program
                 Check($"{arch}: hidmaestro_xusb.cat holds HMXInput.dll and hidmaestro_xusb.inf",
                       plan.Count > 1 && Names(plan[1]).SequenceEqual(new[] { "hidmaestro_xusb.inf", "hmxinput.dll" }),
                       plan.Count > 1 ? string.Join(", ", Names(plan[1])) : "");
-                Check($"{arch}: both carry the five hardware IDs of both INFs, in order",
+                Check($"{arch}: both carry the six hardware IDs of both INFs, in order",
                       plan.All(p => p.HardwareIds.SequenceEqual(DriverHwids)),
                       plan.Count > 0 ? string.Join(" | ", plan[0].HardwareIds) : "");
                 string os = arch == Architecture.Arm64 ? "_v100_ARM64_RS3" : "_v100_X64";

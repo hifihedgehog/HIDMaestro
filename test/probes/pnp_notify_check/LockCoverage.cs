@@ -79,6 +79,8 @@ internal static class LockCoverage
         ("CM_Set_DevNode_PropertyW(", "NameHidDevice", "naming writes"),
         ("CM_Set_DevNode_PropertyW(", "FixHidChildNames", "naming writes"),
         ("CM_Set_DevNode_PropertyW(", "ApplyFriendlyNameForController", "naming writes"),
+        // A Bluetooth LE device's address and maker, on its own node.
+        ("CM_Set_DevNode_PropertyW(", "SetString", "naming writes"),
         // RestartDevice's disable and enable.
         ("CM_Disable_DevNode(", "RestartDevice", "RestartDevice's CM_Disable_DevNode and CM_Enable_DevNode"),
         ("CM_Enable_DevNode(", "RestartDevice", "RestartDevice's CM_Disable_DevNode and CM_Enable_DevNode"),
@@ -133,6 +135,8 @@ internal static class LockCoverage
         (".SetValue(\"ControllerIndex\"", "CreateDeviceNode", "ControllerIndex"),
         ("CreateSubKey(dpPath)", "CreateSoftwareParent", "ControllerIndex"),
         (".SetValue(\"ControllerIndex\"", "CreateSoftwareParent", "ControllerIndex"),
+        ("{result.InstanceId}\\Device Parameters\")", "CreateGipParent", "ControllerIndex"),
+        (".SetValue(\"ControllerIndex\"", "CreateGipParent", "ControllerIndex"),
         ("CreateSubKey(dpPath)", "CreateXusbCompanion", "ControllerIndex"),
         (".SetValue(\"ControllerIndex\"", "CreateXusbCompanion", "ControllerIndex"),
         ("CreateSubKey(dpPath)", "SetupControllerCore", "ControllerIndex"),
@@ -140,6 +144,10 @@ internal static class LockCoverage
         // The HID parent's UpperFilters, on the controller's own devnode.
         ("writable: true", "SetHidParentUpperFilterXinputhid", "UpperFilters"),
         (".SetValue(\"UpperFilters\"", "SetHidParentUpperFilterXinputhid", "UpperFilters"),
+        // The filter an older program wrote on a plain device's record, taken
+        // off inside the registration's hold.
+        ("writable: true", "CreateSoftwareParent", "UpperFilters"),
+        ("DeleteValue(\"UpperFilters\"", "CreateSoftwareParent", "UpperFilters"),
         // The Everything cleanup's Device Parameters deletes.
         ("\"reg.exe\"", "DeleteDeviceParametersOf", "Device Parameters"),
         // The interface-class key the cleanup's deletes go through, each
