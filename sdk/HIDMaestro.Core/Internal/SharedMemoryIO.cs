@@ -1202,6 +1202,23 @@ internal static partial class SharedMemoryIO
         }
     }
 
+    /// <summary>Whether hmswd.exe lets go of what a USB/IP device holds if
+    /// this process ends (<see cref="Usbip.UsbipReleaseHelper"/>), where the
+    /// driver says it for its own devices. Checked by
+    /// <paramref name="generation"/> as
+    /// <see cref="StoreDeviceDelivered"/> is.</summary>
+    internal static unsafe void AnnounceDeviceRelease(int controllerIndex, long generation, bool watched)
+    {
+        lock (s_inputViews)
+        {
+            if (!s_inputAckViews.TryGetValue(controllerIndex, out IntPtr v) || v == IntPtr.Zero) return;
+            if (!s_inputAckGenerations.TryGetValue(controllerIndex, out long current) || current != generation) return;
+            ref int caps = ref *(int*)(v + INPUT_ACK_OFFSET_CAPS);
+            if (watched) Interlocked.Or(ref caps, INPUT_ACK_CAP_RELEASE);
+            else Interlocked.And(ref caps, ~INPUT_ACK_CAP_RELEASE);
+        }
+    }
+
     /// <summary>A USB/IP device's delivery of the frame written with
     /// <paramref name="seqNo"/>, as driver.c AckInputDeliveredLocked stores
     /// it, and the event set when a thread of this SDK waits on it

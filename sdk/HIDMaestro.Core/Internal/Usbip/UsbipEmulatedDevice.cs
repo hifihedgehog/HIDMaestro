@@ -367,6 +367,23 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
     // driver keeps one frame for a read (driver.c ProcessSharedInput).
     private readonly bool _deliverEvery;
 
+    // For a keyboard, a mouse, a touch device or a pen: what hmswd.exe needs
+    // to let go of the device's keys and buttons when this process ends
+    // without disposing it (UsbipReleaseHelper). Null for every other device,
+    // and when there is no slot for it.
+    private readonly UsbipReleaseHelper.Slot? _release;
+
+    /// <summary>The device's part of the release on exit, or
+    /// null.</summary>
+    internal UsbipReleaseHelper.Slot? Release => _release;
+
+    /// <summary>Wait until hmswd.exe holds the device's connection, or could
+    /// not take it, so <see cref="HMController.ReleasesOnConsumerExit"/>
+    /// reads its value when the create returns.</summary>
+    internal void AwaitRelease() => _release?.AwaitArmed(TimeoutScale.Apply(7000));
+
+    private void ReleaseWatched(bool watched) => SharedMemoryIO.AnnounceDeviceRelease(_index, _ackGeneration, watched);
+
     /// <summary>The interrupt-IN endpoint on the primary HID interface, or
     /// on the report interface of a device with none
     /// (<see cref="UsbDescriptorSet.HasHidInterface"/>): the one the input
@@ -406,6 +423,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
     {
         PendingFor(epAddr).Enqueue(seqnum);
         _parkedInLength[seqnum] = Math.Max(0, transferLength);
+        if (epAddr == _primaryInEndpoint) _release?.Park(seqnum, Math.Max(0, transferLength));
     }
 
     /// <summary>How much of a <paramref name="length"/>-byte answer the
@@ -630,6 +648,11 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
             if (presentation.HasIsochronous)
                 Audio = new UsbAudioEngine(profile, CompleteIsoOnWire, AnswerIsoUnlink);
             _ackGeneration = SharedMemoryIO.AnnounceDeviceDelivery(index);
+            // A declared protocol that parks reads of its own answers them
+            // on its own clock, and none of the catalog's keyboards or mice
+            // declares one.
+            if (_deliverEvery && _primaryInEndpoint != 0 && _engine is not { Protocol.InputEndpoint: > 0 })
+                _release = UsbipReleaseHelper.Rent(_primaryInEndpoint);
 
             var input = new Thread(InputPumpLoop)
             {
@@ -690,6 +713,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
         // Set before the import's reply goes out, on the reader that then
         // serves the import's requests.
         _loggedSetups = DeviceOrchestrator.DiagEnabled ? new HashSet<ulong>() : null;
+        _release?.Take(connection, ReleaseWatched);
         return true;
     }
 
@@ -715,6 +739,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
             ClearFrameQueue();
             _ackPending = false;
         }
+        _release?.Drop(connection, ReleaseWatched);
         ResetLayoutState();
         ResetProtocolState();
         // Cleared and released under one lock, so neither the next
@@ -904,7 +929,12 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                         _frameQueue.Enqueue(new QueuedFrame(buffer, length, _lastSharedSeqNo));
                     }
                 }
-                if (answer) SendHeld(conn, seq, 0, send, report[..send]);
+                if (answer)
+                {
+                    _release?.Answering(seq);
+                    SendHeld(conn, seq, 0, send, report[..send]);
+                    _release?.Unpark(seq);
+                }
                 // The Guide report queued behind this layout report goes to
                 // the other read Windows keeps parked.
                 if (followed) DeliverMessages(_primaryInEndpoint);
@@ -1313,6 +1343,9 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                 uint delivered = 0;
                 bool ack = false;
                 bool followed = false;
+                // Noted before it is answered, so the read is known if this
+                // process ends in between.
+                bool noted = _release != null && epAddr == _primaryInEndpoint;
                 lock (_hidLock)
                 {
                     // The host's next read on the endpoint: the report the
@@ -1339,6 +1372,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                     }
                     else if (epAddr == _primaryInEndpoint && _frameQueue.Count > 0)
                     {
+                        if (noted) _release!.Park(cmd.Seqnum, Math.Max(0, cmd.TransferBufferLength));
                         frame = _frameQueue.Dequeue();
                         NoteCarriedLocked(frame.Seq);
                         followed = FollowWithGuideLocked();
@@ -1360,7 +1394,9 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                     // The buffer is this thread's until it goes back, and the
                     // read takes no more of it than its URB asked for.
                     int send = Math.Min(frame.Length, Math.Max(0, cmd.TransferBufferLength));
+                    if (noted) _release!.Answering(cmd.Seqnum);
                     SendHeld(conn, cmd.Seqnum, 0, send, frame.Buffer.AsSpan(0, send));
+                    if (noted) _release!.Unpark(cmd.Seqnum);
                     lock (_hidLock) _spareFrames.Push(frame.Buffer);
                     // As after a layout report the input pump sends.
                     if (followed) DeliverMessages(_primaryInEndpoint);
@@ -1468,6 +1504,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                         else removed = true;
                     }
                     _parkedInLength.Remove(victimSeqnum);
+                    if (removed) _release?.Unpark(victimSeqnum);
                     foreach (var s in keep) holder.Enqueue(s);
                 }
                 if (_parkedBulkLength.Remove(victimSeqnum)) _bulkReadsCanceled++;
@@ -2021,6 +2058,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
         Audio?.Clear();
         lock (_hidLock)
         {
+            _release?.ClearReads();
             foreach (var q in _pendingInterruptIn.Values) q.Clear();
             _parkedInLength.Clear();
             ClearFrameQueue();
@@ -2186,6 +2224,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
             // the audio engine stops.
             if (!_inputWakeClosed && _inputWaitEvent != IntPtr.Zero) SetEvent(_inputWaitEvent);
         }
+        _release?.Return();
         Audio?.Dispose();
         if (_inputThread is { } input)
             try { input.Join(joinMs); } catch { }

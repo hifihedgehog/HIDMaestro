@@ -32,6 +32,14 @@
  *   pnputil /remove-device /force and DIF_REMOVE both silently no-op on
  *   FAILEDINSTALL-state SWD phantoms, which is why this helper exists.
  *
+ *   hmswd.exe release <section> <changed> <ready> <program> <epoch>
+ *       Four handles the program let this process inherit, in hex, and
+ *       the number of this helper among the program's. Lets go
+ *       of the keys and buttons a program's USB/IP keyboards, mice, touch
+ *       devices and pens hold when the program ends without disposing them
+ *       (see "Release on exit" below). Starts itself again as release-wait
+ *       with the same handles and exits.
+ *
  * Steps: create and remove print each step they reach to stdout, one
  * line each, flushed at once, so the SDK can tell how far a run it waits
  * for has got. "STEP STARTED" comes before SwDeviceCreate, "STEP CREATED"
@@ -58,8 +66,12 @@
  *       for a create only after its creation callback
  */
 #define INITGUID
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
 #include <windows.h>
+#include <objbase.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <wchar.h>
 #include <initguid.h>
 #include <swdevice.h>
@@ -67,6 +79,7 @@
 #pragma comment(lib, "cfgmgr32.lib")
 #include <newdev.h>
 #pragma comment(lib, "newdev.lib")
+#pragma comment(lib, "ws2_32.lib")
 
 static HANDLE  g_done;
 static HRESULT g_cb_hr = E_FAIL;
@@ -126,6 +139,368 @@ static int parse_guid(const wchar_t *s, GUID *out)
     return 1;
 }
 
+/* ── Release on exit ──────────────────────────────────────────────────
+ *
+ * On USB/IP a device lives in the program that made it. When the program
+ * ends, Windows closes the device's connection and the host controller
+ * unplugs it, and a key it held stays down in Windows. This process holds a
+ * second descriptor of each connection (WSADuplicateSocketW: the connection
+ * "remains open until the last descriptor is closed", Learn), so the device
+ * outlives the program for as long as it takes to let go: it answers the
+ * reads the host still has out with the release reports the program kept,
+ * waits until the host has taken them, and closes the connection.
+ *
+ * It is no child of the program by then. The SDK starts "release", which
+ * starts "release-wait" and exits, so ending the program with everything it
+ * started does not end this process first.
+ *
+ * The section is the program's, one for all of its devices, and its layout
+ * is UsbipReleaseHelper.cs's: the head, then a slot for each device.
+ */
+#define HOLD_MAGIC       0x484D5248
+#define HOLD_SLOTS       32
+#define HOLD_SLOT_AT     4096
+#define HOLD_SLOT_SIZE   0x13000
+#define HOLD_READS       16
+#define HOLD_RELEASE_AT  1024
+#define HOLD_RELEASE_CAP 0x9000
+#define HOLD_FRAME_MAX   1024
+
+typedef struct _HOLD_HEAD {
+    volatile LONG Magic;
+    volatile LONG HelperPid;    /* this process, once it waits */
+    volatile LONG HelperEpoch;  /* its epoch, written after the pid */
+    volatile LONG EndEpoch;     /* the program: helpers up to this one end */
+} HOLD_HEAD;
+
+typedef struct _HOLD_READ {
+    volatile LONG Seq;          /* the read's sequence number, 0 for none */
+    volatile LONG Length;       /* the bytes it asked for, HOLD_ANSWERING added */
+} HOLD_READ;
+
+/* The program was about to answer the read. */
+#define HOLD_ANSWERING   0x80000000u
+
+typedef struct _HOLD_SLOT {
+    volatile LONG Want;         /* the connection the program hands over, 0 none */
+    volatile LONG Have;         /* the one this process holds, -1 when it could not take it */
+    volatile LONG Partial;      /* the program has read a command in part */
+    volatile LONG Endpoint;     /* the number of the endpoint the reports leave on */
+    volatile LONG Side;         /* which of the two release sets counts */
+    LONG Reserved[3];
+    HOLD_READ Reads[HOLD_READS];
+    WSAPROTOCOL_INFOW Socket;   /* WSADuplicateSocketW's, for this process */
+} HOLD_SLOT;
+
+C_ASSERT(FIELD_OFFSET(HOLD_SLOT, Reads) == 32);
+C_ASSERT(FIELD_OFFSET(HOLD_SLOT, Socket) == 160);
+C_ASSERT(sizeof(WSAPROTOCOL_INFOW) == 628);
+C_ASSERT(sizeof(HOLD_SLOT) <= HOLD_RELEASE_AT);
+C_ASSERT(HOLD_RELEASE_AT + 2 * HOLD_RELEASE_CAP <= HOLD_SLOT_SIZE);
+
+typedef struct _HELD {
+    HOLD_SLOT *Slot;
+    SOCKET     Socket;
+    LONG       Number;          /* the connection Socket is of */
+} HELD;
+
+static HELD g_held[HOLD_SLOTS];
+
+/* Take over every connection the program handed over since the last call,
+ * and let go of every one it took back. */
+static void hold_sync(BYTE *view)
+{
+    for (int i = 0; i < HOLD_SLOTS; i++) {
+        HELD *h = &g_held[i];
+        h->Slot = (HOLD_SLOT *)(view + HOLD_SLOT_AT + (SIZE_T)i * HOLD_SLOT_SIZE);
+        LONG want = InterlockedCompareExchange(&h->Slot->Want, 0, 0);
+        if (want == h->Number) continue;
+        if (h->Socket != INVALID_SOCKET) closesocket(h->Socket);
+        h->Socket = INVALID_SOCKET;
+        h->Number = want;
+        if (want != 0) {
+            WSAPROTOCOL_INFOW info;
+            CopyMemory(&info, (const void *)&h->Slot->Socket, sizeof(info));
+            h->Socket = WSASocketW(FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO,
+                                   &info, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+        }
+        InterlockedExchange(&h->Slot->Have, want != 0 && h->Socket == INVALID_SOCKET ? -1 : want);
+    }
+}
+
+static UINT32 get32(const BYTE *b) { return ((UINT32)b[0] << 24) | ((UINT32)b[1] << 16) | ((UINT32)b[2] << 8) | b[3]; }
+static void put32(BYTE *b, UINT32 v) { b[0] = (BYTE)(v >> 24); b[1] = (BYTE)(v >> 16); b[2] = (BYTE)(v >> 8); b[3] = (BYTE)v; }
+
+#define USBIP_HEADER     48
+#define USBIP_SUBMIT     1
+#define USBIP_UNLINK     2
+#define USBIP_EPIPE      (-32)
+#define USBIP_ECONNRESET (-104)
+
+typedef struct _RELEASING {
+    SOCKET Socket;
+    UINT32 Endpoint;
+    UINT32 Seq[64], Length[64]; /* the reads the host has out, oldest first */
+    int    Count;
+    int    Arrived;             /* reads that came since the program ended */
+} RELEASING;
+
+/* 1 with bytes to read, 0 when the time is up, -1 when the connection ended. */
+static int hold_readable(SOCKET s, ULONGLONG until)
+{
+    ULONGLONG now = GetTickCount64();
+    LONG left = now >= until ? 0 : (LONG)min(until - now, 10000);
+    fd_set set;
+    struct timeval t = { left / 1000, (left % 1000) * 1000 };
+    FD_ZERO(&set);
+#pragma warning(suppress: 4127)
+    FD_SET(s, &set);
+    int r = select(0, &set, NULL, NULL, &t);
+    return r == SOCKET_ERROR ? -1 : r > 0 ? 1 : 0;
+}
+
+/* The rest of a command that has begun: 1, or -1 when it does not come. */
+static int hold_read(SOCKET s, BYTE *to, int n)
+{
+    ULONGLONG until = GetTickCount64() + 1000;
+    while (n > 0) {
+        if (hold_readable(s, until) != 1) return -1;
+        int got = recv(s, (char *)to, n, 0);
+        if (got <= 0) return -1;
+        to += got;
+        n -= got;
+    }
+    return 1;
+}
+
+static int hold_send(SOCKET s, const BYTE *from, int n)
+{
+    while (n > 0) {
+        int sent = send(s, (const char *)from, n, 0);
+        if (sent <= 0) return -1;
+        from += sent;
+        n -= sent;
+    }
+    return 1;
+}
+
+/* A reply to a submit or an unlink. A server's reply leaves the device id,
+ * the direction and the endpoint zero (usbip-win2 libdrv/pdu.cpp). */
+static int hold_reply(SOCKET s, UINT32 command, UINT32 seq, INT32 status, int actual, const BYTE *data, int length)
+{
+    BYTE b[USBIP_HEADER + HOLD_FRAME_MAX] = { 0 };
+    put32(b, command + 2);
+    put32(b + 4, seq);
+    put32(b + 20, (UINT32)status);
+    if (command == USBIP_SUBMIT) {
+        put32(b + 24, (UINT32)actual);
+        put32(b + 32, (UINT32)-1);      /* not isochronous */
+    }
+    if (length > 0) CopyMemory(b + USBIP_HEADER, data, length);
+    return hold_send(s, b, USBIP_HEADER + length);
+}
+
+/* One command of the host: 1 when it was read and answered as far as it
+ * needs an answer, 0 when none came in time, -1 when the connection ended or
+ * carries what this process cannot follow. */
+static int hold_command(RELEASING *r, ULONGLONG until)
+{
+    BYTE h[USBIP_HEADER];
+    int state = hold_readable(r->Socket, until);
+    if (state != 1) return state;
+    if (hold_read(r->Socket, h, USBIP_HEADER) != 1) return -1;
+    UINT32 command = get32(h), seq = get32(h + 4), in = get32(h + 12), ep = get32(h + 16);
+    if (in > 1 || ep > 15) return -1;
+    if (command == USBIP_UNLINK) {
+        UINT32 victim = get32(h + 20);
+        int found = 0;
+        for (int i = 0; i < r->Count; i++) {
+            if (r->Seq[i] != victim) continue;
+            found = 1;
+            r->Count--;
+            MoveMemory(&r->Seq[i], &r->Seq[i + 1], (r->Count - i) * sizeof(UINT32));
+            MoveMemory(&r->Length[i], &r->Length[i + 1], (r->Count - i) * sizeof(UINT32));
+            break;
+        }
+        return hold_reply(r->Socket, command, seq, found ? USBIP_ECONNRESET : 0, 0, NULL, 0);
+    }
+    INT32 length = (INT32)get32(h + 24);
+    if (command != USBIP_SUBMIT || get32(h + 32) != (UINT32)-1) return -1;
+    if (in == 0) {
+        /* A write, a keyboard's lights among them, is taken. */
+        BYTE scrap[512];
+        if (length < 0 || length > 65536) return -1;
+        for (int left = length; left > 0; left -= (int)min(left, (int)sizeof(scrap)))
+            if (hold_read(r->Socket, scrap, (int)min(left, (int)sizeof(scrap))) != 1) return -1;
+        return hold_reply(r->Socket, command, seq, 0, length, NULL, 0);
+    }
+    if (ep == 0) return hold_reply(r->Socket, command, seq, USBIP_EPIPE, 0, NULL, 0);
+    if (ep != r->Endpoint) return 1;    /* waits, as the device lets it */
+    r->Arrived++;
+    if (r->Count < ARRAYSIZE(r->Seq)) {
+        r->Seq[r->Count] = seq;
+        r->Length[r->Count++] = length < 0 ? 0 : (UINT32)length;
+    }
+    return 1;
+}
+
+static DWORD WINAPI hold_release(void *arg)
+{
+    HELD *held = (HELD *)arg;
+    HOLD_SLOT *slot = held->Slot;
+    RELEASING r = { 0 };
+    r.Socket = held->Socket;
+    r.Endpoint = (UINT32)slot->Endpoint;
+
+    const BYTE *set = (const BYTE *)slot + HOLD_RELEASE_AT + (slot->Side & 1) * HOLD_RELEASE_CAP;
+    LONG frames = *(const LONG *)set;
+    ULONGLONG until = GetTickCount64() + 3000;
+    /* A command the program had read in part cannot be finished here, and
+     * the next bytes are not the start of one. */
+    if (slot->Partial || frames <= 0) goto done;
+
+    for (int i = 0; i < HOLD_READS; i++) {
+        UINT32 seq = (UINT32)slot->Reads[i].Seq, length = (UINT32)slot->Reads[i].Length;
+        if (seq == 0) continue;
+        int at = r.Count++;
+        for (; at > 0 && (INT32)(r.Seq[at - 1] - seq) > 0; at--) {
+            r.Seq[at] = r.Seq[at - 1];
+            r.Length[at] = r.Length[at - 1];
+        }
+        r.Seq[at] = seq;
+        r.Length[at] = length;
+    }
+    /* What the host sent before the program ended and nobody read. */
+    for (int state; (state = hold_command(&r, 0)) != 0; ) if (state < 0) goto done;
+
+    const BYTE *frame = set + sizeof(LONG), *end = set + HOLD_RELEASE_CAP;
+    for (LONG i = 0; i < frames; i++) {
+        if (frame + sizeof(LONG) > end) goto done;
+        LONG length = *(const LONG *)frame;
+        frame += sizeof(LONG);
+        if (length <= 0 || length > HOLD_FRAME_MAX || frame + length > end) goto done;
+        int before;
+        UINT32 room;
+        do {
+            while (r.Count == 0) if (hold_command(&r, until) != 1) goto done;
+            UINT32 seq = r.Seq[0];
+            room = r.Length[0];
+            int send = (int)min((UINT32)length, room & ~HOLD_ANSWERING);
+            r.Count--;
+            MoveMemory(&r.Seq[0], &r.Seq[1], r.Count * sizeof(UINT32));
+            MoveMemory(&r.Length[0], &r.Length[1], r.Count * sizeof(UINT32));
+            before = r.Arrived;
+            if (hold_reply(r.Socket, USBIP_SUBMIT, seq, 0, send, frame, send) != 1) goto done;
+            /* A read the program may have answered as it ended. The host
+             * then drops this answer, so the report goes on the next read
+             * too, and one that arrives twice changes nothing. */
+        } while (room & HOLD_ANSWERING);
+        frame += (length + 3) & ~3;
+        /* HID class sends its next read once it has the report, the rule
+         * the SDK's own delivery waits by. */
+        ULONGLONG taken = GetTickCount64() + 250;
+        while (r.Arrived == before) {
+            int state = hold_command(&r, taken);
+            if (state < 0) goto done;
+            if (state == 0) break;
+        }
+    }
+    /* The keyboard and mouse class drivers pass the report on before the
+     * device goes. */
+    until = GetTickCount64() + 100;
+    while (hold_command(&r, until) == 1) { }
+done:
+    shutdown(r.Socket, SD_BOTH);
+    closesocket(r.Socket);
+    return 0;
+}
+
+static int hold_handles(int argc, wchar_t **argv, HANDLE *h)
+{
+    if (argc < 7) return 0;
+    for (int i = 0; i < 4; i++) {
+        h[i] = (HANDLE)(ULONG_PTR)_wcstoui64(argv[2 + i], NULL, 16);
+        if (h[i] == NULL) return 0;
+    }
+    return 1;
+}
+
+/* release: the same handles and the epoch, in a process of its own. */
+static int hold_start(int argc, wchar_t **argv)
+{
+    HANDLE h[4];
+    if (!hold_handles(argc, argv, h)) return 1;
+    WCHAR self[1024], line[1280], home[MAX_PATH];
+    DWORD n = GetModuleFileNameW(NULL, self, ARRAYSIZE(self));
+    if (n == 0 || n >= ARRAYSIZE(self)) return ERROR_BUFFER_OVERFLOW;
+    if (!GetSystemDirectoryW(home, ARRAYSIZE(home))) return (int)GetLastError();
+    swprintf_s(line, ARRAYSIZE(line), L"\"%s\" release-wait %s %s %s %s %s", self, argv[2], argv[3], argv[4], argv[5], argv[6]);
+
+    BYTE room[128];
+    SIZE_T size = sizeof(room);
+    STARTUPINFOEXW si = { 0 };
+    PROCESS_INFORMATION pi = { 0 };
+    si.StartupInfo.cb = sizeof(si);
+    si.lpAttributeList = (LPPROC_THREAD_ATTRIBUTE_LIST)room;
+    if (!InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &size)) return (int)GetLastError();
+    if (!UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, h, sizeof(h), NULL, NULL)
+        || !CreateProcessW(self, line, NULL, NULL, TRUE, DETACHED_PROCESS | EXTENDED_STARTUPINFO_PRESENT,
+                           NULL, home, &si.StartupInfo, &pi))
+        return (int)GetLastError();
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return 0;
+}
+
+/* release-wait: hold what the program hands over until it says to end, or
+ * until it is gone, and then let go for it. */
+static int hold_wait(int argc, wchar_t **argv)
+{
+    HANDLE h[4];
+    WSADATA wsa;
+    if (!hold_handles(argc, argv, h)) return 1;
+    LONG epoch = _wtol(argv[6]);
+    HANDLE changed = h[1], ready = h[2], program = h[3];
+    BYTE *view = (BYTE *)MapViewOfFile(h[0], FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 0);
+    if (view == NULL) return (int)GetLastError();
+    HOLD_HEAD *head = (HOLD_HEAD *)view;
+    if (head->Magic != HOLD_MAGIC) return ERROR_INVALID_DATA;
+    int err = WSAStartup(MAKEWORD(2, 2), &wsa);
+    if (err != 0) return err;
+    /* A held key repeats while this process waits for a processor. */
+    SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
+    for (int i = 0; i < HOLD_SLOTS; i++) g_held[i].Socket = INVALID_SOCKET;
+    InterlockedExchange(&head->HelperPid, (LONG)GetCurrentProcessId());
+    InterlockedExchange(&head->HelperEpoch, epoch);
+    SetEvent(ready);
+
+    HANDLE wait[2] = { program, changed };
+    for (;;) {
+        /* The bound is for a signal that went to the program's next helper,
+         * which waits on the same event. */
+        DWORD r = WaitForMultipleObjects(2, wait, FALSE, 10000);
+        if (r == WAIT_OBJECT_0) break;
+        if (r != WAIT_OBJECT_0 + 1 && r != WAIT_TIMEOUT) return (int)GetLastError();
+        if (head->EndEpoch - epoch >= 0) return 0;
+        hold_sync(view);
+        SetEvent(ready);
+    }
+
+    /* The program is gone, and nothing writes the section any more. */
+    if (head->EndEpoch - epoch >= 0) return 0;
+    hold_sync(view);
+    HANDLE threads[HOLD_SLOTS];
+    DWORD n = 0;
+    for (int i = 0; i < HOLD_SLOTS; i++) {
+        if (g_held[i].Socket == INVALID_SOCKET) continue;
+        HANDLE t = CreateThread(NULL, 0, hold_release, &g_held[i], 0, NULL);
+        if (t != NULL) threads[n++] = t;
+        else hold_release(&g_held[i]);
+    }
+    if (n > 0) WaitForMultipleObjects(n, threads, TRUE, 10000);
+    return 0;
+}
+
 int wmain(int argc, wchar_t **argv)
 {
     if (argc < 2) {
@@ -155,6 +530,9 @@ usage:
         }
         return reboot ? 3010 : 0;
     }
+
+    if (_wcsicmp(argv[1], L"release") == 0) return hold_start(argc, argv);
+    if (_wcsicmp(argv[1], L"release-wait") == 0) return hold_wait(argc, argv);
 
     int isCreate = _wcsicmp(argv[1], L"create") == 0;
     int isRemove = _wcsicmp(argv[1], L"remove") == 0;

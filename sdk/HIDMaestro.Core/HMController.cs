@@ -1898,18 +1898,20 @@ public sealed partial class HMController : IDisposable
     public bool DeliversEveryReport =>
         _deliverEvery && SharedMemoryIO.InputAckSupported(Index);
 
-    /// <summary>True when the driver lets go of every key and button this
-    /// keyboard or mouse holds if the consuming process ends without
-    /// disposing it, however it ends: keys and buttons go up, relative
-    /// motion stops, and an absolute pointer stays where it was. Without
-    /// it a held key repeats until the device is removed.
-    /// <see cref="Dispose"/> sends the same release itself. False once this
-    /// program's own Everything sweep has removed the device. False on the
-    /// USB/IP backend (<see cref="Backend"/>): there the device runs in the
-    /// consuming process and goes with it, unplugged by the host
-    /// controller, and no release frame is sent.</summary>
+    /// <summary>True when every key and button this keyboard or mouse holds
+    /// is let go if the consuming process ends without disposing it, however
+    /// it ends: keys and buttons go up, relative motion stops, and an
+    /// absolute pointer stays where it was. On the UMDF2 backend the driver
+    /// does it. On the USB/IP backend (<see cref="Backend"/>) a small process
+    /// the SDK starts beside the first such device does, hmswd.exe, before
+    /// the host controller unplugs the device. Without it a held key stays
+    /// down in Windows. <see cref="Dispose"/> sends the same release itself.
+    /// False once this program's own Everything sweep has removed the device,
+    /// and on USB/IP when hmswd.exe could not be started or was ended by
+    /// someone else.</summary>
     public bool ReleasesOnConsumerExit =>
-        _deliverEvery && SharedMemoryIO.ReleaseOnExitSupported(Index);
+        _deliverEvery && SharedMemoryIO.ReleaseOnExitSupported(Index)
+        && (UsbipHandle == null || !Internal.Usbip.UsbipReleaseHelper.Lost);
 
     /// <summary>Raised on the output thread when the host sets the
     /// keyboard's LEDs (Num Lock, Caps Lock, Scroll Lock, Compose, Kana).
@@ -2120,6 +2122,7 @@ public sealed partial class HMController : IDisposable
             _releaseFrames.Add(release.ToArray());
         }
         SharedMemoryIO.WriteReleaseFrames(Index, _releaseFrames, withIds);
+        UsbipHandle?.Device.Release?.Keep(_releaseFrames, withIds);
     }
 
     /// <summary>Make the touch report's release frames
@@ -2137,6 +2140,7 @@ public sealed partial class HMController : IDisposable
         _releaseFrames.RemoveAll(Touch);
         _releaseFrames.AddRange(lifts);
         SharedMemoryIO.WriteReleaseFrames(Index, _releaseFrames, withIds);
+        UsbipHandle?.Device.Release?.Keep(_releaseFrames, withIds);
     }
 
     /// <summary>Send every release frame, so a key or button the consumer

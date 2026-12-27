@@ -33,10 +33,9 @@
 //                    for three seconds after it, with each repeat the hook
 //                    sees and when Raw Input stops listing the keyboard.
 //                    Fails unless the child's control key reached the hook
-//                    and Left Shift read down before the kill, and then, on
-//                    UMDF2, Left Shift goes up with no repeat after it, or on
-//                    USB/IP, the keyboard leaves Raw Input with no repeat
-//                    after that. Needs a session with input.
+//                    and Left Shift read down before the kill, and then goes
+//                    up with no repeat after it, and on USB/IP the keyboard
+//                    leaves Raw Input as well. Needs a session with input.
 
 using System;
 using System.Collections.Concurrent;
@@ -324,20 +323,20 @@ internal static class Bench
         child.Kill();
         child.WaitForExit();
         long killed = clock.ElapsedMilliseconds;
-        long upAt = -1, goneAt = -1, upTicks = 0, goneTicks = 0;
+        long upAt = -1, goneAt = -1, upTicks = 0;
         while (clock.ElapsedMilliseconds < 3000 + killed)
         {
             if (upAt < 0 && (GetAsyncKeyState(VK_LSHIFT) & 0x8000) == 0) { upAt = clock.ElapsedMilliseconds; upTicks = Stopwatch.GetTimestamp(); }
             if (goneAt < 0 && kb.Name != null && !RawInputSink.Devices().Any(d => string.Equals(d.Name, kb.Name, StringComparison.OrdinalIgnoreCase)))
-            { goneAt = clock.ElapsedMilliseconds; goneTicks = Stopwatch.GetTimestamp(); }
+                goneAt = clock.ElapsedMilliseconds;
             Thread.Sleep(10);
         }
-        // A repeat the hook took before the key went up or the device went,
-        // which its thread can stamp late on a loaded machine, is not
-        // counted: only a down after the mark plus a drain of 250 ms at the
-        // run's timeout scale.
-        long mark = usbip ? goneTicks : upTicks;
-        long after = mark == 0 ? long.MaxValue : mark + (long)(Stopwatch.Frequency * 0.25 * Scale);
+        // A failed run leaves no key down for the programs that come after.
+        if (upAt < 0) LetGo(VK_LSHIFT);
+        // A repeat the hook took before the key went up, which its thread can
+        // stamp late on a loaded machine, is not counted: only a down after
+        // that plus a drain of 250 ms at the run's timeout scale.
+        long after = upTicks == 0 ? long.MaxValue : upTicks + (long)(Stopwatch.Frequency * 0.25 * Scale);
         var hook = sink.HookKeys.Where(k => k.VKey == VK_LSHIFT).ToList();
         var raw = kb.Name == null ? new List<RawInputSink.Key>() : sink.Keys.Where(k => k.Device == kb.Handle).ToList();
         Console.WriteLine($"  killed at {killed} ms; GetAsyncKeyState(VK_LSHIFT) up at {(upAt < 0 ? "never in 3 s" : upAt + " ms")}; " +
@@ -345,14 +344,23 @@ internal static class Bench
         Console.WriteLine($"  hook after the kill: {(hook.Count == 0 ? "nothing" : string.Join(" ", hook.Select(k => ((k.Flags & 0x80) != 0 ? "up" : "down") + ((k.Flags & 0x10) != 0 ? "(injected)" : ""))))}");
         Console.WriteLine($"  Raw Input from the keyboard after the kill: {(raw.Count == 0 ? "nothing" : string.Join(" ", raw.Select(k => $"vk 0x{k.VKey:X2} {((k.Flags & 1) != 0 ? "break" : "make")}")))}");
         int repeats = hook.Count(k => (k.Flags & 0x80) == 0 && k.Ticks > after);
-        bool ok = control && downBefore && repeats == 0 && (usbip ? goneAt >= 0 : upAt >= 0);
+        bool ok = control && downBefore && repeats == 0 && upAt >= 0 && (!usbip || goneAt >= 0);
         Console.WriteLine($"=== Held key on kill, {(usbip ? "Usbip" : "Umdf2")}: {(ok ? "PASS" : "FAIL")}; control {(control ? "seen" : "NOT seen")}; " +
                           $"Left Shift {(downBefore ? "down" : "up")} before the kill, {(upAt >= 0 ? "up" : "still down")} after it, " +
-                          $"{(usbip ? (goneAt >= 0 ? "the keyboard gone, " : "the keyboard still listed, ") : "")}{repeats} repeats after {(usbip ? "it went" : "the up")} ===");
+                          $"{(usbip ? (goneAt >= 0 ? "the keyboard gone, " : "the keyboard still listed, ") : "")}{repeats} repeats after the up ===");
         return ok ? 0 : 1;
     }
 
+    /// <summary>Send the key's up when Windows has it down.</summary>
+    internal static void LetGo(int vk)
+    {
+        if ((GetAsyncKeyState(vk) & 0x8000) == 0) return;
+        Console.WriteLine($"  virtual key 0x{vk:X2} is still down, so this program sends its up");
+        keybd_event((byte)vk, 0, 2, 0);
+    }
+
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+    [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, nuint extra);
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr sa, uint disp, uint flags, IntPtr tmpl);
     [DllImport("kernel32.dll", SetLastError = true)]

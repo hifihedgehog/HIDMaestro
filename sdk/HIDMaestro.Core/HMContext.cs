@@ -1107,6 +1107,7 @@ public sealed class HMContext : IDisposable
                      && handle.Device.Descriptors.HasHidInterface)
                 handle.ResolveRecord(Internal.DeviceOrchestrator.AwaitUsbipFormStart(formId, handle.Device.VhciPort, index,
                     handle.Device.Descriptors.HidCollectionCount));
+            handle.Device.AwaitRelease();
             var controller = new HMController(this, slot, lease, profile, instanceId: null, handle, lease.Identity.Key, presented);
             try
             {

@@ -37,7 +37,7 @@ namespace HIDMaestro.Internal.Usbip;
 /// an OP_REQ_DEVLIST. A listener on either range after HIDMaestro's server
 /// died is in practice another HIDMaestro server. The dynamic range can be
 /// moved with netsh, so this holds for the default range.</para></summary>
-internal sealed class UsbipServer : IDisposable
+internal sealed partial class UsbipServer : IDisposable
 {
     /// <summary>0x484D, "HM". Outside the IANA ephemeral range, no
     /// registered service on it, and never 3240 so a real usbipd on its
@@ -299,6 +299,9 @@ internal sealed class UsbipServer : IDisposable
         foreach (var c in conns) c.Close();
         lock (s_lock) if (s_instance == this) s_instance = null;
     }
+
+    [System.Runtime.InteropServices.LibraryImport("ws2_32.dll")]
+    private static unsafe partial int WSADuplicateSocketW(System.Runtime.InteropServices.SafeHandle socket, uint process, byte* info);
 
     /// <summary>One accepted TCP connection: the import handshake, then
     /// the command loop for the imported device. All sends serialize on
@@ -615,11 +618,13 @@ internal sealed class UsbipServer : IDisposable
                 _rxStart = 0;
                 _rxEnd = left;
             }
+            if (_inCommand || _rxEnd > _rxStart) MarkPartial();
             while (_rxEnd - _rxStart < n)
             {
                 int got = _socket.Receive(_rx.AsSpan(_rxEnd), SocketFlags.None);
                 if (got <= 0) throw new SocketException((int)SocketError.ConnectionReset);
                 _rxEnd += got;
+                if (_rxEnd - _rxStart < n) MarkPartial();
             }
         }
 
@@ -629,9 +634,34 @@ internal sealed class UsbipServer : IDisposable
         /// only once the buffer is empty.</summary>
         private void ReadInto(Span<byte> dst)
         {
+            if (dst.Length > _rxEnd - _rxStart) MarkPartial();
             int held = Math.Min(_rxEnd - _rxStart, dst.Length);
             Take(held).CopyTo(dst);
             ReadExactly(dst[held..]);
+        }
+
+        // True from a command's header to the end of its data. _partial:
+        // the reader waits for the rest of a command it has begun, which the
+        // device's release on exit must know (UsbipReleaseHelper.Slot).
+        // Only the connection's reader touches them.
+        private bool _inCommand, _partial;
+
+        private void MarkPartial()
+        {
+            if (_partial || _device?.Release is not { } release) return;
+            _partial = true;
+            release.SetPartial(true);
+        }
+
+        /// <summary>Give the process <paramref name="pid"/> a descriptor of
+        /// this connection: the 628-byte WSAPROTOCOL_INFOW it opens it with
+        /// goes to <paramref name="info"/>. The connection ends when both
+        /// have closed theirs, or at once at a shutdown, which
+        /// <see cref="Close"/> starts with.</summary>
+        internal unsafe bool DuplicateFor(int pid, byte* info)
+        {
+            try { return WSADuplicateSocketW(_socket.SafeHandle, (uint)pid, info) == 0; }
+            catch (ObjectDisposedException) { return false; }
         }
 
         private void CommandLoop(UsbipEmulatedDevice device)
@@ -657,6 +687,7 @@ internal sealed class UsbipServer : IDisposable
 
                     int dataLength = !cmd.IsIn && cmd.TransferBufferLength > 0 ? cmd.TransferBufferLength : 0;
                     int descLength = isIsoch ? cmd.NumberOfPackets * UsbipProtocol.IsoDescriptorSize : 0;
+                    _inCommand = dataLength + (long)descLength > 0;
                     ReadOnlySpan<byte> descs = default;
                     if ((long)dataLength + descLength <= RxBufferSize)
                     {
@@ -689,10 +720,14 @@ internal sealed class UsbipServer : IDisposable
                             iso[i] = UsbipProtocol.ReadIsoDescriptor(descs[(i * UsbipProtocol.IsoDescriptorSize)..]);
                     }
 
+                    // The command is whole.
+                    _inCommand = false;
+                    if (_partial) { _partial = false; device.Release?.SetPartial(false); }
                     device.HandleSubmit(in cmd, payload, iso);
                 }
                 else if (cmd.Command == UsbipProtocol.CmdUnlink)
                 {
+                    if (_partial) { _partial = false; device.Release?.SetPartial(false); }
                     device.HandleUnlink(cmd.Seqnum, cmd.UnlinkSeqnum);
                 }
                 else

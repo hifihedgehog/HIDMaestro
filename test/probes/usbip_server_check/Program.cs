@@ -38,6 +38,9 @@
 //     object or ending the process ("teardown" runs these alone)
 //   - Dispose with the input pump waiting for a frame, which Dispose's
 //     signal must wake, over 5 devices ("dispose-wake" runs it alone)
+//   - the release on exit of a keyboard or mouse, from the program's end to
+//     the end of the connection, in Program.ReleaseOnExit.cs ("release" runs
+//     it alone)
 //
 // Bridges to the SDK's shared-memory contract are exercised end to end:
 // the probe writes input frames exactly as HMController.SubmitState does
@@ -88,6 +91,7 @@ internal static partial class Program
         UsbipServer.AdmitImportsFromThisProcess = true;
         if (args.Length >= 2 && args[0] == "--throwing") return ThrowingChild(args[1]);
         if (args.Length >= 1 && args[0] == "--held-pump") return HeldPumpChild();
+        if (args.Length >= 4 && args[0] == "--release-child") return ReleaseChild(args);
         if (args.Length >= 1 && args[0] == "--offline") return Offline();
         if (args.Length >= 1 && args[0] == "--lookup") return LookupOnly(args.Length >= 2 && int.TryParse(args[1], out int times) && times > 0 ? times : 1);
 
@@ -118,6 +122,14 @@ internal static partial class Program
         if (args.Contains("dispose-wake"))
         {
             DisposeWakesPump(ctx);
+            Console.WriteLine($"\n=== {s_total - s_failures}/{s_total} checks passed ===");
+            return s_failures == 0 ? 0 : 1;
+        }
+
+        // "release" runs the release on exit alone.
+        if (args.Contains("release"))
+        {
+            ReleaseOnExit(ctx);
             Console.WriteLine($"\n=== {s_total - s_failures}/{s_total} checks passed ===");
             return s_failures == 0 ? 0 : 1;
         }
@@ -159,6 +171,7 @@ internal static partial class Program
         if (!args.Contains("teardown")) ProtocolInputGetReport(ctx, server);
         if (!args.Contains("teardown")) LongIsoUrbs(ctx, server);
         if (!args.Contains("teardown")) Arrivals(ctx, server);
+        if (!args.Contains("teardown")) ReleaseOnExit(ctx);
         Teardown(ctx, server);
         if (!args.Contains("teardown")) DisposeWakesPump(ctx);
 
@@ -2389,7 +2402,7 @@ internal static partial class Program
 
     /// <summary>Minimal vhci-side wire client. Replies can interleave
     /// (paced iso vs immediate control), so reads stash by seqnum.</summary>
-    sealed class Client : IDisposable
+    sealed partial class Client : IDisposable
     {
         readonly TcpClient _tcp;
         readonly NetworkStream _s;
