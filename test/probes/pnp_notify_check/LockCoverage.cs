@@ -148,6 +148,10 @@ internal static class LockCoverage
         // off inside the registration's hold.
         ("writable: true", "CreateSoftwareParent", "UpperFilters"),
         ("DeleteValue(\"UpperFilters\"", "CreateSoftwareParent", "UpperFilters"),
+        // The reinstall flag on a software device's kept record, inside the
+        // registration's hold too.
+        ("writable: true", "RefreshRecord", "CONFIGFLAG_REINSTALL"),
+        (".SetValue(\"ConfigFlags\"", "RefreshRecord", "CONFIGFLAG_REINSTALL"),
         // The Everything cleanup's Device Parameters deletes.
         ("\"reg.exe\"", "DeleteDeviceParametersOf", "Device Parameters"),
         // The interface-class key the cleanup's deletes go through, each
