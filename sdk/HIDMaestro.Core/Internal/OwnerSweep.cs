@@ -663,8 +663,9 @@ internal static class OwnerSweep
     /// except a ROOT device under <paramref name="ownParent"/>, the ID the
     /// create gives its own parent, null when it makes none on the driver.
     /// That one goes at the registration gate, as the parent's prior life. A
-    /// software device under that ID, an xinputhid pad's or a mouse's, goes
-    /// here, before the create counts the XInput slots in use.
+    /// software device under that ID, which every parent but a digitizer's
+    /// and an Xbox 360 pad's is, goes here, before the create counts the
+    /// XInput slots in use.
     ///
     /// <para>An XUSB companion goes here, though the create's own has the
     /// same ID. The one left has the hardware IDs of the closed program's

@@ -1879,6 +1879,24 @@ internal static partial class DeviceOrchestrator
                 if (pnp == null)
                     throw CompanionNotCreated(what, swdId, profile.Id, controllerIndex, null);
 
+                // A program on v1.3.16 to v2.4.2 that makes an Xbox 360 pad
+                // writes xinputhid on the record of every parent named
+                // VID_vvvv&PID_pppp whose index a companion has.
+                // SwDeviceCreate takes the record over with it, and
+                // Windows.Gaming.Input passes over a device below that
+                // filter.
+                if (plan.Path == PresentationPlan.CreatePath.OwnContainer)
+                {
+                    try
+                    {
+                        using var record = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\{swdId}", writable: true);
+                        if (record?.GetValue("UpperFilters") is string[] filters
+                            && Array.Exists(filters, f => f.Equals("xinputhid", StringComparison.OrdinalIgnoreCase)))
+                            record.DeleteValue("UpperFilters", throwOnMissingValue: false);
+                    }
+                    catch (Exception e) { LogDiag($"    xinputhid stays on the record of {swdId}: {e.Message}"); }
+                }
+
                 result = SwdDeviceFactory.Create(
                     identity.Token,
                     hardwareIds,

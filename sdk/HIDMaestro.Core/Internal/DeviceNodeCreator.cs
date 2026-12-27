@@ -21,8 +21,8 @@ namespace HIDMaestro.Internal;
 /// <c>&amp;IG_00</c> for HIDAPI/SDL3 filtering plus <c>USB\MS_COMP_XUSB10</c>
 /// compatible IDs so WGI recognizes it as a gamepad. The XUSB companion
 /// is created separately.</item>
-/// <item><b>Plain HID path</b> (digitizers, and up to 2.4.2 every device
-/// that is no XInput device): standard HIDClass enumerator. No upper filters, no
+/// <item><b>Plain HID path</b> (digitizers, and up to 2.4.3 every plain
+/// device but a mouse): standard HIDClass enumerator. No upper filters, no
 /// IG_, just our HID minidriver.</item>
 /// </list>
 ///
