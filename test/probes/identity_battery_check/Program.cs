@@ -28,7 +28,8 @@
 // Two more scenarios: overlap (two pads of one VID/PID, the first removed,
 // the second keeps its path and serial while its DirectInput ordinal moves
 // from 1 to 0), and a profile change at the same identity (a DualShock 4
-// at a DualSense's key keeps the paths and refreshes the descriptor).
+// at a DualSense's key keeps the token, the prefix and the container, and
+// its paths have its own VID and PID).
 //
 // Families: xbox-series-xs-bt (xinputhid, SWD parent), xbox-360-wired
 // (ROOT main plus SWD XUSB companion), dualsense (plain HID, SWD parent), a
@@ -197,14 +198,19 @@ internal static class Program
         if (args.Length >= 1 && args[0] == "--compare")
             return CompareAfterReboot(ctx);
 
-        // --overlap runs just the overlap scenarios. The full run takes two
-        // minutes, and diagnosing a DirectInput attribution question does not
-        // need the nine lives of five families.
-        if (args.Length >= 1 && args[0] == "--overlap")
+        // --overlap runs just the overlap scenarios, and --profile-change
+        // just the profile change. The full run takes two minutes, and
+        // diagnosing a DirectInput attribution question does not need the
+        // nine lives of five families.
+        if (args.Length >= 1 && args[0] is ("--overlap" or "--profile-change"))
         {
-            s_diDump = true;
-            Overlap(ctx, Families[2], "dualsense");
-            Overlap(ctx, Families[4], "dualsense-composite");
+            if (args[0] == "--overlap")
+            {
+                s_diDump = true;
+                Overlap(ctx, Families[2], "dualsense");
+                Overlap(ctx, Families[4], "dualsense-composite");
+            }
+            else ProfileChange(ctx);
             Console.WriteLine();
             Console.WriteLine($"=== {s_total - s_failures}/{s_total} {(s_failures == 0 ? "PASS" : "FAIL")} ===");
             return s_failures == 0 ? 0 : 1;
@@ -810,8 +816,22 @@ internal static class Program
             }
             else
             {
-                var diff = IdentityRecord.Differences(r1, r2).Where(d => !d.StartsWith("dinput") && !d.StartsWith("sdl")).ToArray();
-                Check("profile change: parent, prefix, children and interfaces unchanged", diff.Length == 0, string.Join("; ", diff));
+                // The path of a plain device holds its VID and PID, so the
+                // new profile is another device to a program that goes by the
+                // path, as on USB/IP. The key's token, prefix and container
+                // stay. Up to 2.4.3 both were under HIDCLASS, on one path.
+                static string Ids(HMProfile p) => $"VID_{p.VendorId:X4}&PID_{p.ProductId:X4}";
+                string Renamed(string id) => id.Replace(Ids(ds5), Ids(ds4), StringComparison.OrdinalIgnoreCase);
+                var expected = new IdentityRecord
+                {
+                    Parent = Renamed(r1.Parent), Prefix = r1.Prefix, Container = r1.Container, UsbSerial = r1.UsbSerial,
+                    Children = r1.Children.Select(Renamed).ToArray(), Interfaces = r1.Interfaces.Select(Renamed).ToArray(),
+                };
+                var diff = IdentityRecord.Differences(expected, r2).Where(d => !d.StartsWith("dinput") && !d.StartsWith("sdl")).ToArray();
+                Check("profile change: the key's token, prefix and container, with the new profile's IDs in the parent's, the children's and the interfaces' names",
+                      diff.Length == 0 && r1.Parent != r2.Parent && r2.Children.Length > 0 && r2.Interfaces.Length > 0,
+                      diff.Length > 0 ? string.Join("; ", diff) : $"{r1.Parent} -> {r2.Parent}");
+                Check("profile change: the first profile's device is gone", CM_Locate_DevNodeW(out _, r1.Parent, 0) != 0, r1.Parent);
             }
             string? path = r2.Interfaces.FirstOrDefault();
             var attr = path != null ? HidAttributes(path) : null;
