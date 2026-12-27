@@ -6,9 +6,9 @@
 //                WdfFdoInitQueryPropertyEx before WdfDeviceCreate, takes
 //                its token, and reads the index the token's identity entry
 //                names before the device node's first start. A generic pad
-//                at index 0 first. Then a fresh-token dualsense at index 1
-//                on the ROOT path and a fresh-token xbox-one-s at index 2
-//                on the SWD xinputhid path. For each, the driver's half of
+//                at index 0 first. Then a fresh-token dualsense at index 1,
+//                a plain device, and a fresh-token xbox-one-s at index 2,
+//                which takes xinputhid. For each, the driver's half of
 //                the chosen index's version section reads protocols 4 to 5,
 //                which it writes only into the section of the index it
 //                chose. The dualsense answers report 0x09 with its MAC's
@@ -45,7 +45,7 @@
 //                a profile with ps3-remote's descriptor as 755bfbc1 wrote
 //                it fails its create with problem code 10, and the create
 //                removes the device it made. At b7b19bf7 the create's
-//                cleanup had no instance ID for the ROOT\HIDClass parent,
+//                cleanup had no instance ID for the plain device's parent,
 //                which no sweep by index covers, and the device stayed
 //                present.
 //   check        the four, the default.
@@ -357,7 +357,7 @@ internal static class Program
                 DriverHalfCheck(c0, "a generic pad at index 0", "starts on a driver of protocols 4 to 5");
         }
 
-        using (var c1 = Create(ctx, 1, ctx.GetProfile("dualsense")!, "a fresh-token dualsense at index 1 on the ROOT path"))
+        using (var c1 = Create(ctx, 1, ctx.GetProfile("dualsense")!, "a fresh-token dualsense at index 1, a plain device"))
         {
             if (c1 != null)
             {
@@ -379,7 +379,7 @@ internal static class Program
             Console.WriteLine($"  [SKIP] xbox-one-s at index 2: no presentation on the backend Auto resolves to here: {e.Message}");
             return;
         }
-        using (var c2 = Create(ctx, 2, oneS, "a fresh-token xbox-one-s at index 2 on the SWD xinputhid path"))
+        using (var c2 = Create(ctx, 2, oneS, "a fresh-token xbox-one-s at index 2, which takes xinputhid"))
         {
             if (c2 == null) return;
             DriverHalfCheck(c2, "a fresh-token xbox-one-s at index 2", "its driver wrote protocols 4 to 5 into its index's section at its first add");
