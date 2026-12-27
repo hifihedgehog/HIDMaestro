@@ -1539,6 +1539,9 @@ internal static class Offline
             int f3 = DeviceManager.ParentRemovalBudget(fast: true, 3000);
             int f1 = DeviceManager.ParentRemovalBudget(fast: true, 1000);
             int s120 = DeviceManager.ParentRemovalBudget(fast: false, 120_000);
+            Check("HIDMAESTRO_TIMEOUT_SCALE: a number from 0.1 to 100 scales the waits, and every other value, NaN too, leaves them as they are",
+                  new[] { ("0.1", 0.1), ("2.5", 2.5), ("100", 100.0) }.All(c => TimeoutScale.FactorOf(c.Item1) == c.Item2)
+                  && new[] { null, "", " ", "fast", "NaN", "nan", "-NaN", "Infinity", "-Infinity", "0", "-1", "0.09", "100.1" }.All(v => TimeoutScale.FactorOf(v) == 1.0));
             Check("budgets: a fast removal waits at most QuickRemovalMs, a SetupDiRemoveDevice or close removal its caller's budget",
                   f120 == DeviceManager.QuickRemovalMs && f3 == DeviceManager.QuickRemovalMs && f1 == 1000 && s120 == 120_000,
                   $"fast 120000 -> {f120}, fast 3000 -> {f3}, fast 1000 -> {f1}, not fast 120000 -> {s120}");

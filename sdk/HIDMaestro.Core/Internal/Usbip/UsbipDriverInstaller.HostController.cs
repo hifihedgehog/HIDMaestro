@@ -711,6 +711,9 @@ internal static partial class UsbipDriverInstaller
     private static readonly DEVPROPKEY DEVPKEY_Device_DriverInfPath =
         new() { fmtid = new Guid("a8b865dd-2e3d-4094-ad97-e593a70c75d6"), pid = 5 };
 
+    private static readonly DEVPROPKEY DEVPKEY_Device_DriverVersion =
+        new() { fmtid = new Guid("a8b865dd-2e3d-4094-ad97-e593a70c75d6"), pid = 3 };
+
     [LibraryImport("setupapi.dll", EntryPoint = "SetupDiCreateDeviceInfoList", SetLastError = true)]
     private static partial IntPtr SetupDiCreateDeviceInfoListForClass(ref Guid ClassGuid, IntPtr hwndParent);
 

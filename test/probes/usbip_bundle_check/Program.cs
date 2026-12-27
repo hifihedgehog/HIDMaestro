@@ -278,6 +278,29 @@ internal static class Program
                   $"{again.Length} id(s)");
         }
 
+        // Which installed host controller is moved to the pinned release:
+        // the ones an earlier HIDMaestro installed by their bytes, every
+        // other one by an older request layout, and no other.
+        Console.WriteLine("\n-- Host controllers that are moved --");
+        {
+            string pinned = UsbipDriverInstaller.PinnedUdeHash("usbip2_ude.sys"), other = new string('a', 64);
+            bool arm = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture == System.Runtime.InteropServices.Architecture.Arm64;
+            UsbipDriverInstaller.LegacyUde? Of(string hash, string? layout, string? driverVer = "1.2.3.4") =>
+                UsbipDriverInstaller.LegacyUdeOf(hash, arm, () => layout, () => driverVer);
+            foreach (var known in UsbipDriverInstaller.LegacyUdes.Where(l => l.Arm64 == arm))
+                Check($"{known.Version} that an earlier HIDMaestro installed is moved, with no question to the driver",
+                      UsbipDriverInstaller.LegacyUdeOf(known.SysSha256, arm, () => throw new InvalidOperationException("the layout was read"), () => null) == known);
+            Check("the pinned release stays, with no question to the driver",
+                  UsbipDriverInstaller.LegacyUdeOf(pinned, arm, () => throw new InvalidOperationException("the layout was read"), () => null) == null);
+            foreach (string older in new[] { "0.9.8.0", "0.9.7.x" })
+                Check($"another program's host controller with the layout of {older} is moved, its package known by its driver version",
+                      Of(other, older) is { } l && l.Version == older && l.DriverVer == "1.2.3.4" && l.SysSha256 == other);
+            Check("one whose driver version cannot be read is moved, and no package is named", Of(other, "0.9.8.0", null) is { DriverVer: "" });
+            Check($"another build of {UsbipDriverInstaller.Version} stays", Of(other, UsbipDriverInstaller.Version) == null);
+            Check("one that answers no known layout stays", Of(other, null) == null);
+            Check("the newest layout is the pinned release's", VhciClient.Layouts[0].Name == UsbipDriverInstaller.Version, VhciClient.Layouts[0].Name);
+        }
+
         // The request layout changed in 0.9.8.0 and again in 0.9.8.1, and
         // the client asks the driver which one it speaks. The answer has
         // to name the installed driver's own layout, judged by its bytes.

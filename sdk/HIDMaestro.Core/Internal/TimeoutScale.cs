@@ -63,30 +63,31 @@ internal static class TimeoutScale
 
     private static double ResolveFactor()
     {
-        try
+        try { return FactorOf(Environment.GetEnvironmentVariable("HIDMAESTRO_TIMEOUT_SCALE")); }
+        catch { return 1.0; }
+    }
+
+    /// <summary>The factor a value of the variable means: 1.0 for none, for
+    /// text that is no number and for a number out of range.</summary>
+    internal static double FactorOf(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return 1.0;
+
+        if (!double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out double v))
         {
-            string? raw = Environment.GetEnvironmentVariable("HIDMAESTRO_TIMEOUT_SCALE");
-            if (string.IsNullOrWhiteSpace(raw)) return 1.0;
-
-            if (!double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out double v))
-            {
-                System.Diagnostics.Debug.WriteLine(
-                    $"[HIDMaestro] HIDMAESTRO_TIMEOUT_SCALE='{raw}' is not a number; using 1.0");
-                return 1.0;
-            }
-
-            if (v < 0.1 || v > 100.0)
-            {
-                System.Diagnostics.Debug.WriteLine(
-                    $"[HIDMaestro] HIDMAESTRO_TIMEOUT_SCALE={v} out of range [0.1, 100.0]; using 1.0");
-                return 1.0;
-            }
-
-            return v;
-        }
-        catch
-        {
+            System.Diagnostics.Debug.WriteLine(
+                $"[HIDMaestro] HIDMAESTRO_TIMEOUT_SCALE='{raw}' is not a number; using 1.0");
             return 1.0;
         }
+
+        // NaN parses as a number and is neither below nor above a bound.
+        if (!(v >= 0.1 && v <= 100.0))
+        {
+            System.Diagnostics.Debug.WriteLine(
+                $"[HIDMaestro] HIDMAESTRO_TIMEOUT_SCALE={v} out of range [0.1, 100.0]; using 1.0");
+            return 1.0;
+        }
+
+        return v;
     }
 }

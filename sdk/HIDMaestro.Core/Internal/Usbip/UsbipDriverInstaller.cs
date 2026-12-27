@@ -342,14 +342,20 @@ internal static partial class UsbipDriverInstaller
     // It acts on host controllers whose usbip2_ude.sys bytes match a release
     // an earlier HIDMaestro installed (LegacyUdes), whoever installed them:
     // the same release from usbip-win2's own installer, as Handheld
-    // Companion's 0.9.7.7, has the same bytes and is moved too. A host
-    // controller whose bytes are none of them is left alone.
+    // Companion's 0.9.7.7, has the same bytes and is moved too. So is every
+    // other host controller that speaks an older request layout than the
+    // pinned release, as 0.9.7.8 and 0.9.8.0 do: none of them receives in
+    // the network stack's callbacks the way the SDK asks for
+    // (VhciClient.PluginRequest). One that speaks the pinned release's
+    // layout, and one whose layout the SDK does not know, is left alone.
 
-    /// <summary>A host controller an earlier HIDMaestro release installed:
-    /// its usbip2_ude.sys hash, and the build stamp in its INF DriverVer,
-    /// which tells its package apart in %windir%\INF.</summary>
+    /// <summary>An older host controller: its usbip2_ude.sys hash, and the
+    /// build stamp in its INF DriverVer, which tells its package apart in
+    /// %windir%\INF. An empty stamp could not be read, and the package
+    /// stays.</summary>
     internal readonly record struct LegacyUde(string Version, bool Arm64, string SysSha256, string DriverVer);
 
+    /// <summary>The ones an earlier HIDMaestro release installed.</summary>
     internal static readonly LegacyUde[] LegacyUdes =
     {
         // 04/19/2026,21.14.27.907. Installed through v1.8.1.
@@ -457,13 +463,38 @@ internal static partial class UsbipDriverInstaller
         if (sys == null || !File.Exists(sys)) return null;
         string installed = Sha256Of(sys);
         bool arm64 = RuntimeInformation.OSArchitecture == Architecture.Arm64;
-        foreach (var legacy in LegacyUdes)
-            if (legacy.Arm64 == arm64 && installed.Equals(legacy.SysSha256, StringComparison.OrdinalIgnoreCase))
-                return legacy;
+        if (LegacyUdeOf(installed, arm64, VhciClient.InstalledLayout, InstalledUdeDriverVersion) is LegacyUde older) return older;
         DeviceOrchestrator.LogDiag(
             installed.Equals(PinnedUdeHash("usbip2_ude.sys"), StringComparison.OrdinalIgnoreCase)
                 ? $"UsbipDriverInstaller: host controller is the pinned {Version}."
-                : $"UsbipDriverInstaller: host controller {installed[..16]} is not one HIDMaestro installed; leaving it alone.");
+                : $"UsbipDriverInstaller: host controller {installed[..16]} is none HIDMaestro installed and speaks no older layout; leaving it alone.");
+        return null;
+    }
+
+    /// <summary>The host controller to move off, or null when the installed
+    /// one stays: one of <see cref="LegacyUdes"/> by its bytes, or one that
+    /// speaks an older request layout than the pinned release. The layout
+    /// and the driver version are read only for bytes that are neither
+    /// pinned nor known.</summary>
+    internal static LegacyUde? LegacyUdeOf(string sysSha256, bool arm64, Func<string?> layout, Func<string?> driverVersion)
+    {
+        foreach (var legacy in LegacyUdes)
+            if (legacy.Arm64 == arm64 && sysSha256.Equals(legacy.SysSha256, StringComparison.OrdinalIgnoreCase))
+                return legacy;
+        if (sysSha256.Equals(PinnedUdeHash("usbip2_ude.sys"), StringComparison.OrdinalIgnoreCase)) return null;
+        return layout() is { } spoken && spoken != VhciClient.Layouts[0].Name
+            ? new LegacyUde(spoken, arm64, sysSha256, driverVersion() ?? "")
+            : null;
+    }
+
+    /// <summary>The version part of the DriverVer the running host
+    /// controller was installed with, or null.</summary>
+    private static string? InstalledUdeDriverVersion()
+    {
+        foreach (var (id, present) in HostControllers())
+            if (present && CM_Locate_DevNodeW(out uint devInst, id, CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS &&
+                GetStringProperty(devInst, DEVPKEY_Device_DriverVersion) is { Length: > 0 } version)
+                return version;
         return null;
     }
 
@@ -521,7 +552,7 @@ internal static partial class UsbipDriverInstaller
                 // works and nothing has to be forced. Best effort: a
                 // package left behind is inert, it just ranks first again
                 // if the devnode is ever recreated.
-                foreach (string oem in LegacyUdePackages(old.DriverVer))
+                foreach (string oem in old.DriverVer.Length > 0 ? LegacyUdePackages(old.DriverVer) : new())
                 {
                     int rc = RunPnputil($"/delete-driver {oem}");
                     DeviceOrchestrator.LogDiag($"UsbipDriverInstaller:   pnputil /delete-driver {oem} -> {rc}");
