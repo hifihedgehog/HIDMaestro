@@ -141,7 +141,7 @@ internal static class OrphanOwnership
               $"taken at {take}, first phase at {first}, ROOT and SWD walk at {walk}");
     }
 
-    static string? SourceOf(string relative)
+    internal static string? SourceOf(string relative)
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {

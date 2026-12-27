@@ -588,10 +588,8 @@ public static class DriverBuilder
 
     private static void InstallDriversFrom(string dir)
     {
-        // hidmaestro.inf is the main HID driver. hidmaestro_xusb.inf is the
-        // XUSB companion (setup class System so Windows.Gaming.Input.dll does
-        // not classify it as a second WGI Gamepad; xinput1_4 discovery scans
-        // the {EC87F1E3} interface class directly so it still finds it).
+        // hidmaestro.inf is the main HID driver, hidmaestro_xusb.inf the
+        // XUSB companion.
         // /install reinstalls every present devnode the package matches,
         // another program's controllers and their HID children included, so
         // it runs under the PnP lock, after the deploy lock the caller holds.

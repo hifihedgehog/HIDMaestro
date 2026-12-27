@@ -67,7 +67,8 @@
 //      is declared. A name is for a product ID when its last word is pid or
 //      productid or its last two are product and id (ProductId, hwPid,
 //      idProduct), and unmistakable unless it is a bare pid, which also
-//      names process IDs and property keys. The same for vendor and vid. A
+//      names process IDs and property keys. The pid of an initializer that
+//      sets fmtid too is a property key's. The same for vendor and vid. A
 //      local or field assigned from an expression named for an ID is named
 //      for that ID whatever its own name (ushort maker = profile.VendorId).
 //      By value alone: a catalog vendor ID as a hex literal of four or more

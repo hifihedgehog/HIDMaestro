@@ -36,6 +36,9 @@
 //      the comparison, and a certificate name with no certificate throws.
 //   7. The assembly carries no resource whose name holds signtool or
 //      Inf2Cat.
+//   8. The XUSB companion's INF: the setup class of a real Xbox 360 pad,
+//      with the class entries of Windows' own xusb22.inf, and two install
+//      sections that differ in one string.
 //
 // The reference runs of Inf2Cat and signtool start at normal priority and
 // are stopped only by a hang detector of ten minutes, scaled by
@@ -88,6 +91,7 @@ internal static class Program
         @"root\vid_045e&pid_0291&xi_00",
         @"root\vid_045e&pid_0719&xi_00",
         @"root\hidmaestroxusb",
+        @"root\hidmaestroxusbpad",
     };
 
     static readonly List<string> s_dirs = new();
@@ -114,11 +118,12 @@ internal static class Program
                 Check($"{arch}: hidmaestro_xusb.cat holds HMXInput.dll and hidmaestro_xusb.inf",
                       plan.Count > 1 && Names(plan[1]).SequenceEqual(new[] { "hidmaestro_xusb.inf", "hmxinput.dll" }),
                       plan.Count > 1 ? string.Join(", ", Names(plan[1])) : "");
-                Check($"{arch}: both carry the six hardware IDs of both INFs, in order",
+                Check($"{arch}: both carry the seven hardware IDs of both INFs, in order",
                       plan.All(p => p.HardwareIds.SequenceEqual(DriverHwids)),
                       plan.Count > 0 ? string.Join(" | ", plan[0].HardwareIds) : "");
                 string os = arch == Architecture.Arm64 ? "_v100_ARM64_RS3" : "_v100_X64";
                 Check($"{arch}: OS is {os}", plan.All(p => p.Os == os));
+                CompanionInf(arch, Path.Combine(dir, "hidmaestro_xusb.inf"));
 
                 var written = DriverCatalog.Write(dir, arch);
                 foreach (var p in plan) CheckCatalog(arch.ToString(), p, os);
@@ -207,6 +212,54 @@ internal static class Program
         }
         Check($"every {arch} driver package resource is embedded", missing.Count == 0, string.Join(", ", missing));
         return missing.Count == 0 ? dir : null;
+    }
+
+    // ── 8. The XUSB companion's INF ──────────────────────────────────────
+
+    /// <summary>Windows.Gaming.Input takes a device of the class XnaComposite
+    /// for an XUSB pad, and a HID device below it for a part of that pad.
+    /// GameInput takes a pad whose XUSB device has the upper filter string
+    /// xinputhid for an Xbox One pad. So every companion has the class, and
+    /// an Xbox 360 pad's alone, which the SDK gives the hardware ID
+    /// root\HIDMaestroXusbPad, has a section without the string.</summary>
+    static void CompanionInf(Architecture arch, string file)
+    {
+        var inf = DriverCatalog.InfFile.Read(file);
+        static string? Version(DriverCatalog.InfFile f, string key) =>
+            f.Section("version").FirstOrDefault(l => l.Key == key)?.Fields[0];
+        static List<string> Lines(DriverCatalog.InfFile f, string section) =>
+            f.Section(section).Select(l => $"{l.Key}={string.Join(",", l.Fields.Select(f.Resolve))}".ToLowerInvariant()).ToList();
+        static List<string> ClassEntries(DriverCatalog.InfFile f) =>
+            f.Section("classinstall32").Where(l => l.Key == "addreg").SelectMany(l => l.Fields).SelectMany(s => Lines(f, s)).ToList();
+
+        Check($"{arch}: the companion's setup class is XnaComposite {{d61ca365-5af4-4486-998b-9db4734c6ca3}}",
+              Version(inf, "class") == "xnacomposite" && Version(inf, "classguid") == "{d61ca365-5af4-4486-998b-9db4734c6ca3}",
+              $"{Version(inf, "class")} {Version(inf, "classguid")}");
+        string windows = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "INF", "xusb22.inf");
+        if (File.Exists(windows))
+        {
+            var real = DriverCatalog.InfFile.Read(windows);
+            var (ours, theirs) = (ClassEntries(inf), ClassEntries(real));
+            Check($"{arch}: the class and its entries are the ones of Windows' xusb22.inf",
+                  Version(real, "class") == Version(inf, "class") && Version(real, "classguid") == Version(inf, "classguid")
+                  && theirs.Count > 0 && ours.SequenceEqual(theirs), $"{string.Join(" | ", ours)} against {string.Join(" | ", theirs)}");
+        }
+        else Note($"{arch}: no xusb22.inf in {Path.GetDirectoryName(windows)}: the class entries are not compared");
+
+        string? SectionOf(string id) => inf.Section(arch == Architecture.Arm64 ? "standard.ntarm64" : "standard.ntamd64")
+            .Where(l => l.Fields.Count > 1 && l.Fields.Skip(1).Contains(id)).Select(l => l.Fields[0]).SingleOrDefault();
+        Check($"{arch}: root\\HIDMaestroXusbPad has a section of its own, and every other ID the one with the string",
+              SectionOf(DriverHwids[^1]) == "xusb_pad_install" && DriverHwids[2..^1].All(id => SectionOf(id) == "xusb_install"),
+              string.Join(", ", DriverHwids[2..].Select(id => $"{id}: {SectionOf(id) ?? "none"}")));
+        var differ = new[] { ".nt", ".nt.services", ".nt.wdf" }
+            .Where(part => Lines(inf, "xusb_install" + part) is var a && (a.Count == 0 || !a.SequenceEqual(Lines(inf, "xusb_pad_install" + part)))).ToList();
+        Check($"{arch}: the two sections copy the same files, add the same service and give UMDF the same settings", differ.Count == 0, string.Join(", ", differ));
+        List<string> Registry(string section) => inf.Section(section + ".nt.hw").Where(l => l.Key == "addreg")
+            .SelectMany(l => l.Fields).SelectMany(s => Lines(inf, s)).ToList();
+        var (all, pad) = (Registry("xusb_install"), Registry("xusb_pad_install"));
+        Check($"{arch}: and write the same registry values, the string xinputhid in UpperFilters aside",
+              pad.Count > 0 && all.Except(pad).SequenceEqual(new[] { "=hkr,,upperfilters,0x00010008,xinputhid" }) && !pad.Except(all).Any(),
+              $"{string.Join(" | ", all)} against {string.Join(" | ", pad)}");
     }
 
     // ── 2. The written catalog, read with this probe's own decoder ──────

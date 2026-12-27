@@ -187,12 +187,15 @@ internal static class Native
 
     /// <summary>Neither live nor phantom: what DeviceManager.RemoveDevice ends with.
     /// A USB/IP persona leaves by a bus unplug, after which Windows keeps a
-    /// not-present record of the USB device and each devnode below it, so
-    /// for a devnode of a USB device's tree (<see cref="Subtree"/>) gone means
+    /// not-present record of the USB device and each devnode below it, and
+    /// SwDeviceClose keeps the record of a software device, which the
+    /// phantom cleanup of a later program deletes. So for a devnode of a USB
+    /// device's tree (<see cref="Subtree"/>) and for one under SWD gone means
     /// not present.</summary>
     internal static bool IsGone(string instanceId)
     {
         if (CM_Locate_DevNodeW(out _, instanceId, 0) == 0) return false;
+        if (instanceId.StartsWith(@"SWD\", StringComparison.OrdinalIgnoreCase)) return true;
         lock (s_usbTree) if (s_usbTree.Contains(instanceId)) return true;
         return CM_Locate_DevNodeW(out _, instanceId, 1) != 0;
     }

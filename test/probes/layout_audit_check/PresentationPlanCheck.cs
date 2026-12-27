@@ -5,7 +5,8 @@
 // presentation-plan-changes.txt lists that profile, field and new value,
 // with the lane that made the change and its reason, and every listed
 // change must happen. The golden file is never written again to absorb a
-// change: an intended change goes in the change list.
+// change: an intended change goes in the change list. A field no plan has
+// any more goes in Retired.
 //
 //   LayoutAuditCheck --record-plan <file>   write the record, for the
 //                                           commit that lifts the decisions
@@ -111,8 +112,52 @@ internal static class PresentationPlanCheck
         }
     }
 
+    /// <summary>The golden record's fields that the plan has no longer, each
+    /// with the reason.</summary>
+    static readonly (string Field, string Why)[] s_retired =
+    {
+        ("upperFilterTripwire",
+         "it put the string xinputhid on the HID parent of a pad with an XUSB companion, so that Windows.Gaming.Input left the pad to the companion. " +
+         "Since 2.4.4 that parent is below the companion, whose setup class XnaComposite counts the HID device to it, and no plan asks for the string there"),
+    };
+
     internal static string Record(HMContext ctx) =>
         string.Concat(Cases(ctx).Select(c => PresentationPlan.Of(c.Profile.Inner).Describe(c.Id)));
+
+    /// <summary>The records a running controller keeps free of the filter
+    /// xinputhid (RecordFilterWatch.RecordsOf). A program on v1.3.16 to
+    /// v2.4.3 writes it on names that start with HIDMAESTRO or VID_: the HID
+    /// parent's, an Xbox 360 pad's companion and the device above a wired
+    /// Xbox One or Series pad's parent. The parent of a Bluetooth Xbox pad has
+    /// it from the INF, and a companion below such a parent keeps it on
+    /// purpose. Returns the number of failures.</summary>
+    internal static int WatchedRecords(HMContext ctx, Action<string, bool, string> check)
+    {
+        const string token = "HM_0123456789ABCDEF";
+        var wrong = new List<string>();
+        int plain = 0, pads360 = 0, wired = 0, none = 0;
+        foreach (var (id, profile) in Cases(ctx))
+        {
+            var plan = PresentationPlan.Of(profile.Inner);
+            string? parent = plan.ParentId(token);
+            var want = new List<string>();
+            if (parent != null && !plan.HardwareIds.Contains(@"root\HIDMaestroXinputBus")
+                && (parent.StartsWith(@"SWD\VID_", StringComparison.Ordinal) || parent.StartsWith(@"SWD\HIDMAESTRO", StringComparison.Ordinal)))
+            {
+                want.Add(parent);
+                if (plan.CompanionHardwareIds.Contains(@"root\HIDMaestroXusbPad")) { want.Add($@"SWD\HIDMAESTRO\{token}"); pads360++; }
+                else if (plan.CompanionHardwareIds.Count > 0) { want.Add($@"SWD\HIDMAESTRO_GIP\{token}"); wired++; }
+                else plain++;
+            }
+            else none++;
+            var got = parent == null ? new List<string>() : RecordFilterWatch.RecordsOf(plan, parent, token).ToList();
+            if (!got.SequenceEqual(want)) wrong.Add($"{id}: {string.Join(" ", got)}, not {string.Join(" ", want)}");
+        }
+        bool ok = wrong.Count == 0 && plain > 0 && pads360 > 0 && none > 0;
+        check("a running controller keeps xinputhid off every record an older program writes it on", ok,
+              ok ? $"{plain} with one record, {pads360} with their XUSB companion's, {wired} with the one of the device above, {none} with none" : string.Join("; ", wrong.Take(5)));
+        return ok ? 0 : 1;
+    }
 
     static Dictionary<string, string> Parse(string text)
     {
@@ -149,7 +194,16 @@ internal static class PresentationPlanCheck
             }
 
         int fails = 0, changed = 0;
-        foreach (string key in golden.Keys.Union(now.Keys).OrderBy(k => k, StringComparer.Ordinal))
+        foreach (var (field, why) in s_retired)
+        {
+            var dropped = golden.Keys.Where(k => k.EndsWith(" " + field, StringComparison.Ordinal)).ToList();
+            foreach (string key in dropped) golden.Remove(key);
+            var left = now.Keys.Concat(listed.Keys).Where(k => k.EndsWith(" " + field, StringComparison.Ordinal)).ToList();
+            bool gone = dropped.Count > 0 && left.Count == 0;
+            if (!gone) fails++;
+            check($"plan field {field}: retired, and no plan or listed change has it", gone, gone ? why : string.Join(", ", left.Take(5)));
+        }
+        foreach (string key in golden.Keys.Union(now.Keys).Union(listed.Keys).OrderBy(k => k, StringComparer.Ordinal))
         {
             string was = golden.TryGetValue(key, out var g) ? g : "<absent>";
             string isNow = now.TryGetValue(key, out var n) ? n : "<absent>";

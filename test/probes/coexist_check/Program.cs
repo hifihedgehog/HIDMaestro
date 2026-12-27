@@ -27,10 +27,15 @@
 //      same from its first create, beside a running v1.12.0 program's
 //      controller and once every v1.12.0 controller is gone, and its
 //      controllers work: input, a Sony feature answer, an XUSB interface
-//      (SectionECreate.cs). The v1.11.0 program's cleanup deletes the
-//      joy.cpl keys under the Microsoft, Sony and VID 0000 prefixes, which
-//      go back as they were once it ends (OemSnapshot.cs), as they do
-//      after M's.
+//      (SectionECreate.cs). A v1.12.0 program's Xbox 360 controller writes
+//      a filter on the record of a running DualShock 4's parent, and the
+//      next create of the DualShock 4 takes it off. Each of its creates
+//      sets its own driver up, and a create over a record of an earlier
+//      life installs this release's again (SectionEOldFilter.cs).
+//      "oldfilter" runs those two alone. The v1.11.0 program's cleanup
+//      deletes the joy.cpl keys under the Microsoft, Sony and VID 0000
+//      prefixes, which go back as they were once it ends (OemSnapshot.cs),
+//      as they do after M's.
 //   F. Two programs call InstallDriver at the same moment on a machine
 //      without the driver. One deploys, the other finds it current, and
 //      both succeed.
@@ -262,6 +267,7 @@ internal static partial class Program
         if (args.Length > 1 && args[0] == "exitcut-child") return ExitCutChild(args[1] == "early");
         if (args.Length > 0 && args[0] == "capture") return Capture(args);
         if (args.Length > 0 && args[0] == "child-paths") return ChildPathRivals();
+        if (args.Length > 0 && args[0] == "lists") return Lists(args[1..]);
 
         Console.WriteLine("=== Programs that embed HIDMaestro, side by side ===");
         string only = args.Length > 0 ? args[0].ToUpperInvariant() : "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -304,17 +310,18 @@ internal static partial class Program
             Clean(startNext: false);
             return rc;
         }
-        if (args.Length > 0 && args[0] == "heldpad")
+        if (args.Length > 0 && args[0] is "heldpad" or "oldfilter")
         {
+            var (section, part, body) = args[0] == "heldpad" ? ('M', "M4", (Action)SectionMHeldPad) : ('E', "E8 and E9", SectionEOldFilter);
             OemSnapshot.RestoreLeft();
             Clean(startNext: false);
             ReadMachineBackend();
             Console.WriteLine();
-            if (NotOnThisBackend('M') is { } condition) Console.WriteLine($"  [SKIP] M4: {condition}");
+            if (NotOnThisBackend(section) is { } condition) Console.WriteLine($"  [SKIP] {part}: {condition}");
             else
             {
-                try { SectionMHeldPad(); }
-                catch (Exception ex) { Check("M4 ran to the end", false, $"{ex.GetType().Name}: {ex.Message}"); }
+                try { body(); }
+                catch (Exception ex) { Check($"{part} ran to the end", false, $"{ex.GetType().Name}: {ex.Message}"); }
                 Clean(startNext: false);
             }
             Console.WriteLine($"=== {s_total - s_failures}/{s_total} checks passed ===");
@@ -982,6 +989,10 @@ internal static partial class Program
 
         // E6 and E7: the same through a create, with no InstallDriver.
         SectionECreate();
+
+        // E8 and E9: what an older program's create leaves in the way of the
+        // next create over a kept record.
+        SectionEOldFilter();
 
         // E5. A driver newer than the SDK is never replaced.
         Uninstall();
