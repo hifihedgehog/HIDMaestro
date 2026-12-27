@@ -11,7 +11,9 @@ internal static class Fixtures
     // Read as sdk\HIDMaestro.Core\HMLayout.cs, so the table's HMLayout.cs
     // entries apply. Line 27 is a frozen-compat marker in a C# comment.
     // Lines 28 to 34 are the review's F13 forms, line 35 a split comparison
-    // with no ID beside it, which does not count.
+    // with no ID beside it, which does not count. Line 36 is a property key,
+    // whose pid beside fmtid names no product, and line 37 the same number
+    // in an initializer that is none.
     const string CsSource = """"
         enum HMButtonRole { Xbox, ModeSwitchLow, SwitchMode, Ps }
         class Fixture
@@ -48,6 +50,8 @@ internal static class Fixtures
             const string Brand = "Nintendo";
             static bool M5(string manufacturer) => manufacturer.StartsWith(Brand);
             static bool M6(byte hi, byte lo) => hi == 0x20 && lo == 0x09;
+            static readonly DEVPROPKEY K1 = new() { fmtid = new Guid(1, 2, 3, new byte[] { 4 }), pid = 2508 };
+            static readonly Row K2 = new() { id = new Guid(1, 2, 3, new byte[] { 4 }), pid = 2508 };
         }
         """";
 
@@ -59,7 +63,7 @@ internal static class Fixtures
         "21 device names in strings", "21 device names in strings", "21 profile ids", "22 device names in strings",
         "24 vendor IDs", "25 vendor IDs", "27 frozen-compat markers",
         "28 vendor IDs", "28 vendor IDs", "29 vendor IDs", "29 vendor IDs", "30 product IDs", "31 product IDs",
-        "32 product IDs", "33 device names in strings", "34 device names in strings",
+        "32 product IDs", "33 device names in strings", "34 device names in strings", "37 product IDs",
     };
 
     // Read as driver\fixture.c. Lines 6 and 8 are region markers and line

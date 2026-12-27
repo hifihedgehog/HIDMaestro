@@ -346,9 +346,9 @@ internal static partial class Program
     /// <summary>The present HIDMaestro devices whose Device Parameters carry
     /// ControllerIndex <paramref name="index"/>: under ROOT and SWD, every
     /// instance of the HIDMAESTRO enumerator and every instance named HM_
-    /// (DeviceIdentity's token) of any other, such as a pad's
-    /// SWD\VID_xxxx&amp;PID_yyyy. A key that cannot be read is named in
-    /// <paramref name="unreadable"/>.</summary>
+    /// (DeviceIdentity's token) of any other, such as SWD\VID_BEEF&amp;PID_F0C1
+    /// and a v1.12.0 program's ROOT\HIDClass. A key that cannot be read is
+    /// named in <paramref name="unreadable"/>.</summary>
     static List<string> IndexDevices(int index, List<string>? unreadable = null)
     {
         var list = new List<string>();

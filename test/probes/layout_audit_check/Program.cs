@@ -16,6 +16,8 @@
 //      for the changes presentation-plan-changes.txt lists.
 //      A digitizer a program builds has its parent under ROOT, and any
 //      other plain device in a container of its own.
+//      A running controller keeps the filter xinputhid off every record
+//      an older program writes it on.
 //   6. Every profile's Button-page buttons are numbered by usage, so
 //      HMButton bit n writes the button the layout numbers n, and the
 //      Stadia pads' A, B, X, Y and Capture land on the bits SDL reads.
@@ -335,6 +337,7 @@ internal static class Program
             Path.Combine(AppContext.BaseDirectory, "presentation-plan-changes.txt"),
             (name, ok, detail) => Check(name, ok, detail));
         PresentationPlanCheck.Digitizers(Check);
+        PresentationPlanCheck.WatchedRecords(ctx, Check);
 
         Console.WriteLine();
         Console.WriteLine($"  Catalog: {totalProfiles} deployable profiles");

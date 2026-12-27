@@ -78,7 +78,8 @@ typedef struct _XUSB_ANSWER {
 } XUSB_ANSWER;
 
 /* XINPUT_GAMEPAD as the XUSB state carries it at byte 11: wButtons, the
- * triggers, then the sticks. */
+ * triggers, then the sticks. Extra is the state's last byte, whose bit 0
+ * is Share on a pad that has one (OpenXInput's ExtraSystemButtons). */
 typedef struct _XUSB_PAD {
     USHORT Buttons;
     UCHAR  LeftTrigger;
@@ -87,6 +88,7 @@ typedef struct _XUSB_PAD {
     SHORT  ThumbLY;
     SHORT  ThumbRX;
     SHORT  ThumbRY;
+    USHORT Extra;
 } XUSB_PAD;
 
 typedef struct _COMPANION_CTX {
@@ -1027,13 +1029,12 @@ NTSTATUS CompanionDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT Devic
      * answers the companion holds, so no reader opens a device that would
      * answer nothing (a v1 program's, decision (c)).
      *
-     * HIDMAESTRO publishes ONLY GUID_DEVINTERFACE_XUSB. With our INF's
-     * UpperFilters="xinputhid" tripwire, ProviderManagerWorker::OnPnpDeviceAdded
-     * sees cVar3=true AND interface==XUSB {ec87f1e3}, and dispatches via the
-     * XUSB path (LAB_18005f241). Publishing additional interfaces (WinExInput,
-     * speculative WGI_UNK1) produces extra PnpDevice arrivals that confuse WGI
-     * into classifying our one logical controller as multiple WGI entities
-     * (docs/INTERNALS.md, Device Trees: Xbox 360 Family). */
+     * The companion publishes ONLY GUID_DEVINTERFACE_XUSB. Windows.Gaming.Input
+     * reads a device of our INF's setup class, XnaComposite, on that interface
+     * (ProviderManagerWorker::OnPnpDeviceAdded). Any other interface here
+     * (WinExInput, speculative WGI_UNK1) produces extra PnpDevice arrivals that
+     * confuse WGI into classifying our one logical controller as multiple WGI
+     * entities (docs/INTERNALS.md, Device Trees: Xbox 360 Family). */
     if (GetCompanionCtx(device)->Contract)
         WdfDeviceCreateDeviceInterface(device, (LPGUID)&XUSB_GUID, NULL);
 
@@ -1075,6 +1076,7 @@ static VOID DecodeGipToXInput(_In_reads_(14) const UCHAR *d, _Out_ XUSB_PAD *pad
         case 7: buttons |= 0x0004; break; case 8: buttons |= 0x0005; break;
     }
     pad->Buttons = buttons;
+    pad->Extra = (btnHigh & 0x80) ? 0x01 : 0x00;
     pad->LeftTrigger = (UCHAR)((*(const USHORT UNALIGNED *)&d[8] & 0x03FF) * 255 / 1023);
     pad->RightTrigger = (UCHAR)((*(const USHORT UNALIGNED *)&d[10] & 0x03FF) * 255 / 1023);
     pad->ThumbLX = (SHORT)((int)(*(const USHORT UNALIGNED *)&d[0]) - 32768);
@@ -1114,6 +1116,7 @@ static VOID BuildXusbState(_In_ PCOMPANION_CTX ctx, _Out_writes_(29) UCHAR state
     *(SHORT UNALIGNED *)&state[0x11] = ctx->LastPad.ThumbLY;
     *(SHORT UNALIGNED *)&state[0x13] = ctx->LastPad.ThumbRX;
     *(SHORT UNALIGNED *)&state[0x15] = ctx->LastPad.ThumbRY;
+    state[0x1C] = (UCHAR)ctx->LastPad.Extra;
 }
 
 /* The request's handle carries the last report now. Under ReportLock. */

@@ -603,8 +603,8 @@ internal static class OwnerSweep
         }
     }
 
-    /// <summary>One controller's devnodes, the main node first so its
-    /// children cascade, then whatever companion is left. Returns true once
+    /// <summary>One controller's devnodes, a device that others stand below
+    /// last (<see cref="DeviceManager.InRemovalOrder"/>). Returns true once
     /// none of them and none of the children they had is in the device
     /// tree.
     ///
@@ -622,7 +622,7 @@ internal static class OwnerSweep
     {
         var removed = new List<string>();
         long left = DeviceManager.RemovalsLeftHere;
-        foreach (string id in group.InstanceIds.OrderBy(id => id.StartsWith(@"ROOT\", StringComparison.OrdinalIgnoreCase) ? 0 : 1))
+        foreach (string id in DeviceManager.InRemovalOrder(group.InstanceIds))
         {
             removed.Add(id);
             try
@@ -664,8 +664,7 @@ internal static class OwnerSweep
     /// create gives its own parent, null when it makes none on the driver.
     /// That one goes at the registration gate, as the parent's prior life. A
     /// software device under that ID, which every parent but a digitizer's
-    /// and an Xbox 360 pad's is, goes here, before the create counts the
-    /// XInput slots in use.
+    /// is, goes here, before the create counts the XInput slots in use.
     ///
     /// <para>An XUSB companion goes here, though the create's own has the
     /// same ID. The one left has the hardware IDs of the closed program's
@@ -701,10 +700,9 @@ internal static class OwnerSweep
     /// held.</exception>
     internal static void RemoveLeftover(OwnerCensus.DeviceGroup leftover, int leasedIndex, string? ownParent)
     {
-        var ids = leftover.InstanceIds
+        var ids = DeviceManager.InRemovalOrder(leftover.InstanceIds
             .Where(id => !(id.StartsWith(@"ROOT\", StringComparison.OrdinalIgnoreCase)
-                           && string.Equals(id, ownParent, StringComparison.OrdinalIgnoreCase)))
-            .OrderBy(id => id.StartsWith(@"ROOT\", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                           && string.Equals(id, ownParent, StringComparison.OrdinalIgnoreCase))))
             .ToList();
         if (ids.Count == 0) return;
         if (leftover.LegacyHeldIndex() is int held)
