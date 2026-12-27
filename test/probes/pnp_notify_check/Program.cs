@@ -46,8 +46,12 @@
 // "measure [cycles]" times Dispose per profile type on live devices, and
 // "measure4 [cycles]" times four controllers of each type disposed together
 // (Measure.cs, elevated, through the bench only). "veto" disposes
-// controllers while another holder keeps their HID children open (Veto.cs,
-// elevated).
+// controllers while another holder keeps their HID children open, and "veto
+// pad" an Xbox 360 pad alone (Veto.cs, elevated). "killed [ms]" ends a
+// program that holds an Xbox 360 pad, takes its devices down and makes the
+// next pad of its identity, watched for so many milliseconds (Killed.cs,
+// elevated). "once [rounds] [profile or all] [hmswd.exe]" counts how often
+// each device of a pad goes and comes at its Dispose (Once.cs, elevated).
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -430,6 +434,8 @@ internal static class Program
         // A writer process of offline part 12 (DiagLogAppend.cs), whose
         // environment its parent sets.
         if (mode == "diag-append") return DiagLogAppend.Child(args);
+        // The program "killed" ends.
+        if (mode == Killed.ChildArgument && args.Length == 3) return Killed.Child(args[1], args[2]);
         // The offline modes touch no device. Their lines stay out of the
         // diag log a live run on this machine writes (HIDMAESTRO_DIAG=1),
         // which is read once, when DeviceOrchestrator first loads.
@@ -455,7 +461,9 @@ internal static class Program
             return 2;
         }
 
-        if (mode == "veto") return Veto.Run();
+        if (mode == "veto") return Veto.Run(padAlone: args.Length > 1 && args[1] == "pad");
+        if (mode == "killed") return Killed.Run(args.Length > 1 ? int.Parse(args[1]) : 500);
+        if (mode == "once") return Once.Run(args[1..]);
         if (mode == "measure") return Measure.Run(args.Length > 1 ? int.Parse(args[1]) : 30);
         if (mode == "measure4") return Measure.RunBatch(args.Length > 1 ? int.Parse(args[1]) : 30);
 

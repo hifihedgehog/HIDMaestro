@@ -1172,7 +1172,7 @@ $script:ByDesignSkips = @(
        Why = "a part of HIDMaestro's WinUSB package, which Windows on ARM64 refuses" }
     @{ Scenario = 'S72_Protected_Staging'; Pattern = "I: a deploy stages HIDMaestro's driver payload and hmswd\.exe, and this machine's backend is USB/IP,"
        Why = 'a part of the UMDF2 backend' }
-    @{ Scenario = 'S77_Pnp_Notify'; Pattern = "[a-z0-9-]+: (the SDK's removal test: on USB/IP the Dispose unplugs the device|a child's REMOVED before RemoveDevice let the PnP lock go: on USB/IP no RemoveDevice runs)"
+    @{ Scenario = 'S77_Pnp_Notify'; Pattern = "[a-z0-9-]+: (the SDK's removal test: on USB/IP the Dispose unplugs the device|a child's REMOVED before RemoveDevice let the PnP lock go: on USB/IP no RemoveDevice runs|the order in which a closed program's pad goes: on USB/IP Windows removes a pad's devices with their USB device$|how often its Dispose removes a software device: on USB/IP a pad has none$)"
        Why = 'a part of the UMDF2 backend' }
     @{ Scenario = 'S87_Interop_Decl'; Pattern = 'DifRemoveDevice and the record a UMDF2 dispose leaves: the controller ran on USB/IP$'
        Why = 'a part of the UMDF2 backend' }
@@ -2839,7 +2839,14 @@ function Scenario-Json-Parity {
 # touchscreen's parent still is: the device must go, and the next create at
 # its identity must start. A create of the software device must start while
 # the handle is still open too, and a create over a record left without its
-# driver starts on a path of its own in both places.
+# driver starts on a path of its own in both places. The same two holders
+# keep an Xbox 360 pad, whose two devices must both go. Then a program with
+# an Xbox 360 pad is killed, and the pad is taken down by a sweep and by the
+# next create of its identity: its HID parent must leave by its own close,
+# before the companion above it, and must not come back beside the next pad.
+# In the last part six pads are created and disposed of twice each while
+# Windows' own events are read: a Dispose removes every device of the pad
+# once and starts none again.
 function Scenario-Pnp-Notify {
     Invoke-Probe -Dir 'pnp_notify_check' -Exe 'PnpNotifyCheck.exe' -Arguments 'offline' -Tag 'offline' `
                  -Message 'the removal test or the registration gate answered before a removal was complete (see probe stdout)'
@@ -2849,6 +2856,10 @@ function Scenario-Pnp-Notify {
                  -Message 'PnP notifications stopped reaching the SDK''s waits (see probe stdout)' -SkipCodes 2
     Invoke-Probe -Dir 'pnp_notify_check' -Exe 'PnpNotifyCheck.exe' -Arguments 'veto' -Tag 'veto' `
                  -Message 'a controller whose HID child another program keeps open was not removed, or its records were broken (see probe stdout)' -SkipCodes 2
+    Invoke-Probe -Dir 'pnp_notify_check' -Exe 'PnpNotifyCheck.exe' -Arguments 'killed' -Tag 'killed' `
+                 -Message 'an Xbox 360 pad of a killed program was taken down in the wrong order, came back or stood in the way of the next one (see probe stdout)' -SkipCodes 2
+    Invoke-Probe -Dir 'pnp_notify_check' -Exe 'PnpNotifyCheck.exe' -Arguments 'once' -Tag 'once' `
+                 -Message 'a Dispose removed a device of its pad more than once, or started one again on the way out (see probe stdout)' -SkipCodes 2
 }
 
 # S78: what a build of the SDK carries. The release build must carry the
