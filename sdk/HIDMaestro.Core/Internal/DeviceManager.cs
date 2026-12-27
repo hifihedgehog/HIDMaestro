@@ -1515,8 +1515,10 @@ public static partial class DeviceManager
     /// (DeviceOrchestrator.RemoveOwnedInterfaceEntries) and the ghost XUSB
     /// sweep. The rest are on a controller's own devnode: the orphan
     /// instance key a ROOT registration deletes, the ParentIdPrefix it
-    /// writes and the xinputhid a software registration takes off the record
-    /// it takes over, each inside its registration's hold, a software
+    /// writes, the xinputhid a software registration takes off the record it
+    /// takes over and the flag in ConfigFlags with which it has Windows
+    /// install that record again (DriverDeploy.RefreshRecord), each inside
+    /// its registration's hold, a software
     /// parent's ParentIdPrefix after its registration, and the
     /// ControllerIndex value in Device Parameters. The Everything
     /// cleanup deletes every HIDMaestro instance's Device Parameters after
