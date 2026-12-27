@@ -313,9 +313,7 @@ internal static partial class Program
             var other = Copy("descriptor", b => b.Descriptor(mine));
             Presents(other, own: true, $"{pad.Id}, a copy with a descriptor of its own");
             Check($"{pad.Id}, a copy with a descriptor of its own: programs read that descriptor on UMDF2", other.FormOn(HMBackend.Umdf2).Inner.GetDescriptorBytes()!.AsSpan().SequenceEqual(mine));
-            var swapped = Enumerable.Range(0, 12).ToArray();
-            (swapped[0], swapped[1]) = (swapped[1], swapped[0]);
-            Presents(Copy("buttons", b => b.ButtonMap(swapped)), own: true, $"{pad.Id}, a copy with A and B swapped in its button map");
+            Presents(Copy("buttons", b => b.ButtonMap(SwappedMap())), own: true, $"{pad.Id}, a copy with A and B swapped in its button map");
             Presents(Copy("axes", b => b.AxisMap(new Dictionary<string, string> { ["0x33"] = "rightStickX", ["0x34"] = "rightStickY" })), own: true, $"{pad.Id}, a copy with an axis map of its own");
         }
     }
@@ -324,6 +322,14 @@ internal static partial class Program
     /// ten buttons.</summary>
     static byte[] OwnDescriptor() => new HidDescriptorBuilder().Gamepad()
         .AddStick("Left").AddStick("Right").AddTrigger("Left").AddTrigger("Right").AddHat().AddButtons(10).Build();
+
+    /// <summary>Twelve buttons in order, the first two swapped.</summary>
+    static int[] SwappedMap()
+    {
+        var map = Enumerable.Range(0, 12).ToArray();
+        (map[0], map[1]) = (map[1], map[0]);
+        return map;
+    }
 
     /// <summary>What <paramref name="p"/> presents on each backend: on
     /// USB/IP the block's device, on UMDF2 that device or, with
