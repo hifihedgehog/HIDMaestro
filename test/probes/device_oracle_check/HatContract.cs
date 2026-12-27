@@ -17,6 +17,10 @@
 // program, or from 0 to 7 when the profile has none, whatever range the
 // form's field has.
 //
+// An angle between two directions is the nearest one, and the same one in
+// degrees and in hundredths, in the hat field, the slice and the codec's
+// fields alike.
+//
 // An angle that is no number, or an infinite one, is rest. A HatRaw past the
 // end of its range is the last direction or rest, as the form reads it, and
 // never one of them in the report and the other in the slice beside it.
@@ -42,6 +46,14 @@ internal static class HatContract
     const int FirstIndex = 9100;
 
     static readonly string[] Ways = { "Hat", "HatDegrees", "HatHundredths", "HatRaw" };
+
+    /// <summary>Angles in hundredths of a degree beside the eight directions:
+    /// on both sides of the point between two, on it, and past a turn.</summary>
+    static readonly int[] s_between =
+    {
+        1, 100, 2225, 2250, 2275, 4400, 4600, 6725, 6750, 6775, 8900, 11250, 11275, 13400, 15725, 15750, 17900,
+        20250, 20275, 22400, 24725, 24750, 26900, 29250, 29275, 31400, 33725, 33750, 33775, 35000, 35999, -100, -4400,
+    };
 
     internal static int Run()
     {
@@ -70,6 +82,16 @@ internal static class HatContract
                     Console.WriteLine($"  [FAIL] hat-contract: {name}: {(HMHat)at} given as {Ways[way]} is not the frame Hat gives: {Difference(frames[0][at], frames[way][at])}");
                     bad++;
                 }
+                var degrees = Sent(p, form, FirstIndex + 1, s_between.Select(h => new HMGamepadState { HatDegrees = h / 100f }).ToList());
+                var hundredths = Sent(p, form, FirstIndex + 2, s_between.Select(h => new HMGamepadState { HatHundredths = h }).ToList());
+                var nearest = Sent(p, form, FirstIndex, s_between.Select(h => new HMGamepadState { Hat = (HMHat)((int)Math.Round((h + 36000) % 36000 / 4500.0) % 8 + 1) }).ToList());
+                for (int i = 0; i < s_between.Length; i++)
+                    foreach (var (way, got) in new[] { ("HatDegrees", degrees[i]), ("HatHundredths", hundredths[i]) })
+                        if (got != nearest[i])
+                        {
+                            Console.WriteLine($"  [FAIL] hat-contract: {name}: {way} at {(s_between[i] / 100.0).ToString(CultureInfo.InvariantCulture)} degrees is not the nearest direction: {Difference(nearest[i], got)}");
+                            bad++;
+                        }
                 string rest = Frame(p, form, new HMGamepadState()), end = Frame(p, form, new HMGamepadState { HatRaw = (ushort)last });
                 foreach (float angle in new[] { float.NaN, float.PositiveInfinity, float.NegativeInfinity })
                     if (Frame(p, form, new HMGamepadState { HatDegrees = angle, HatRaw = (ushort)last, Hat = HMHat.South }) is var got && got != rest)
@@ -85,7 +107,7 @@ internal static class HatContract
                     }
             }
         bool ok = bad == 0 && moving > 150;
-        Console.WriteLine($"  [{(ok ? "PASS" : "FAIL")}] hat-contract: Hat, HatDegrees, HatHundredths and HatRaw give the same frames for all eight directions and rest, also past their ranges, " +
+        Console.WriteLine($"  [{(ok ? "PASS" : "FAIL")}] hat-contract: Hat, HatDegrees, HatHundredths and HatRaw give the same frames for all eight directions and rest, also between two directions and past their ranges, " +
                           $"{profiles.Count} profiles in {forms} forms, {moving} of them with a D-pad{(bad == 0 ? "" : $", {bad} difference(s)")}");
         return ok ? 0 : 1;
     }
