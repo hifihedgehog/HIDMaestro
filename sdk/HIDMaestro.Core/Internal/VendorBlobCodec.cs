@@ -83,6 +83,11 @@ internal static class VendorBlobCodec
         private uint _accPrevStamp;
         private ulong _acc;
 
+        /// <summary>The effects on the pad's triggers, which the input
+        /// report's trigger-effect fields report. Null for a pad whose
+        /// output report declares none, and the fields then write 0.</summary>
+        internal TriggerEffects? Effects;
+
         /// <summary>The clock the accumulator reads before a consumer stamp
         /// arrives, a Stopwatch-style timestamp, and its ticks per second.
         /// Null reads the Stopwatch. A test sets its own.</summary>
@@ -196,6 +201,9 @@ internal static class VendorBlobCodec
         // frame for a program that reads it.
         bool dUp = false, dDown = false, dLeft = false, dRight = false;
         if (prog.ResolvesDpad) ResolveDpad(in state, out dUp, out dDown, out dLeft, out dRight);
+        // What the triggers' effects do at this pull, once per frame for a
+        // program that reports it.
+        int effects = prog.ReportsEffects && encState.Effects is { } onTriggers ? onTriggers.Next(leftTrigger, rightTrigger) : 0;
         for (int fi = 0; fi < fields.Length; fi++)
         {
             ref readonly var f = ref fields[fi];
@@ -554,6 +562,17 @@ internal static class VendorBlobCodec
                     int level = f.FullValue >= 0 && state.BatteryFull ? f.FullValue : state.BatteryLevel;
                     byte v = (byte)(level & ((1 << width) - 1));
                     buffer[f.B] = (byte)((buffer[f.B] & ~mask) | ((v << f.BitLo) & mask));
+                    break;
+                }
+                case VendorBlobProgram.FieldOp.TriggerEffect:
+                {
+                    // Four bits of TriggerEffects.Next, the ones its semantic
+                    // names, over the field's bits. The byte's other bits
+                    // stay.
+                    if (f.B < 0 || (uint)f.B >= (uint)buffer.Length) break;
+                    int nibble = effects >> 4 * (f.Source - VendorBlobProgram.SrcOp.RightTriggerStatus) & 0xF;
+                    int mask = ((1 << (f.BitHi - f.BitLo + 1)) - 1) << f.BitLo;
+                    buffer[f.B] = (byte)((buffer[f.B] & ~mask) | ((nibble << f.BitLo) & mask));
                     break;
                 }
                 case VendorBlobProgram.FieldOp.HatOctant:
@@ -1004,26 +1023,8 @@ internal static class VendorBlobCodec
         fields = null!;
         crcValid = true;
         crcChecked = false;
-        var packets = spec.Packets;
-        if (packets == null || buffer.Length < 2 || !packets.Carries(buffer[0])) return false;
-        byte tag = packets.TagByte;
-        int dataAt = -1, dataLen = 0;
-        for (int i = packets.From; i + 1 < buffer.Length;)
-        {
-            byte t = buffer[i];
-            int n = buffer[i + 1];
-            if ((t & 0x80) == 0) break;
-            if (t == tag)
-            {
-                dataAt = i + 2;
-                dataLen = n;
-                break;
-            }
-            i += 2 + n;
-        }
-        // The state packet must have arrived whole: one the driver's cap cut
-        // would decode its missing bytes as zeros.
-        if (dataAt < 0 || dataLen <= 0 || dataAt + dataLen > buffer.Length) return false;
+        if (!TryFindCarried(spec, buffer, out int dataAt, out int dataLen)) return false;
+        var packets = spec.Packets!;
 
         var main = new byte[spec.Size];
         main[0] = spec.ReportIdByte;
@@ -1032,17 +1033,68 @@ internal static class VendorBlobCodec
         buffer.Slice(dataAt, copy).CopyTo(main.AsSpan(packets.At));
         (fields, _) = Decode(spec.CarriedLayout(), main);
 
-        if (declaredLength > 4 && buffer.Length >= declaredLength)
+        if (CarrierCrc(packets, buffer, declaredLength) is bool holds)
         {
-            int dst = declaredLength - 4;
-            uint observed = (uint)buffer[dst] | ((uint)buffer[dst + 1] << 8)
-                          | ((uint)buffer[dst + 2] << 16) | ((uint)buffer[dst + 3] << 24);
-            uint crc = 0xFFFFFFFFu;
-            if (packets.CrcPrefix != null)
-                crc = Programs.Crc32.Update(crc, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(packets.CrcPrefix));
-            crc = Programs.Crc32.Update(crc, buffer.Slice(0, dst)) ^ 0xFFFFFFFFu;
-            crcValid = observed == crc;
+            crcValid = holds;
             crcChecked = true;
+        }
+        return true;
+    }
+
+    /// <summary>Where a carrier's state packet holds its data. False for a
+    /// report that is no carrier or has no state packet, or whose state
+    /// packet did not arrive whole: one the driver's cap cut would read its
+    /// missing bytes as zeros.</summary>
+    internal static bool TryFindCarried(ExtendedReportSpec spec, ReadOnlySpan<byte> buffer, out int dataAt, out int dataLength)
+    {
+        dataAt = -1;
+        dataLength = 0;
+        var packets = spec.Packets;
+        if (packets == null || buffer.Length < 2 || !packets.Carries(buffer[0])) return false;
+        byte tag = packets.TagByte;
+        for (int i = packets.From; i + 1 < buffer.Length;)
+        {
+            byte t = buffer[i];
+            int n = buffer[i + 1];
+            if ((t & 0x80) == 0) break;
+            if (t == tag)
+            {
+                dataAt = i + 2;
+                dataLength = n;
+                break;
+            }
+            i += 2 + n;
+        }
+        return dataAt >= 0 && dataLength > 0 && dataAt + dataLength <= buffer.Length;
+    }
+
+    /// <summary>Whether a carrier's CRC matches, over the length the
+    /// descriptor declares for it. Null when there is none to compare: the
+    /// length is unknown, or the report arrived shorter.</summary>
+    internal static bool? CarrierCrc(PacketsSpec packets, ReadOnlySpan<byte> buffer, int declaredLength)
+    {
+        if (declaredLength <= 4 || buffer.Length < declaredLength) return null;
+        int dst = declaredLength - 4;
+        uint observed = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(buffer.Slice(dst, 4));
+        uint crc = 0xFFFFFFFFu;
+        if (packets.CrcPrefix != null)
+            crc = Programs.Crc32.Update(crc, CollectionsMarshal.AsSpan(packets.CrcPrefix));
+        return observed == (Programs.Crc32.Update(crc, buffer.Slice(0, dst)) ^ 0xFFFFFFFFu);
+    }
+
+    /// <summary>Whether every CRC a received report holds matches, as
+    /// <see cref="Decode(ExtendedReportSpec, ReadOnlySpan{byte}, out bool)"/>
+    /// compares it. True for a report without one, or too short to hold
+    /// it.</summary>
+    internal static bool CrcHolds(ExtendedReportSpec layout, ReadOnlySpan<byte> buffer)
+    {
+        foreach (ref readonly var f in VendorBlobProgram.Get(layout).Fields.AsSpan())
+        {
+            if (f.Op != VendorBlobProgram.FieldOp.Crc32 || f.Src.Scope == null) continue;
+            int dst = f.CrcDst >= 0 ? f.CrcDst : buffer.Length - 4;
+            if (dst < 0 || dst + 3 >= buffer.Length) continue;
+            if (System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(buffer.Slice(dst, 4)) != ComputeCrc32(f.Src.Scope, buffer))
+                return false;
         }
         return true;
     }

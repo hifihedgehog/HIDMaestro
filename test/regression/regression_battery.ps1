@@ -2242,10 +2242,13 @@ function Scenario-Sony-BT-Output-Decode-Check {
 # with CRC32 prefix [0xA1, 0x11] / [0xA2, 0x11], DS5 USB (Report 0x02) output,
 # and DS4 USB (Report 0x05) output. Closes the v1.3.5 scope on every Sony
 # variant the SDK ships - DS5 BT, DS5 BT (full), DS5 Edge BT, DS4 v2 BT, DS5
-# USB, DS5 Edge USB, DS4 v1 USB, DS4 v1 USB (full), DS4 v2 USB.
+# USB, DS5 Edge USB, DS4 v1 USB, DS4 v1 USB (full), DS4 v2 USB. Then what the
+# seven DualSense profiles report about their adaptive triggers: each effect a
+# host sets, at each stage of a pull, in every framing, and in the next report
+# of a controller whose program submits nothing.
 function Scenario-Sony-Data-Driven-Coverage {
     Invoke-Probe -Dir 'sony_data_driven_coverage' -Exe 'SonyDataDrivenCoverage.exe' `
-                 -Message 'DS4 BT / USB output codec did not round-trip cleanly'
+                 -Message 'the Sony codec or the DualSense trigger effects did not match'
 }
 
 # S32: v1.3.5 features + regression check. Combined probe covering every

@@ -442,6 +442,11 @@ public sealed partial class HMController : IDisposable
     // reportCounter increment monotonically across SubmitState calls).
     private VendorBlobCodec.EncoderState? _extEncoderState;
 
+    // The effects a host put on the pad's triggers. The output reader stores
+    // them and the encoder reports them, so each report after one carries it,
+    // an idle repeat included. Null for a profile whose reports do not.
+    private readonly Internal.TriggerEffects? _triggerEffects;
+
     // v1.3.5: vendor-blob output encoder state. Allocated lazily on the
     // first EncodeOutput call so consumers that never call it (input-only
     // virtuals, output-via-OutputReceived consumers) skip the dictionary
@@ -994,6 +999,8 @@ public sealed partial class HMController : IDisposable
         {
             _extendedReportBuffer = new byte[_extSpec.Size];
             _extEncoderState = new VendorBlobCodec.EncoderState();
+            if (VendorBlobProgram.Get(_extSpec).ReportsEffects)
+                _extEncoderState.Effects = _triggerEffects = Internal.TriggerEffects.For(presented.Inner.ExtendedOutputReport);
             _extendedModeArmed = alwaysArmed;
         }
 
@@ -2799,6 +2806,10 @@ public sealed partial class HMController : IDisposable
                         dataSize--;
                         Buffer.BlockCopy(buf, 1, buf, 0, dataSize);
                     }
+                    // Before any handler runs, so a frame a handler submits
+                    // carries the effect this report set.
+                    if (_triggerEffects != null && source == (byte)HMOutputSource.HidOutput)
+                        ReadTriggerEffects(reportId, buf, dataSize);
                     var data = new ReadOnlyMemory<byte>(buf, 0, dataSize);
                     var pkt = new HMOutputPacket((HMOutputSource)source, reportId, data, lastSeq);
                     EventRaise.Each(OutputReceived, this, pkt, nameof(OutputReceived));
@@ -2995,6 +3006,17 @@ public sealed partial class HMController : IDisposable
         {
             doorbell?.Dispose();
         }
+    }
+
+    /// <summary>Stores the trigger effects of one output report, when it is
+    /// the report that sets them or carries it as a packet.</summary>
+    private void ReadTriggerEffects(byte reportId, byte[] data, int dataSize)
+    {
+        var spec = Presented.Inner.ExtendedOutputReport!;
+        bool carried = spec.Packets?.Carries(reportId) == true;
+        if (!carried && reportId != spec.ReportIdByte) return;
+        int length = carried ? Presented.Inner.GetOrBuildReportMap().Find(HidReportKind.Output, reportId)?.FrameBytes ?? 0 : 0;
+        _triggerEffects!.Read(reportId, new ReadOnlySpan<byte>(data, 0, dataSize), length);
     }
 
     /// <summary>The state block from the state program, the six slots in

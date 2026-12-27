@@ -443,8 +443,11 @@
         "object",
         "null"
       ],
-      "description": "Data-driven vendor-blob OUTPUT spec (rumble/lightbar/triggers): { reportId, size, fields[] }. Drives VendorBlobCodec.EncodeOutput/Decode.",
+      "description": "Data-driven vendor-blob OUTPUT spec (rumble/lightbar/triggers): { reportId, size, fields[], triggerEffects }. Drives VendorBlobCodec.EncodeOutput/Decode.",
       "properties": {
+        "triggerEffects": {
+          "$ref": "#/$defs/triggerEffects"
+        },
         "fields": {
           "type": "array",
           "items": {
@@ -602,6 +605,104 @@
     }
   },
   "$defs": {
+    "triggerEffects": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The effects this output report puts on the pad's triggers, which the input report's trigger-effect fields report back. The SDK keeps each trigger's last effect and works out the status from it and the pull, for each report built from a state. A raw report keeps the bytes its program wrote.",
+      "properties": {
+        "right": {
+          "$ref": "#/$defs/triggerEffectBlock"
+        },
+        "left": {
+          "$ref": "#/$defs/triggerEffectBlock"
+        },
+        "zonesAt": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The byte of a block where its zone mask starts, 16 bits, little-endian, bit n for zone n. The block's mode is at byte 0."
+        },
+        "zoneStarts": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255
+          },
+          "minItems": 1,
+          "maxItems": 16,
+          "description": "The pull at which each zone begins, in the counts of an 8-bit trigger. The first is 0, and they rise."
+        },
+        "modes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "mode": {
+                "type": "string",
+                "description": "The block's mode byte, as a hex byte such as \"0x21\"."
+              },
+              "reports": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 15,
+                "description": "The number the pad reports for the running effect."
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "zone",
+                  "stroke"
+                ],
+                "description": "zone: 1 while the pull is in a zone of the mask, else 0. stroke: the mask holds a start and an end zone, and the status is 0 before the start, 1 from the start to the end, and 2 from the end on until the pull is back before the start."
+              }
+            },
+            "required": [
+              "mode",
+              "reports",
+              "status"
+            ]
+          },
+          "description": "The modes the pad reports. A block of any other mode ends the effect and reports 0."
+        },
+        "comment": {
+          "type": "string",
+          "description": "Where the values come from. Documentation only."
+        }
+      },
+      "required": [
+        "zonesAt",
+        "zoneStarts",
+        "modes"
+      ]
+    },
+    "triggerEffectBlock": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "One trigger's block in the output report.",
+      "properties": {
+        "field": {
+          "type": "string",
+          "description": "The semantic of the bytes-passthrough field that holds the block."
+        },
+        "enableField": {
+          "type": "string",
+          "description": "The semantic of the uint8 field that holds the enable bits."
+        },
+        "enableMask": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 255,
+          "description": "The bits of that byte that must be set for the block to count."
+        }
+      },
+      "required": [
+        "field",
+        "enableField",
+        "enableMask"
+      ]
+    },
     "extendedField": {
       "type": "object",
       "description": "One field of a vendor-blob report, the codec's vocabulary (sdk/HIDMaestro.Core/Internal/VendorBlobProgram.cs). Every normalized value is written as min + RoundHalfEven(v' x (max - min)) in double, v' the clamped input or 1 minus it with invert. A key a type ignores is refused when a create compiles the profile.",
@@ -635,9 +736,10 @@
             "bytes-zero",
             "crc32-le",
             "stick12-pair",
-            "packed-uint"
+            "packed-uint",
+            "trigger-effect"
           ],
-          "description": "The field's wire form. In an output report, OutputDecoded carries a decoded field boxed as its type says: uint8, uint8-rolling, hat-octant and packed-uint box byte, uint8-axis and uint8-trigger box float, button-mask boxes List<string> of the pressed names, rgb24 boxes byte[3] and bytes-passthrough byte[]. No other type is decoded. packed-uint is an output type only. ds3-battery is refused: write uint8-level-map with its table."
+          "description": "The field's wire form. In an output report, OutputDecoded carries a decoded field boxed as its type says: uint8, uint8-rolling, hat-octant and packed-uint box byte, uint8-axis and uint8-trigger box float, button-mask boxes List<string> of the pressed names, rgb24 boxes byte[3] and bytes-passthrough byte[]. No other type is decoded. packed-uint is an output type only. trigger-effect is an input type only: four bits that report what the effect a host put on a trigger does at the present pull, by the output report's triggerEffects, and 0 without that key. ds3-battery is refused: write uint8-level-map with its table."
         },
         "byte": {
           "type": "integer",
@@ -649,11 +751,11 @@
         },
         "bits": {
           "type": "string",
-          "description": "A bit range such as \"0-3\" inside the byte, for bitfield, uint8-battery, hat-octant and button-mask."
+          "description": "A bit range such as \"0-3\" inside the byte, for bitfield, uint8-battery, hat-octant, button-mask and trigger-effect, which takes at least four."
         },
         "semantic": {
           "type": "string",
-          "description": "The SDK value an input field reads, or the name an output field is reported under."
+          "description": "The SDK value an input field reads, or the name an output field is reported under. trigger-effect reads rightTriggerStatus, rightTriggerEffect, leftTriggerStatus or leftTriggerEffect."
         },
         "buttons": {
           "type": "array",

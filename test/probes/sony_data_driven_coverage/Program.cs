@@ -11,8 +11,11 @@
 //     [0xA1, 0x11] / [0xA2, 0x11]
 //   - DS5 USB (Report 0x02) output round-trip (no CRC; USB is reliable)
 //   - DS4 USB (Report 0x05) output round-trip (no CRC)
+//   - The seven DualSense profiles' trigger effects: what a host's effect
+//     and the pull put in the input report (TriggerEffectChecks.cs)
 //
-// Pure encoder unit-test: no driver install, no virtual device.
+// No driver install, no virtual device: the encoder, and the SDK's
+// controller on process memory.
 // Exit code 0 on all PASS, 1 on any FAIL.
 
 using System;
@@ -413,9 +416,11 @@ internal sealed class Program
         if (!ds4UsbRoundTripPass) failures++;
 
         Console.WriteLine();
+        TriggerEffectChecks.Run(ctx, ref total, ref failures);
+
         if (failures == 0)
         {
-            Console.WriteLine($"=== ALL PASS ({total} cases across DS4 BT input + DS4 BT output + DS5 USB output + DS4 USB output) ===");
+            Console.WriteLine($"=== ALL PASS ({total} cases across DS4 BT input + DS4 BT output + DS5 USB output + DS4 USB output + DualSense trigger effects) ===");
             return 0;
         }
         Console.WriteLine($"=== FAIL: {failures}/{total} cases did not match ===");

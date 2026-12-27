@@ -15,6 +15,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using HIDMaestro;
 using HIDMaestro.Internal;
 
@@ -216,8 +217,9 @@ internal static class Copies
         foreach (var (name, _, get, _) in Keys(t)) Walk(get(copy), get(own), $"{path}.{name}", wrong, ref keys);
     }
 
-    /// <summary>Two objects' public properties and fields, compared down to
-    /// values: lists element by element, dictionaries key by key. Adds the
+    /// <summary>Two objects' public properties and fields and internal JSON
+    /// keys, compared down to values: lists element by element, dictionaries
+    /// key by key. Adds the
     /// path of each difference to <paramref name="diffs"/>.</summary>
     static void Compare(object? a, object? b, string path, List<string> diffs, int depth)
     {
@@ -254,9 +256,11 @@ internal static class Copies
             return;
         }
         const BindingFlags Public = BindingFlags.Public | BindingFlags.Instance;
-        foreach (var prop in t.GetProperties(Public))
+        // A JSON key the SDK keeps to itself is an internal property.
+        foreach (var prop in t.GetProperties(Public | BindingFlags.NonPublic))
         {
             if (prop.GetIndexParameters().Length != 0) continue;
+            if (prop.GetMethod?.IsPublic != true && prop.GetCustomAttribute<JsonIncludeAttribute>() == null) continue;
             object? va, vb;
             try { va = prop.GetValue(a); vb = prop.GetValue(b); }
             catch (TargetInvocationException e) { diffs.Add($"{path}.{prop.Name}: {e.InnerException?.GetType().Name}"); continue; }

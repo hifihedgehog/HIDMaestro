@@ -994,6 +994,62 @@ public sealed class ControllerProfile
         VendorBlobProgram.Check(spec.CarriedLayout(), spec.Size, $"Profile '{Id}': {name}.packets", output: true, portBlock: false);
     }
 
+    /// <summary>An output report's trigger effects. Each block names a field
+    /// of the report that holds its mode and zone mask and one that holds its
+    /// enable bits. The zones begin at rising counts from 0, one for each of
+    /// at most 16 bits of the mask, and no mode is listed twice.</summary>
+    private static void CheckTriggerEffects(ExtendedReportSpec spec, string name, bool output)
+    {
+        if (spec.TriggerEffects is not { } effects) return;
+        string at = $"$.{name}.triggerEffects";
+        if (!output)
+            throw new ProfileDefectException(at, "a host sets an effect in an output report. The key belongs to extendedOutputReport.");
+        if (effects.Right == null && effects.Left == null)
+            throw new ProfileDefectException(at, "has neither right nor left, so no trigger takes an effect.");
+        if (effects.ZonesAt < 1)
+            throw new ProfileDefectException($"{at}.zonesAt", $"{effects.ZonesAt} is not a byte after the block's mode.");
+        CheckBlock(effects.Right, "right");
+        CheckBlock(effects.Left, "left");
+        if (effects.ZoneStarts is not { Count: >= 1 and <= 16 } starts)
+            throw new ProfileDefectException($"{at}.zoneStarts", "needs 1 to 16 counts, one for each zone.");
+        for (int i = 0; i < starts.Count; i++)
+            if (starts[i] > 255 || (i == 0 ? starts[i] != 0 : starts[i] <= starts[i - 1]))
+                throw new ProfileDefectException($"{at}.zoneStarts[{i}]", $"{starts[i]}: the counts begin at 0 and rise, up to 255.");
+        if (effects.Modes is not { Count: > 0 } modes)
+            throw new ProfileDefectException($"{at}.modes", "names no mode.");
+        var seen = new HashSet<byte>();
+        for (int i = 0; i < modes.Count; i++)
+        {
+            string m = $"{at}.modes[{i}]";
+            var mode = modes[i] ?? throw new ProfileDefectException(m, "is null.");
+            byte wire;
+            try { wire = ReportIds.Parse(mode.Mode); }
+            catch (Exception e) when (e is FormatException or OverflowException)
+            {
+                throw new ProfileDefectException($"{m}.mode", $"\"{mode.Mode}\" is not a hex byte.");
+            }
+            if (string.IsNullOrEmpty(mode.Mode)) throw new ProfileDefectException($"{m}.mode", "is missing.");
+            if (!seen.Add(wire)) throw new ProfileDefectException($"{m}.mode", $"\"{mode.Mode}\" is named twice.");
+            if (mode.Reports is < 1 or > 15)
+                throw new ProfileDefectException($"{m}.reports", $"{mode.Reports} is not 1 to 15. 0 is no effect.");
+            if (mode.Status is not (TriggerEffectModeSpec.Zone or TriggerEffectModeSpec.Stroke))
+                throw new ProfileDefectException($"{m}.status", $"\"{mode.Status}\" is not one of zone, stroke.");
+        }
+
+        void CheckBlock(TriggerEffectBlockSpec? block, string side)
+        {
+            if (block == null) return;
+            var held = spec.Fields.Find(x => x?.Semantic == block.Field && x.Type == "bytes-passthrough")
+                ?? throw new ProfileDefectException($"{at}.{side}.field", $"\"{block.Field}\" names no bytes-passthrough field of the report.");
+            if (VendorBlobProgram.TryParseByteRange(held.Bytes, out int lo, out int hi) && effects.ZonesAt + 1L > hi - lo)
+                throw new ProfileDefectException($"{at}.zonesAt", $"{effects.ZonesAt} puts the zone mask past the {hi - lo + 1} bytes of {block.Field}.");
+            if (!spec.Fields.Exists(x => x?.Semantic == block.EnableField && x.Type == "uint8"))
+                throw new ProfileDefectException($"{at}.{side}.enableField", $"\"{block.EnableField}\" names no uint8 field of the report.");
+            if (block.EnableMask is < 1 or > 255)
+                throw new ProfileDefectException($"{at}.{side}.enableMask", $"{block.EnableMask} is not 1 to 255.");
+        }
+    }
+
     private void CheckExtendedReport(ExtendedReportSpec? spec, string name, bool output)
     {
         if (spec == null) return;
@@ -1024,6 +1080,7 @@ public sealed class ControllerProfile
         VendorBlobProgram.Check(spec, spec.Size, where, output, portBlock: false);
         CheckFramings(spec, name, output);
         CheckPackets(spec, name, output);
+        CheckTriggerEffects(spec, name, output);
         if (!output) return;
         // A field that ends past the ring's data bytes is never in the
         // report the SDK decodes. A CRC with no declared place is read at
@@ -1881,6 +1938,7 @@ public sealed class ExtendedReportSpec
         Ports = Ports?.Clone(),
         Framings = SpecLists.Copy(Framings, f => f.Clone()),
         Packets = Packets?.Clone(),
+        TriggerEffects = TriggerEffects?.Clone(),
         Comment = Comment,
     };
 
@@ -1985,6 +2043,16 @@ public sealed class ExtendedReportSpec
     /// state as one packet of a chain (<see cref="PacketsSpec"/>).</summary>
     [JsonPropertyName("packets")]
     public PacketsSpec? Packets { get; set; }
+
+    /// <summary>The effects this output report puts on the pad's triggers,
+    /// which the input report's <c>trigger-effect</c> fields report back
+    /// (<see cref="TriggerEffectsSpec"/>). A pad with adaptive triggers
+    /// tells the host how far a pull has come in the effect the host set,
+    /// and a game can wait for that and not for the pull. Without this key
+    /// those fields write 0.</summary>
+    [JsonInclude]
+    [JsonPropertyName("triggerEffects")]
+    internal TriggerEffectsSpec? TriggerEffects { get; set; }
 
     /// <summary>Why the report is laid out as it is. Documentation only,
     /// as on a feature answer.</summary>

@@ -53,6 +53,9 @@ internal sealed class VendorBlobProgram
         // charging flag and the full flag, and an output field decoded from
         // bit groups.
         U8LevelMap, PackedUint,
+        // What the effect a host put on a trigger does at the present pull
+        // (TriggerEffects).
+        TriggerEffect,
     }
 
     /// <summary>Input-direction value source, numeric. Replaces the
@@ -86,6 +89,8 @@ internal sealed class VendorBlobProgram
         // in SDL's sensor frame (HMGamepadState.AccelGX to GyroDpsZ), which
         // an int16-le field with a scale writes as counts.
         AccelGX, AccelGY, AccelGZ, GyroDpsX, GyroDpsY, GyroDpsZ,
+        // The values of TriggerEffects.Next, in its order.
+        RightTriggerStatus, RightTriggerEffect, LeftTriggerStatus, LeftTriggerEffect,
     }
 
     // Bitfield flag sources (input direction), numeric. Index-aligned with
@@ -338,6 +343,10 @@ internal sealed class VendorBlobProgram
     /// resolves it once.</summary>
     public readonly bool ResolvesDpad;
 
+    /// <summary>True when a field reports a trigger's effect, so an encode
+    /// takes both triggers' values once.</summary>
+    public readonly bool ReportsEffects;
+
     /// <summary>True when a field accumulates the sensor timestamp, so an
     /// encode advances the accumulator once.</summary>
     public readonly bool Accumulates;
@@ -371,6 +380,7 @@ internal sealed class VendorBlobProgram
         DecodeFieldCount = decodeFieldCount;
         CounterInitials = counterInitials;
         ResolvesDpad = resolvesDpad;
+        ReportsEffects = Array.Exists(fields, f => f.Op == FieldOp.TriggerEffect);
         Accumulates = accumulates;
         NominalTicks = nominalTicks;
         (InputTemplate, InputFields) = Template(fields, spec);
@@ -459,6 +469,7 @@ internal sealed class VendorBlobProgram
                 "uint10-be"         => FieldOp.U10BE,
                 "uint8-level-map"   => FieldOp.U8LevelMap,
                 "packed-uint"       => FieldOp.PackedUint,
+                "trigger-effect"    => FieldOp.TriggerEffect,
                 "uint32-le"         => FieldOp.U32,
                 "uint32-rolling"    => FieldOp.U32Rolling,
                 "touchpad-finger"   => FieldOp.TouchpadFinger,
@@ -520,6 +531,10 @@ internal sealed class VendorBlobProgram
                 "gyroDpsX"            => SrcOp.GyroDpsX,
                 "gyroDpsY"            => SrcOp.GyroDpsY,
                 "gyroDpsZ"            => SrcOp.GyroDpsZ,
+                "rightTriggerStatus"  => SrcOp.RightTriggerStatus,
+                "rightTriggerEffect"  => SrcOp.RightTriggerEffect,
+                "leftTriggerStatus"   => SrcOp.LeftTriggerStatus,
+                "leftTriggerEffect"   => SrcOp.LeftTriggerEffect,
                 _                 => SrcOp.None,
             };
             // touchpad-finger defaults to finger0 for ANY other semantic,
@@ -810,7 +825,7 @@ internal sealed class VendorBlobProgram
             {
                 if (!TryParseBitRange(src.Bits, out _, out _) || f.BitLo < 0 || f.BitHi < f.BitLo)
                     throw new InvalidOperationException($"{where}.fields[{i}].bits \"{src.Bits}\" is not a range such as \"0-3\".");
-                bool honored = f.Op is FieldOp.Bitfield or FieldOp.Battery or FieldOp.HatOctant or FieldOp.ButtonMask
+                bool honored = f.Op is FieldOp.Bitfield or FieldOp.Battery or FieldOp.HatOctant or FieldOp.ButtonMask or FieldOp.TriggerEffect
                     || (output && portBlock && f.Op is FieldOp.U8Const or FieldOp.U8Axis or FieldOp.U8Trigger);
                 if (!honored)
                     throw new InvalidOperationException($"{where}.fields[{i}] ('{src.Type}').bits: this type reads whole bytes and ignores bits.");
@@ -820,6 +835,16 @@ internal sealed class VendorBlobProgram
                         $"{where}.fields[{i}] ('{src.Type}').bits \"{src.Bits}\" reaches bit {f.BitHi}. This type holds bits 0 to {maxBit}.");
             }
             CheckVocabulary(in f, i, size, where, output);
+            if (f.Op == FieldOp.TriggerEffect)
+            {
+                if (output || portBlock)
+                    throw new InvalidOperationException($"{where}.fields[{i}] ('{src.Type}') reports what a host's effect does to a trigger. It belongs to extendedReport.fields.");
+                if (f.Source is < SrcOp.RightTriggerStatus or > SrcOp.LeftTriggerEffect)
+                    throw new InvalidOperationException(
+                        $"{where}.fields[{i}] ('{src.Type}').semantic '{src.Semantic}' is not one of {string.Join(", ", s_effects)}.");
+                if (f.BitHi - f.BitLo < 3)
+                    throw new InvalidOperationException($"{where}.fields[{i}] ('{src.Type}').bits \"{src.Bits}\": the value takes four bits.");
+            }
             // The field starts from one byte (CompiledField.Initial), a
             // rolling counter of either width too, so a value past it was
             // cut to its low byte.
@@ -1073,7 +1098,7 @@ internal sealed class VendorBlobProgram
         "int16-le", "int16-axis", "int16-pad", "int16-pad-or-stick", "uint16-le", "uint16-trigger",
         "uint16-pressure", "uint10-be", "uint32-le", "uint32-rolling", "touchpad-finger",
         "bitfield", "hat-octant", "button-mask", "rgb24", "bytes-passthrough", "bytes-zero", "crc32-le",
-        "stick12-pair", "packed-uint",
+        "stick12-pair", "packed-uint", "trigger-effect",
     };
 
     private static bool UsesRange(FieldOp op)
@@ -1133,6 +1158,7 @@ internal sealed class VendorBlobProgram
         FieldOp.Stick12Pair => s_sticks,
         FieldOp.I16Pad or FieldOp.I16PadOrStick => s_pads,
         FieldOp.U16Pressure => s_padPressures,
+        FieldOp.TriggerEffect => s_effects,
         _ => null,
     };
 
@@ -1144,6 +1170,7 @@ internal sealed class VendorBlobProgram
     private static readonly string[] s_sticks = { "leftStick", "rightStick" };
     private static readonly string[] s_pads = { "leftPadX", "leftPadY", "rightPadX", "rightPadY" };
     private static readonly string[] s_padPressures = { "leftPadPressure", "rightPadPressure" };
+    private static readonly string[] s_effects = { "rightTriggerStatus", "rightTriggerEffect", "leftTriggerStatus", "leftTriggerEffect" };
 
     internal static bool TryParseBitRange(string? bits, out int lo, out int hi)
     {
