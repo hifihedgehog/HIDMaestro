@@ -1885,8 +1885,8 @@ internal static partial class DeviceOrchestrator
                     throw CompanionNotCreated(what, swdId, profile.Id, controllerIndex, null);
 
                 // Windows.Gaming.Input passes over a plain device below that
-                // filter.
-                if (plan.Path == PresentationPlan.CreatePath.OwnContainer) TakeXinputhidOffRecord(swdId);
+                // filter. A Bluetooth Xbox pad's parent has it from the INF.
+                if (!plan.XinputhidOnParent) TakeXinputhidOffRecord(swdId);
                 DriverDeploy.RefreshRecord(swdId, "HIDMaestro", "hidmaestro.inf");
 
                 result = SwdDeviceFactory.Create(
@@ -1981,10 +1981,11 @@ internal static partial class DeviceOrchestrator
 
     /// <summary>Takes the upper filter xinputhid off the record an earlier
     /// life left, before SwDeviceCreate takes the record over with it. A
-    /// program on v1.3.16 to v2.4.2 that makes an Xbox 360 pad writes it on
-    /// the record of every parent named VID_vvvv&amp;PID_pppp whose index a
-    /// companion has, and through 2.4.3 every companion had it from the
-    /// INF.</summary>
+    /// program on v1.3.16 to v2.4.3 that makes an Xbox 360 pad writes it on
+    /// the record of every device under a name that starts with HIDMAESTRO
+    /// or VID_ (under SWD, 2.4.3 only on a VID_ name that ends with
+    /// &amp;IG_00) whose index a companion has, and through 2.4.3 every
+    /// companion had it from the INF.</summary>
     private static void TakeXinputhidOffRecord(string instanceId)
     {
         try
@@ -2015,6 +2016,7 @@ internal static partial class DeviceOrchestrator
         {
             if (pnp == null)
                 throw CompanionNotCreated(what, id, profile.Id, controllerIndex, null);
+            TakeXinputhidOffRecord(id);
             result = SwdDeviceFactory.Create(
                 identity.Token,
                 new[] { "root\\HIDMaestroGipParent" },
