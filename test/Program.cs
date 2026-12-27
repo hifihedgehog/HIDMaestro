@@ -166,6 +166,8 @@ partial class Program
         {
             Console.WriteLine("Usage:");
             Console.WriteLine("  HIDMaestroTest emulate <id> [id ...]   Create virtual controller(s) + test pattern");
+            Console.WriteLine("  HIDMaestroTest emulate --no-navigation <id> [id ...]");
+            Console.WriteLine("                                        The same with a pattern no window acts on");
             Console.WriteLine("  HIDMaestroTest custom                  Demo custom controllers (16-btn DualSense + flight stick)");
         Console.WriteLine("  HIDMaestroTest list                    List all controller profiles");
             Console.WriteLine("  HIDMaestroTest search <query>          Search profiles by name/vendor");
@@ -275,6 +277,10 @@ partial class Program
         // start the circle.
         bool startPaused = profileIds.Contains("--paused-at-zero");
         bool startMarked = profileIds.Contains("--mark");
+        // --no-navigation: the standing pattern moves the right stick and the
+        // triggers inside their dead zones and presses nothing (see
+        // NavigationFreeState). The regression battery runs with it.
+        s_noNavigation = profileIds.Contains("--no-navigation");
         // --rate-hz N : override the per-virtual SubmitState rate (default 250 Hz,
         // which comes from the pattern thread's Thread.Sleep(4)). PadForge polls
         // at 1 kHz; issue #3 uses 1 kHz and 125 Hz for saturation-rate tests.
@@ -316,9 +322,9 @@ partial class Program
                 continue;
             }
         }
-        profileIds = profileIds.Where(p => p != "--paused-at-zero" && p != "--mark").ToArray();
+        profileIds = profileIds.Where(p => p != "--paused-at-zero" && p != "--mark" && p != "--no-navigation").ToArray();
         if (profileIds.Length == 0)
-            return Error("Usage: HIDMaestroTest emulate [--paused-at-zero] [--mark] [--rate-hz N] [--identity-prefix <p>] [--profile-dir <path>]... <profile-id> [profile-id ...]");
+            return Error("Usage: HIDMaestroTest emulate [--paused-at-zero] [--mark] [--no-navigation] [--rate-hz N] [--identity-prefix <p>] [--profile-dir <path>]... <profile-id> [profile-id ...]");
         // Under HIDMAESTRO_QUIET=1 (regression battery), the stdout pipe is
         // not drained by the harness between Send-Cmd calls. Per-controller
         // setup output (Loaded N profiles / Creating controller / ->created
@@ -1055,6 +1061,33 @@ partial class Program
     // threads start; all threads read the same value.
     static volatile int s_patternSleepMs = 4;
 
+    // emulate --no-navigation, for a run nobody watches.
+    static bool s_noNavigation;
+
+    /// <summary>The standing pattern of --no-navigation: the frames keep
+    /// changing, and no window acts on any of them. Windows takes a
+    /// controller as navigation wherever Start, Search, Quick Settings or a
+    /// store app has the focus: the left stick and the D-pad move it, A
+    /// presses, B goes back, View and Menu open menus, the right stick
+    /// scrolls and the triggers turn pages. So no button is pressed, the
+    /// left stick and the D-pad rest, and the right stick and the triggers
+    /// stay inside the dead zones xinput.h gives them (8689 of 32767 and 30
+    /// of 255).</summary>
+    static HMGamepadState NavigationFreeState(HMProfile profile, double t, double angle)
+    {
+        float trigger = (float)(0.04 + 0.04 * Math.Sin(t * Math.PI / 3));
+        return new HMGamepadState
+        {
+            Axes = HMGamepadStateHelpers.StandardAxes(profile,
+                leftStickX:   0.5f,
+                leftStickY:   0.5f,
+                rightStickX:  (float)(0.5 + 0.05 * Math.Sin(angle)),
+                rightStickY:  (float)(0.5 + 0.05 * Math.Cos(angle)),
+                leftTrigger:  trigger,
+                rightTrigger: 0.08f - trigger),
+        };
+    }
+
     // timeBeginPeriod support so Sleep(1) actually yields ~1 ms (default Windows
     // timer resolution coarsens Sleep(1) to 15.6 ms on non-multimedia threads).
     // Needed to reproduce PadForge's 1 kHz SubmitState rate in the issue #3 test
@@ -1121,6 +1154,14 @@ partial class Program
             double direction = (ctrlIndex % 2 == 0) ? 1.0 : -1.0;
             double phase = ctrlIndex * Math.PI / 2;
             double angle = t * Math.PI * 2 * speed * direction + phase;
+
+            if (s_noNavigation)
+            {
+                var quiet = NavigationFreeState(ctrl.Profile, t, angle);
+                try { ctrl.SubmitState(in quiet); } catch { break; }
+                try { Thread.Sleep(sleepMs); } catch { break; }
+                continue;
+            }
 
             // Inset stick range [0.04..0.96] in HidReportBuilder's [0..1] space.
             // The HMGamepadState API uses [-1..+1], so map back: +1 → 0.96,
