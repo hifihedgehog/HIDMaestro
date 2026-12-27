@@ -126,7 +126,7 @@ Without a line of code, `HIDMaestroTest.exe emulate dualsense` from the same ZIP
 - A controller on the UMDF2 driver gives its manufacturer's name to programs that ask for it (2.4.4).
 - `HMAudioOutput.FramesSubmitted` hands over the sound a game sends to a virtual DualSense as it arrives, about 20 ms before `FramesReceived`, for a program that plays it on another controller (2.4.4).
 - A profile whose extended report no program can receive is listed in `HMContext.ProfileLoadIssues`, and `HIDMaestroProfileCheck` prints it (2.4.4).
-- A key or mouse button goes up when the program that holds it is killed, on both drivers (2.4.4).
+- A key or mouse button that a program holds goes up when the program exits or ends on an unhandled exception, on both drivers (2.4.4).
 
 The [release notes](https://github.com/hifihedgehog/HIDMaestro/releases) have every other change and how each was tested.
 
