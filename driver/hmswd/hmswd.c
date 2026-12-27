@@ -15,7 +15,7 @@
  * Usage:
  *   hmswd.exe create <enumerator> <instance-id-suffix> <container-guid>
  *                    <hw-ids-csv> <compat-ids-csv> <description>
- *                    [<parent-instance-id> [<class-guid>]]
+ *                    [<parent-instance-id> [<class-guid> [<name>]]]
  *   hmswd.exe remove <enumerator> <instance-id-suffix> <container-guid>
  *                    <hw-ids-csv> <compat-ids-csv> <description>
  *       enumerator         string, becomes SWD\<enumerator>\<suffix>
@@ -27,8 +27,13 @@
  *       parent-instance-id the device it is made under, the root of the
  *                          device tree when it is empty or left out
  *       class-guid         the setup class of a device that needs no driver
- *                          of ours. The create sets the class with the
- *                          device and does not wait for a driver.
+ *                          of ours, empty for none. The create sets the
+ *                          class with the device and does not wait for a
+ *                          driver.
+ *       name               the device's friendly name, set with the device,
+ *                          so it has the name before a program hears of it.
+ *                          The description of its driver's INF replaces the
+ *                          description above.
  *
  *   `remove` reconnects to a previously-created SWD device by calling
  *   SwDeviceCreate with identical arguments (per the docs, this returns a
@@ -515,7 +520,7 @@ int wmain(int argc, wchar_t **argv)
 usage:
         fwprintf(stderr,
             L"Usage: hmswd.exe {create|remove} <enumerator> <suffix> <{container-guid}> "
-            L"<hw-ids-pipe-sep> <compat-ids-pipe-sep> <description> [<parent> [<{class-guid}>]]\n"
+            L"<hw-ids-pipe-sep> <compat-ids-pipe-sep> <description> [<parent> [<{class-guid}> [<name>]]]\n"
             L"       hmswd.exe force-driver <inf-path> <hardware-id>\n");
         return 1;
     }
@@ -575,18 +580,28 @@ usage:
     }
 
     GUID setupClass;
-    DEVPROPERTY classProperty = {0};
-    int hasClass = isCreate && argc > 9;
+    DEVPROPERTY properties[2] = {0};
+    ULONG propertyCount = 0;
+    int hasClass = isCreate && argc > 9 && argv[9][0];
     if (hasClass) {
         if (!parse_guid(argv[9], &setupClass)) {
             fwprintf(stderr, L"ERR BAD_GUID: %s\n", argv[9]);
             return 1;
         }
-        classProperty.CompKey.Key = DEVPKEY_Device_ClassGuid;
-        classProperty.CompKey.Store = DEVPROP_STORE_SYSTEM;
-        classProperty.Type = DEVPROP_TYPE_GUID;
-        classProperty.BufferSize = sizeof(setupClass);
-        classProperty.Buffer = &setupClass;
+        DEVPROPERTY *p = &properties[propertyCount++];
+        p->CompKey.Key = DEVPKEY_Device_ClassGuid;
+        p->CompKey.Store = DEVPROP_STORE_SYSTEM;
+        p->Type = DEVPROP_TYPE_GUID;
+        p->BufferSize = sizeof(setupClass);
+        p->Buffer = &setupClass;
+    }
+    if (isCreate && argc > 10 && argv[10][0]) {
+        DEVPROPERTY *p = &properties[propertyCount++];
+        p->CompKey.Key = DEVPKEY_Device_FriendlyName;
+        p->CompKey.Store = DEVPROP_STORE_SYSTEM;
+        p->Type = DEVPROP_TYPE_STRING;
+        p->BufferSize = (ULONG)((wcslen(argv[10]) + 1) * sizeof(wchar_t));
+        p->Buffer = argv[10];
     }
 
     size_t hwLen, compLen;
@@ -618,7 +633,7 @@ usage:
     HRESULT hr = SwDeviceCreate(
         enumerator,
         parent,
-        &ci, hasClass ? 1 : 0, hasClass ? &classProperty : NULL,
+        &ci, propertyCount, propertyCount ? properties : NULL,
         CreationCallback, NULL,
         &hDev);
 

@@ -2062,7 +2062,8 @@ internal static partial class DeviceOrchestrator
                 compatIds,
                 identity.ContainerId,
                 companionDesc,
-                enumeratorName: "HIDMAESTRO");
+                enumeratorName: "HIDMAESTRO",
+                friendlyName: companionDesc);
         }
 
         if (result.Success && result.InstanceId != null)

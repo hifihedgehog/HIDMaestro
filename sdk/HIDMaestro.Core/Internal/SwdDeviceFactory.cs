@@ -175,6 +175,10 @@ internal static class SwdDeviceFactory
     /// <param name="setupClass">The setup class of a device that needs no
     /// driver of ours, or null for one whose INF gives the class. Such a
     /// device is not asked to wait for a driver.</param>
+    /// <param name="friendlyName">The name it has from its first moment, or
+    /// null. Its driver's INF replaces <paramref name="deviceDescription"/>
+    /// before the create returns, and a program that hears of the device
+    /// meanwhile would read the INF's text as its name.</param>
     public static Result Create(
         string instanceIdSuffix,
         string[] hardwareIds,
@@ -183,7 +187,8 @@ internal static class SwdDeviceFactory
         string deviceDescription,
         string? enumeratorName = null,
         string? parentInstanceId = null,
-        Guid? setupClass = null)
+        Guid? setupClass = null,
+        string? friendlyName = null)
     {
         // Held until the helper has exited. A helper that cannot be staged
         // or held throws, with the reason, out to the create
@@ -198,8 +203,10 @@ internal static class SwdDeviceFactory
 
         var psi = HelperStartInfo(helperPath, "create", enumName, instanceIdSuffix, guidStr, hwList, compatList,
                                   deviceDescription ?? "HIDMaestro Device");
-        if (parentInstanceId != null || setupClass != null) psi.ArgumentList.Add(parentInstanceId ?? "");
-        if (setupClass is { } cls) psi.ArgumentList.Add(cls.ToString("B"));
+        // The optional ones in their order, up to the last one given.
+        string[] optional = { parentInstanceId ?? "", setupClass?.ToString("B") ?? "", friendlyName ?? "" };
+        int given = Array.FindLastIndex(optional, a => a.Length > 0) + 1;
+        foreach (string a in optional[..given]) psi.ArgumentList.Add(a);
 
         // One run of the helper. With DriverRequired its callback waits for
         // the driver's install, which a slow Plug and Play queue delays. In a
