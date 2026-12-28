@@ -140,6 +140,10 @@ internal static partial class Uninstaller
     {
         if (!Environment.IsPrivilegedProcess)
             throw new UnauthorizedAccessException("Removing HIDMaestro needs administrator rights. Run the program elevated.");
+        // The write side below would refuse this too, after a wait for
+        // another program's removal, which can need a lock the create holds.
+        if (OwnerSweep.CreateGate.IsReadLockHeld)
+            throw new LockRecursionException("The removal of HIDMaestro was called on a thread that is inside a create, which it waits for. Call it once the create has returned.");
         // No lock of this process is held across this wait, so a preview in
         // the same process never waits behind another removal. The mutex is
         // owned by a thread, so it orders two removals in one process too.

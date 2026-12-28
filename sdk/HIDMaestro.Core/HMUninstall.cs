@@ -68,6 +68,10 @@ public static class HMUninstall
     /// again. The machine is never restarted.</para></summary>
     /// <exception cref="UnauthorizedAccessException">The process is not
     /// elevated.</exception>
+    /// <exception cref="System.Threading.LockRecursionException">A window
+    /// procedure called it while its thread was inside a create, which the
+    /// removal waits for. Nothing is removed. Call it once the create has
+    /// returned.</exception>
     public static HMUninstallReport Run(HMUninstallOptions? options = null)
     {
         HMUninstallReport? report = null;

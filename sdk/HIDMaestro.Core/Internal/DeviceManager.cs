@@ -1564,7 +1564,13 @@ public static partial class DeviceManager
     /// with it: none of their holders registers, removes or reinstalls a
     /// devnode through the SDK. In
     /// process, <see cref="OwnerSweep.CreateGate"/> and a controller's
-    /// teardown gate come before it.</para></summary>
+    /// teardown gate come before it. A window procedure that runs inside a
+    /// create's wait can call the SDK with this lock held. An install it asks
+    /// for is refused there (<see cref="ThrowIfPnpLockHeld"/>) and the orphan
+    /// cleanup keeps the packages, since both need a lock that comes before
+    /// this one. A create of its own, or a call of DriverBuilder's, can still
+    /// take the deploy lock out of order, and waits ten minutes for it at
+    /// most.</para></summary>
     /// <exception cref="UnauthorizedAccessException">The process is not
     /// elevated.</exception>
     internal static Mutex? AcquirePnpLock(int timeoutMs)
@@ -1633,6 +1639,19 @@ public static partial class DeviceManager
     /// it.</summary>
     internal static bool PnpGateHeldHere => Monitor.IsEntered(s_pnpGate);
 
+    /// <summary>Refuses <paramref name="call"/>, which needs a lock that
+    /// comes before the PnP lock, on a thread that holds the PnP lock: a
+    /// window procedure called it while its thread was inside a create. A
+    /// program with the other lock can be waiting for this one, and the
+    /// transport's own thread would wait for it for good.</summary>
+    /// <exception cref="LockRecursionException">The calling thread holds the
+    /// PnP lock.</exception>
+    internal static void ThrowIfPnpLockHeld(string call)
+    {
+        if (PnpGateHeldHere)
+            throw new LockRecursionException($"{call} was called on a thread that is inside a create, while the create holds the lock of its device's registration. Call it once the create has returned.");
+    }
+
     /// <summary>How often a thread queued on the gate looks at its bound.</summary>
     private const int GateSliceMs = 10;
 
@@ -1665,10 +1684,20 @@ public static partial class DeviceManager
 
     /// <summary>The machine-wide lock, or a probe's stand-in, waited for up
     /// to <paramref name="timeoutMs"/> on the process's clock of waits for
-    /// another program. Called by the gate's holder only.</summary>
+    /// another program. Called by the gate's holder only.
+    ///
+    /// <para>A window procedure that runs inside this wait can take the lock
+    /// again on the same thread (<see cref="WindowThread"/>). That take
+    /// leaves the clock to the wait it interrupts, which goes on counting
+    /// until its own end.</para></summary>
     private static IDisposable? WaitMachineLock(int timeoutMs)
     {
-        lock (s_otherWaitLock) s_otherWaitSince = Math.Max(1, System.Diagnostics.Stopwatch.GetTimestamp());
+        bool outermost;
+        lock (s_otherWaitLock)
+        {
+            outermost = s_otherWaitSince == 0;
+            if (outermost) s_otherWaitSince = Math.Max(1, System.Diagnostics.Stopwatch.GetTimestamp());
+        }
         try
         {
             if (PnpLockTryHook is { } tryHook) return tryHook(timeoutMs);
@@ -1677,11 +1706,12 @@ public static partial class DeviceManager
         }
         finally
         {
-            lock (s_otherWaitLock)
-            {
-                s_otherWaitTicks += System.Diagnostics.Stopwatch.GetTimestamp() - s_otherWaitSince;
-                s_otherWaitSince = 0;
-            }
+            if (outermost)
+                lock (s_otherWaitLock)
+                {
+                    s_otherWaitTicks += System.Diagnostics.Stopwatch.GetTimestamp() - s_otherWaitSince;
+                    s_otherWaitSince = 0;
+                }
         }
     }
 

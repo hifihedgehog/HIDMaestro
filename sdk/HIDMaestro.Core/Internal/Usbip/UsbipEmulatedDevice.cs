@@ -675,11 +675,13 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
         // GET_REPORT(Input) with it from the first request, so until a frame
         // comes its slot holds that report of a pad at rest, encoded as
         // SubmitState encodes one. A device with no HID interface has to
-        // ([MS-XUSBI] 2.2.8.2). One whose protocol builds its reports asks
-        // the engine.
-        var fromPowerOn = !Descriptors.HasHidInterface ? presentation.Report
-                        : profile.Protocol == null ? profile.ExtendedReport : null;
-        if (fromPowerOn is { AlwaysArmed: true } atRest
+        // ([MS-XUSBI] 2.2.8.2). So does a pad that sends that report once a
+        // program has asked for it, a DualShock 4 or DualSense on Bluetooth:
+        // zeros would be both sticks in a corner and an empty battery. One
+        // whose protocol builds its reports asks the engine.
+        var extended = !Descriptors.HasHidInterface ? presentation.Report
+                     : profile.Protocol == null ? profile.ExtendedReport : null;
+        if (extended is { } atRest && (atRest.AlwaysArmed || atRest.ArmOn is { Count: > 0 })
             && atRest.Size <= _reportCapacity && _inputSlot[atRest.ReportIdByte] is int restSlot and >= 0)
         {
             var rest = new HMGamepadState();

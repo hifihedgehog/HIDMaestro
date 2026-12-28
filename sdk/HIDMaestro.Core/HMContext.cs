@@ -360,6 +360,10 @@ public sealed class HMContext : IDisposable
     /// mode do not. On a machine that holds no HIDMaestro driver it is thrown
     /// before anything changes. <see cref="MachineBackend"/> says so without
     /// the exception.</exception>
+    /// <exception cref="System.Threading.LockRecursionException">A window
+    /// procedure called it while its thread was inside a create that was
+    /// registering its device, and there was something to install. Nothing is
+    /// installed. Call it once the create has returned.</exception>
     public void InstallDriver() => Internal.WindowThread.Run(InstallDriverCore);
 
     private void InstallDriverCore()
@@ -494,6 +498,11 @@ public sealed class HMContext : IDisposable
     /// keyboard or mouse submit no longer waits for delivery. The device
     /// does not come back. Dispose the controller: until then it keeps its
     /// transport index and its sections.</para></summary>
+    /// <exception cref="System.Threading.LockRecursionException">
+    /// <paramref name="scope"/> is <see cref="HMCleanupScope.Everything"/>,
+    /// and a window procedure called it while its thread was inside a create,
+    /// which that cleanup waits for. Nothing is removed. Call it once the
+    /// create has returned.</exception>
     public static void RemoveAllVirtualControllers(HMCleanupScope scope, bool preserveInstall) =>
         Internal.WindowThread.Run(() => RemoveScope(scope, preserveInstall));
 
@@ -528,13 +537,23 @@ public sealed class HMContext : IDisposable
     /// the controller's Dispose does not wait for that thread. On a thread
     /// that owns a window every controller of a longer list, and its
     /// callback, runs on another thread while this one answers messages sent
-    /// to its windows. Called by a window procedure while its thread is
-    /// inside a create, it disposes them on that thread, one after another.
-    /// An exception
-    /// <paramref name="perControllerCallback"/> throws stops nothing: every
-    /// controller is disposed and the orphan sweep runs, and then the
-    /// exceptions come out as one <see cref="AggregateException"/> holding
-    /// each one thrown.</summary>
+    /// to its windows.
+    ///
+    /// <para>A window procedure can call it while its thread is inside
+    /// another call. When that call is waiting for a removal and answers
+    /// messages, this one returns at once. The held keys go up first. The
+    /// controllers go right after that removal, before the other call
+    /// returns, and each callback runs then, on another thread, once its
+    /// controller is gone. Inside a create that holds one of the SDK's locks,
+    /// it disposes them on its own thread, one after another, and
+    /// returns when they are gone.</para>
+    ///
+    /// <para>An exception <paramref name="perControllerCallback"/> throws
+    /// stops nothing: every controller is disposed and the orphan sweep runs,
+    /// and then the exceptions come out as one
+    /// <see cref="AggregateException"/> holding each one thrown. When this
+    /// call has returned before that, they go to the diagnostic
+    /// log.</para></summary>
     public void DisposeControllersInParallel(
         IEnumerable<HMController> controllers,
         Action<HMController, long>? perControllerCallback = null)
@@ -542,7 +561,7 @@ public sealed class HMContext : IDisposable
         if (controllers == null) throw new ArgumentNullException(nameof(controllers));
         var arr = controllers.Where(c => c != null).ToArray();
         if (arr.Length == 0) return;
-        if (arr.Length == 1)
+        if (arr.Length == 1 && !Internal.WindowThread.WaitsHere)
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
             try { arr[0].Dispose(); } catch { }
@@ -573,12 +592,16 @@ public sealed class HMContext : IDisposable
                 _batchDisposing = false;
                 Internal.DeviceOrchestrator.RemoveOrphanHidChildrenBatch();
             }
+            // Thrown here, so WindowThread hands it to the caller, or logs it
+            // when the caller did not wait.
+            if (!failures.IsEmpty) throw new AggregateException(failures);
         }
+        // Keys go up here, as in Dispose.
+        HMController.ReleaseAll(arr);
         // A controller's own event thread disposes that controller itself
         // (DisposeConcurrently), window or not.
         if (Array.Exists(arr, c => c.RunsOnCurrentThread)) DisposeAll();
-        else Internal.WindowThread.Run(DisposeAll);
-        if (!failures.IsEmpty) throw new AggregateException(failures);
+        else Internal.WindowThread.Run(DisposeAll, mayFollow: true);
     }
 
     // ════════════════════════════════════════════════════════════════════
@@ -754,6 +777,9 @@ public sealed class HMContext : IDisposable
     /// (<see cref="HMBackendNotSupportedException"/>), or the context names
     /// <see cref="HMBackend.Umdf2"/> on a machine whose Windows does not
     /// install HIDMaestro's driver (<see cref="HMDriverSigningException"/>).</exception>
+    /// <exception cref="ObjectDisposedException">The context was disposed,
+    /// before the call or while it ran. A device the create had made is
+    /// removed again.</exception>
     public HMController CreateController(HMProfile profile) => CreateController(profile, null, HMBackend.Auto);
 
     /// <summary>Create a new virtual controller with a durable identity
@@ -820,6 +846,8 @@ public sealed class HMContext : IDisposable
     /// <exception cref="InvalidOperationException">This build lacks the
     /// profile's payload (<see cref="HMPayloadMissingException"/>), the
     /// driver install failed, or the device node creation failed.</exception>
+    /// <exception cref="ObjectDisposedException">As for
+    /// <see cref="CreateController(HMProfile)"/>.</exception>
     public HMController CreateController(HMProfile profile, string? identityKey) =>
         CreateController(profile, identityKey, HMBackend.Auto);
 
@@ -847,6 +875,8 @@ public sealed class HMContext : IDisposable
     /// <exception cref="HMProfileException">As for
     /// <see cref="CreateController(HMProfile)"/>, and a <c>usbConfiguration</c>
     /// pin that does not fit the profile.</exception>
+    /// <exception cref="ObjectDisposedException">As for
+    /// <see cref="CreateController(HMProfile)"/>.</exception>
     public HMController CreateController(HMProfile profile, string? identityKey, HMBackend backend)
     {
         if (profile == null) throw new ArgumentNullException(nameof(profile));
@@ -1029,6 +1059,7 @@ public sealed class HMContext : IDisposable
                     controller.StartProtocol();
                     if (instanceId != null)
                         controller.WatchRecords(Internal.PresentationPlan.Of(presented.Inner), lease.Identity.Token);
+                    Keep(slot, controller);
                 }
                 catch
                 {
@@ -1039,7 +1070,6 @@ public sealed class HMContext : IDisposable
                     try { controller.StopThreads(); } catch { }
                     throw;
                 }
-                lock (_lock) _controllers[slot] = controller;
                 return controller;
             }
             catch (Exception e) when (!setUp && Internal.DeviceOrchestrator.RefusedBeforeDevices(e))
@@ -1080,6 +1110,19 @@ public sealed class HMContext : IDisposable
             if (!keepLease) lease.Dispose();
             else lease.DevicesStayed = true;
             throw;
+        }
+    }
+
+    /// <summary>The last step of a create: the context has the controller. A
+    /// context disposed meanwhile, by another thread or by a window procedure
+    /// that ran inside the create, has disposed its controllers already, so
+    /// the create fails here and takes its device back.</summary>
+    private void Keep(int slot, HMController controller)
+    {
+        lock (_lock)
+        {
+            ThrowIfDisposed();
+            _controllers[slot] = controller;
         }
     }
 
@@ -1150,13 +1193,13 @@ public sealed class HMContext : IDisposable
                 // once the device has started and the output reader runs, as
                 // on UMDF2.
                 controller.StartProtocol();
+                Keep(slot, controller);
             }
             catch
             {
                 try { controller.StopThreads(); } catch { }
                 throw;
             }
-            lock (_lock) _controllers[slot] = controller;
             return controller;
         }
         catch
@@ -1193,6 +1236,8 @@ public sealed class HMContext : IDisposable
     /// reasons <see cref="CreateController(HMProfile)"/> gives.</exception>
     /// <exception cref="HMProfileException">As for
     /// <see cref="CreateController(HMProfile)"/>.</exception>
+    /// <exception cref="ObjectDisposedException">As for
+    /// <see cref="CreateController(HMProfile)"/>.</exception>
     public HMController CreateControllerAt(int index, HMProfile profile) => CreateControllerAt(index, profile, null, HMBackend.Auto);
 
     /// <summary>Create a controller pinned to a specific slot with a
@@ -1225,6 +1270,8 @@ public sealed class HMContext : IDisposable
     /// stayed when it was disposed holds it until a later create in this
     /// process finds that device gone, and a create of the key asks the
     /// device to go once more.</exception>
+    /// <exception cref="ObjectDisposedException">As for
+    /// <see cref="CreateController(HMProfile)"/>.</exception>
     public HMController CreateControllerAt(int index, HMProfile profile, string? identityKey) =>
         CreateControllerAt(index, profile, identityKey, HMBackend.Auto);
 
@@ -1241,6 +1288,8 @@ public sealed class HMContext : IDisposable
     /// reasons <see cref="CreateController(HMProfile, string, HMBackend)"/>
     /// gives.</exception>
     /// <exception cref="HMProfileException">As for
+    /// <see cref="CreateController(HMProfile)"/>.</exception>
+    /// <exception cref="ObjectDisposedException">As for
     /// <see cref="CreateController(HMProfile)"/>.</exception>
     public HMController CreateControllerAt(int index, HMProfile profile, string? identityKey, HMBackend backend)
     {
@@ -1483,6 +1532,10 @@ public sealed class HMContext : IDisposable
     /// <para>Called on a thread that owns a window, it answers messages sent
     /// to the thread's windows while it waits, as
     /// <see cref="HMController.Dispose"/> does.</para>
+    ///
+    /// <para>A create of this context that is under way, on another thread or
+    /// on the one a window procedure calls this from, removes its device and
+    /// throws <see cref="ObjectDisposedException"/>.</para>
     /// </summary>
     public void Dispose()
     {

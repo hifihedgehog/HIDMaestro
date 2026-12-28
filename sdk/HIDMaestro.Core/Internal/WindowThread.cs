@@ -67,6 +67,10 @@ internal static unsafe partial class WindowThread
     /// null.</summary>
     [ThreadStatic] private static Removal? t_outermost;
 
+    /// <summary>True when the calling thread is inside such a wait, as a
+    /// window procedure that the wait runs is.</summary>
+    internal static bool WaitsHere => t_outermost != null;
+
     /// <summary>The locks this thread holds that no other test of
     /// <see cref="HoldsLock"/> sees: the deploy lock, the registry ledger's
     /// and those of a WinUSB bind.</summary>

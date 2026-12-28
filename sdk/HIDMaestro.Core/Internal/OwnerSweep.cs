@@ -104,7 +104,12 @@ internal static class OwnerSweep
         StartPhantomCleanupOnce();
         try { DeviceOrchestrator.RemoveOwnedInterfaceEntries(phantomOnly: true); } catch { }
 
-        if (!preserveInstall)
+        if (!preserveInstall && DeviceManager.PnpGateHeldHere)
+            // A window procedure's call inside a create that registers its
+            // device: the packages are in use, and the deploy lock comes
+            // before the lock this thread holds (DeviceManager.AcquirePnpLock).
+            DeviceOrchestrator.LogDiag("    cleanup kept the driver packages: a create on this thread is registering a device");
+        else if (!preserveInstall)
         {
             using var mutex = DriverDeploy.Acquire();
             try

@@ -719,7 +719,7 @@ internal static partial class Program
         // it waited, and whether it holds the mutex after.
         (bool Threw, long Ms, bool Held) Take(long until)
         {
-            using var dummy = new Mutex();
+            using var dummy = new Mutex(true);
             var l = (LedgerLock)ctor.Invoke(new object[] { dummy });
             var sw = Stopwatch.StartNew();
             bool threw = false;
@@ -727,6 +727,7 @@ internal static partial class Program
             catch (TargetInvocationException tie) when (tie.InnerException is TimeoutException) { threw = true; }
             long ms = sw.ElapsedMilliseconds;
             bool h = (bool)held.GetValue(l)!;
+            l.ReleaseMutex();
             l.Dispose();
             return (threw, ms, h);
         }

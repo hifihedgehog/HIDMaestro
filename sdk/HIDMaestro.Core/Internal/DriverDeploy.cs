@@ -278,6 +278,8 @@ internal static partial class DriverDeploy
             return HMDriverInstallOutcome.AlreadyCurrent;
         }
 
+        // A create's own deploy comes before its registration.
+        if (creatingToken == null) DeviceManager.ThrowIfPnpLockHeld("InstallDriver");
         using var deployLock = Machine.Lock();
         try
         {

@@ -155,6 +155,9 @@ internal static class WindowDispose
         foreach (var apartment in new[] { ApartmentState.MTA, ApartmentState.STA })
             OnThread(() => CreatesRemovals(apartment), apartment);
         OnThread(LocksKeepACallInPlace);
+        OnThread(SetDisposedDuringARemoval);
+        OnThread(RefusedUnderThePnpLock);
+        OnThread(NestedTakeLeavesTheClock, ApartmentState.STA);
         // Last, since a thread that hangs in one of these keeps its locks,
         // and every later test that needs one would fail with it.
         OnThread(CleanupInsideACreate, ApartmentState.STA, HangBoundMs);
@@ -608,6 +611,164 @@ internal static class WindowDispose
         Check("a removal that left its device in place counts on the thread that called it, and one a Dispose behind it left does not",
               DeviceManager.RemovalsLeftHere - left == 1, $"{DeviceManager.RemovalsLeftHere - left} counted");
         DestroyWindow(w);
+    }
+
+    /// <summary>A field of an object made without its constructor.</summary>
+    static void Set(object o, string field, object? value) =>
+        (o.GetType().GetField(field, BindingFlags.Instance | BindingFlags.NonPublic) ?? throw new MissingFieldException(o.GetType().Name, field)).SetValue(o, value);
+
+    /// <summary>DisposeControllersInParallel, called by the window procedure
+    /// as it answers Windows' question about a device the create removes. The
+    /// controllers have no device: each is one on USB/IP whose handle was
+    /// never made, on an index nothing uses, and the context lists it until
+    /// its Dispose has run.</summary>
+    static void SetDisposedDuringARemoval()
+    {
+        foreach (int count in new[] { 1, 3 })
+        {
+            IntPtr w = MakeWindow(HWND_MESSAGE);
+            int here = Environment.CurrentManagedThreadId;
+            var context = (HMContext)RuntimeHelpers.GetUninitializedObject(typeof(HMContext));
+            var listed = new Dictionary<int, HMController>();
+            var gate = new object();
+            Set(context, "_lock", gate);
+            Set(context, "_controllers", listed);
+            var set = Enumerable.Range(0, count).Select(i =>
+            {
+                var c = (HMController)RuntimeHelpers.GetUninitializedObject(typeof(HMController));
+                foreach (string name in new[] { "_submitLock", "_pidStateLock", "_outputCtsLock" }) Set(c, name, new object());
+                Set(c, "_outputCtsClosed", true);
+                Set(c, "_context", context);
+                Set(c, "_deliverEvery", true);
+                Set(c, "<Slot>k__BackingField", i);
+                Set(c, "<Index>k__BackingField", 4000 + i);
+                Set(c, "<UsbipHandle>k__BackingField", RuntimeHelpers.GetUninitializedObject(typeof(UsbipBackendHandle)));
+                return listed[i] = c;
+            }).ToArray();
+            bool inside = false;
+            int early = 0, there = 0, calls = 0, keysDown = -1;
+            Exception? thrown = null;
+            t_onMessage = (m, wParam, _) =>
+            {
+                if (m != WM_DEVICECHANGE || (int)wParam != DBT_DEVICEQUERYREMOVE) return null;
+                inside = true;
+                try
+                {
+                    context.DisposeControllersInParallel(set, (c, _) =>
+                    {
+                        if (Volatile.Read(ref inside)) Interlocked.Increment(ref early);
+                        lock (gate) if (listed.ContainsValue(c)) Interlocked.Increment(ref there);
+                        Interlocked.Increment(ref calls);
+                        throw new InvalidOperationException("the check's callback");
+                    });
+                }
+                catch (Exception e) { thrown = e; }
+                keysDown = set.Count(c => (bool)typeof(HMController).GetField("_deliverEvery", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(c)!
+                                          && !(bool)typeof(HMController).GetField("_disposed", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(c)!);
+                Volatile.Write(ref inside, false);
+                return 1;
+            };
+            string asked = "not asked";
+            int atReturn = -1;
+            var machine = new HeldRemoval.Machine(holder: false) { DuringQuery = () => asked = Asks(w) };
+            using (CreateGate())
+                HeldRemoval.Hooked(machine, () =>
+                {
+                    WindowThread.Run(() => RemoveParent(), inCreate: true);
+                    atReturn = listed.Count;
+                    return true;
+                });
+            t_onMessage = null;
+            DestroyWindow(w);
+            string what = count == 1 ? "one controller" : $"{count} controllers";
+            Check($"DisposeControllersInParallel of {what} from the window procedure while the create removes a device -> each callback comes once its controller is gone, all before the create goes on",
+                  asked == "answered" && calls == count && early == 0 && there == 0 && atReturn == 0,
+                  $"{asked}, {calls} callbacks, {early} before the call returned, {there} with the controller still there, {atReturn} controllers left as the create goes on");
+            Check($"{what}: the keys are up when the call returns, and what the callbacks throw later is in the diagnostic log, not in the window procedure",
+                  keysDown == 0 && thrown == null && machine.Lines.Any(l => l.Contains("the check's callback", StringComparison.Ordinal)),
+                  $"{keysDown} with keys down, {thrown?.GetType().Name ?? "nothing"} thrown");
+        }
+    }
+
+    /// <summary>What needs a lock that comes before the PnP lock is refused
+    /// on a thread that holds the PnP lock.</summary>
+    static void RefusedUnderThePnpLock()
+    {
+        var was = DriverDeploy.Machine;
+        var deploys = new NoFastPath();
+        DriverDeploy.Machine = deploys;
+        string Outcome(Action call)
+        {
+            try { call(); return "ran"; }
+            catch (Exception e) { return e.GetType().Name; }
+        }
+        try
+        {
+            string install = "", transport = "", free = "";
+            HeldRemoval.Hooked(new HeldRemoval.Machine(holder: false), () =>
+            {
+                using (DeviceManager.HoldPnpLock())
+                {
+                    install = Outcome(() => DriverDeploy.Run());
+                    transport = Outcome(() => UsbipDriverInstaller.TransportWork.Run(_ => true, null));
+                }
+                free = Outcome(() => DriverDeploy.Run());
+                return true;
+            });
+            Check("an install of either driver called on a thread that holds the PnP lock is refused before it waits for the deploy or the transport lock, and the deploy is tried once the lock is let go",
+                  install == nameof(LockRecursionException) && transport == nameof(LockRecursionException) && free == nameof(NotSupportedException) && deploys.Locks == 1,
+                  $"the driver: {install}, the host controller: {transport}, with the lock let go: {free}, {deploys.Locks} take of the deploy lock");
+        }
+        finally { DriverDeploy.Machine = was; }
+    }
+
+    /// <summary>A machine whose driver has to be deployed, and whose deploy
+    /// lock ends the deploy there.</summary>
+    sealed class NoFastPath : DriverDeploy.DeployMachine
+    {
+        internal int Locks;
+        internal override bool FastPath() => false;
+        internal override IDisposable Lock() { Locks++; throw new NotSupportedException("the check deploys nothing"); }
+    }
+
+    /// <summary>The clock of waits for another program's hold of the PnP
+    /// lock, when a window procedure that runs inside such a wait takes the
+    /// lock too. The wait is the runtime's own, on an event the check sets
+    /// once the window procedure is done.</summary>
+    static void NestedTakeLeavesTheClock()
+    {
+        IntPtr w = MakeWindow(HWND_MESSAGE);
+        using var free = new ManualResetEvent(false);
+        long nested = -1;
+        t_onMessage = (m, _, _) =>
+        {
+            if (m != WM_APP) return null;
+            long before = DeviceManager.OtherProgramWaitTicks();
+            using (DeviceManager.HoldPnpLock()) { }
+            nested = DeviceManager.OtherProgramWaitTicks() - before;
+            free.Set();
+            return 1;
+        };
+        int depth = 0;
+        long from = DeviceManager.OtherProgramWaitTicks(), start = Stopwatch.GetTimestamp();
+        DeviceManager.PnpLockHook = () =>
+        {
+            if (++depth > 1) return new Scope(() => { });
+            new Thread(() => SendMessageTimeoutW(w, WM_APP, 0, 0, 0, 30_000, out _)) { IsBackground = true }.Start();
+            free.WaitOne(30_000);
+            return new Scope(() => { });
+        };
+        try { using (DeviceManager.HoldPnpLock()) { } }
+        finally { DeviceManager.PnpLockHook = null; }
+        long counted = DeviceManager.OtherProgramWaitTicks() - from, passed = Stopwatch.GetTimestamp() - start;
+        t_onMessage = null;
+        DestroyWindow(w);
+        Check("STA: a take of the PnP lock the window procedure makes inside a wait for another program's hold leaves that wait's clock alone, which counts no more than the time that passed",
+              depth == 2 && nested >= 0 && counted > 0 && counted <= passed,
+              $"{depth} takes, {counted * 1000.0 / Stopwatch.Frequency:F1} ms counted in {passed * 1000.0 / Stopwatch.Frequency:F1} ms");
+        long after = DeviceManager.OtherProgramWaitTicks();
+        Sleep(20);
+        Check("and the clock stands still once the wait is over", DeviceManager.OtherProgramWaitTicks() == after);
     }
 
     /// <summary>Runs <paramref name="called"/> in the window procedure while

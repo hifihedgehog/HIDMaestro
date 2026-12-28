@@ -46,6 +46,7 @@ internal static partial class Program
         ("stop", OfflineStopThreads),
         ("gate", OfflineCleanupGate),
         ("create", OfflineCreateRefusedAfterHold),
+        ("create-disposed", OfflineCreateInADisposedContext),
         ("removed", OfflineDriverRemoved),
         ("request", OfflineAttachRequest),
     };
@@ -334,6 +335,22 @@ internal static partial class Program
     static void OfflineCreateRefusedAfterHold(int index)
     {
         Console.WriteLine("\n-- A create refused once its controller holds its index --");
+        OfflineCreate(index, (_, _) => throw new HMResourceInUseException("refused after the controller holds its index", "probe", null),
+            typeof(HMResourceInUseException));
+    }
+
+    /// <summary>A create whose context is disposed before it ends, by another
+    /// thread or by a window procedure that runs inside it. No later Dispose
+    /// of the context would reach its controller, so the create takes it back
+    /// and says that the context is disposed.</summary>
+    static void OfflineCreateInADisposedContext(int index)
+    {
+        Console.WriteLine("\n-- A create whose context is disposed before it ends --");
+        OfflineCreate(index, (context, _) => context.Dispose(), typeof(ObjectDisposedException));
+    }
+
+    static void OfflineCreate(int index, Action<HMContext, HMController> whenBuilt, Type refusal)
+    {
         var t = typeof(HMContext);
         var acquire = t.GetField("AcquireLease", AnyStatic);
         var setup = t.GetField("SetupDevices", AnyStatic);
@@ -348,6 +365,10 @@ internal static partial class Program
         int teardowns = 0;
         List<Thread> threads = new();
         Exception? thrown = null;
+        HMController? left = null;
+        var context = (HMContext)RuntimeHelpers.GetUninitializedObject(typeof(HMContext));
+        t.GetField("_lock", AnyInstance)!.SetValue(context, new object());
+        t.GetField("_controllers", AnyInstance)!.SetValue(context, new Dictionary<int, HMController>());
         try
         {
             acquire.SetValue(null, (Func<int, string?, string, string, ControllerLease>)((slot, key, backend, id) => OfflineLease(index)));
@@ -366,12 +387,11 @@ internal static partial class Program
             built.SetValue(null, (Action<HMController>)(c =>
             {
                 if (typeof(HMController).GetField("_outputThread", AnyInstance)!.GetValue(c) is Thread o) threads.Add(o);
-                throw new HMResourceInUseException("refused after the controller holds its index", "probe", null);
+                whenBuilt(context, c);
             }));
             var p = ControllerProfile.Parse(Encoding.UTF8.GetBytes(CatalogJson("switch-pro")))!;
             p.ValidateDeviceModel();
-            var context = (HMContext)RuntimeHelpers.GetUninitializedObject(typeof(HMContext));
-            try { var profile = new HMProfile(p); create.Invoke(context, new object?[] { 0, profile, profile, null, HMBackend.Umdf2 }); }
+            try { var profile = new HMProfile(p); left = (HMController?)create.Invoke(context, new object?[] { 0, profile, profile, null, HMBackend.Umdf2 }); }
             catch (TargetInvocationException e) { thrown = e.InnerException; }
         }
         finally
@@ -381,7 +401,8 @@ internal static partial class Program
             teardown.SetValue(null, saved[2]);
             built.SetValue(null, saved[3]);
         }
-        Check("the create throws the refusal", thrown is HMResourceInUseException, thrown?.GetType().Name ?? "nothing");
+        Check($"the create throws {refusal.Name}", thrown?.GetType() == refusal, thrown?.GetType().Name ?? "nothing");
+        Check("no controller is left with the context", ((Dictionary<int, HMController>)t.GetField("_controllers", AnyInstance)!.GetValue(context)!).Count == 0);
         Check("the controller ran its output reader before the refusal", threads.Count == 1);
         Check("the create tore down what it made", teardowns == 1, $"{teardowns} teardown(s)");
         bool held = Held(index);
@@ -389,6 +410,7 @@ internal static partial class Program
         Check("its input and output sections are unmapped", input != IntPtr.Zero && !Mapped(input) && !Mapped(ring));
         Check("its output reader ended", threads.All(o => !o.IsAlive));
         // What the old code leaves, so the cases after this one start clean.
+        if (left != null) typeof(HMController).GetMethod("StopThreads", AnyInstance)!.Invoke(left, null);
         if (held || teardowns == 0) SharedMemoryIO.DestroyController(index);
     }
 

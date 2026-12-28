@@ -186,6 +186,7 @@ internal static partial class UsbipDriverInstaller
         /// taken throws as well, and the work does not run.</summary>
         internal static T Run<T>(Func<TransportWork, T> work, Action<string>? progress)
         {
+            DeviceManager.ThrowIfPnpLockHeld("An install or move of the USB/IP host controller");
             var job = new TransportWork();
             T result = default!;
             ExceptionDispatchInfo? error = null;
