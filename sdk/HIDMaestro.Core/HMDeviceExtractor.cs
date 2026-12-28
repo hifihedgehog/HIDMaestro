@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using HIDMaestro.Internal;
+using HIDMaestro.Internal.Usbip;
 
 namespace HIDMaestro;
 
@@ -60,7 +61,9 @@ public static class HMDeviceExtractor
     /// The returned <see cref="HMProfile"/> is ready to pass to
     /// <see cref="HMContext.CreateController(HMProfile)"/> (creates a
     /// virtual with identical HID descriptor and identity) or serialize
-    /// to JSON via <see cref="ToJson(HMProfile)"/>.</summary>
+    /// to JSON via <see cref="ToJson(HMProfile)"/>. A force feedback
+    /// device's profile also has the number of effects the device holds and
+    /// its memory for them, which its PID Pool report gives.</summary>
     /// <param name="device">Device info from <see cref="ListDevices"/>.</param>
     /// <exception cref="InvalidOperationException">Device disappeared
     /// between enumeration and extraction, or its preparsed data can't
@@ -77,6 +80,7 @@ public static class HMDeviceExtractor
         if (matches.Count == 0)
             throw new InvalidOperationException($"Device at path '{device.DevicePath}' is no longer connected.");
         var raw = matches[0];
+        HidDeviceEnumerator.ReadPidPool(raw);
         return FromDevice(raw, HidDeviceEnumerator.BusOf(raw.DevicePath));
     }
 
@@ -153,7 +157,7 @@ public static class HMDeviceExtractor
         // issue #7.
         string resolvedProductString = raw.ProductString ?? name;
 
-        var profile = new HMProfileBuilder()
+        var builder = new HMProfileBuilder()
             .Id(id)
             .Name(name)
             .Vendor(vendor)
@@ -167,14 +171,37 @@ public static class HMDeviceExtractor
             .BluetoothTransport(bus.BluetoothTransport)
             .BluetoothVendorIdSource(bus.BluetoothVendorIdSource)
             .Descriptor(descriptor)
-            .Notes(notes)
-            .Build();
+            .Notes(notes);
+        var profile = builder.Build();
+        // A force feedback device keeps its own limits. A model that the
+        // identity gives brings the device's answers already.
+        if (PidPool(raw.PidPoolAnswer, profile.Inner) is { } pool && ResolveDeviceModel(profile).Inner.DeviceModelFrom == null)
+            profile = builder.FeatureAnswers(pool).Build();
         // The version tells programs a device apart as well: Chromium reads
         // a DualShock 4 as a Bluetooth one by its 0.
         profile.Inner.VersionNumber = raw.VersionNumber;
         // v2.0.0: the profile names the model its identity gives it, so the
         // JSON it saves to states the device's behavior.
         return ResolveDeviceModel(profile);
+    }
+
+    /// <summary>The answer a force feedback device gave for its PID Pool
+    /// report, as the profile's <c>featureStubs</c>. Null where the profile
+    /// needs none: the device gave no answer or holds no effect, its report
+    /// has another length than the five bytes the answer is kept in, or it
+    /// said what a controller starts with anyway. The memory and the effects
+    /// go no higher than a controller can say.</summary>
+    private static string? PidPool(byte[]? answer, ControllerProfile profile)
+    {
+        var ids = PidReportIdExtractor.Extract(profile.GetDescriptorBytes());
+        if (answer is not { Length: >= 5 } || !ids.DeclaresPool || answer[0] != ids.PoolReportId
+            || profile.GetOrBuildReportMap().Find(HidReportKind.Feature, ids.PoolReportId) is not { FrameBytes: 5 }) return null;
+        int ram = Math.Min(answer[1] | answer[2] << 8, SharedMemoryIO.PID_MAX_RAM);
+        int effects = Math.Min((int)answer[3], ids.EffectNumbers);
+        bool managed = (answer[4] & 1) != 0, shared = (answer[4] & 2) != 0;
+        if (ram == 0 || effects == 0) return null;
+        if (ram == SharedMemoryIO.PID_MAX_RAM && effects == ids.EffectNumbers && managed && shared) return null;
+        return FeatureStubTable.PidPoolAnswer(ids.PoolReportId, (ushort)ram, (byte)effects, managed, shared);
     }
 
     /// <summary>The descriptors the catalog holds for these IDs, those of a
@@ -274,6 +301,9 @@ public static class HMDeviceExtractor
             AppendField(sb, "deviceModelFrom", profile.Inner.DeviceModelFrom);
         if (profile.Inner.DeviceModel != null)
             AppendField(sb, "deviceModel", profile.Inner.DeviceModel);
+        // The pool a force feedback device answered with.
+        if (FeatureStubTable.PidPoolAnswer(profile.Inner) is { } pool)
+            AppendRawField(sb, "featureStubs", pool);
         AppendField(sb, "notes", profile.Inner.Notes, trailingComma: false);
         sb.Append('}').Append('\n');
         return sb.ToString();

@@ -654,6 +654,49 @@ internal static class Answers
                 return (differ.Count == 0, string.Join(" ", differ));
             });
         }
+        // The pool of a force feedback device. Through 2.4.4 a profile read
+        // from one started with the library's own limits.
+        var stick = ctx.AllProfiles.First(x => x.Id == "sidewinder-force-feedback-2");
+        byte most = (byte)PidReportIdExtractor.Extract(stick.Inner.GetDescriptorBytes()).EffectNumbers;
+        foreach (var (what, answer, want) in new (string, byte[]?, (ushort, byte, bool, bool)?)[]
+        {
+            ("1,350 bytes and 15 effects", new byte[] { 0x13, 0x46, 0x05, 0x0F, 0x03 }, (1350, 15, true, true)),
+            ("the same in the longer buffer Windows asks for", new byte[] { 0x13, 0x46, 0x05, 0x0F, 0x03, 0x00, 0x00, 0x00 }, (1350, 15, true, true)),
+            ("more than a controller can say", new byte[] { 0x13, 0xFF, 0xFF, 0xFF, 0x01 }, (SharedMemoryIO.PID_MAX_RAM, most, true, false)),
+            ("bits outside its two flags", new byte[] { 0x13, 0x10, 0x00, 0x04, 0xFC }, (16, 4, false, false)),
+            ("what a controller starts with", new byte[] { 0x13, 0xFF, 0x7F, most, 0x03 }, null),
+            ("no effect", new byte[] { 0x13, 0x46, 0x05, 0x00, 0x03 }, null),
+            ("no memory", new byte[] { 0x13, 0x00, 0x00, 0x0F, 0x03 }, null),
+            ("another report's number", new byte[] { 0x12, 0x46, 0x05, 0x0F, 0x03 }, null),
+            ("four bytes", new byte[] { 0x13, 0x46, 0x05, 0x0F }, null),
+            ("nothing", null, null),
+        })
+            c.Run($"a force feedback device that answers its pool report with {what} gives the profile {(want is { } w ? $"{w.Item1} bytes and {w.Item2} effects" : "no pool")}, saved and loaded too", () =>
+            {
+                var device = Device(stick);
+                device.PidPoolAnswer = answer;
+                var x = FromDevice(device, BusFromIds(Array.Empty<string>(), Array.Empty<string>()));
+                string json = HMDeviceExtractor.ToJson(x);
+                var loaded = Load(JsonNode.Parse(json)!.AsObject()).Profile;
+                var mine = FeatureStubTable.PidPool(x.Inner);
+                var theirs = loaded == null ? null : FeatureStubTable.PidPool(loaded.Inner);
+                return (loaded != null && mine == want && theirs == want && json.Contains("featureStubs", StringComparison.Ordinal) == (want != null),
+                        $"{mine}, loaded {theirs}");
+            });
+        // The driver answers with five bytes, so a longer report keeps the
+        // library's limits: 14 bits of padding in place of the last 6.
+        c.Run("a force feedback device whose pool report is longer than five bytes gives the profile no pool", () =>
+        {
+            var device = Device(stick);
+            string hex = Convert.ToHexString(device.ReconstructedDescriptor);
+            int at = hex.IndexOf("09A909AA", StringComparison.Ordinal), pad = at < 0 ? -1 : hex.IndexOf("7506", at, StringComparison.Ordinal);
+            if (pad < 0) return (false, "the descriptor has no such padding");
+            device.ReconstructedDescriptor = Convert.FromHexString(hex[..pad] + "750E" + hex[(pad + 4)..]);
+            device.PidPoolAnswer = new byte[] { 0x13, 0x46, 0x05, 0x0F, 0x03, 0x00 };
+            var x = FromDevice(device, BusFromIds(Array.Empty<string>(), Array.Empty<string>()));
+            int length = x.Inner.GetOrBuildReportMap().Find(HidReportKind.Feature, 0x13)?.FrameBytes ?? 0;
+            return (length == 6 && FeatureStubTable.PidPool(x.Inner) == null, $"{length} bytes, {FeatureStubTable.PidPool(x.Inner)}");
+        });
         // The control: dualsense-bt's device read as usb, the bus the device
         // path gave at b7b19bf7, names the USB model, whose answers carry no
         // CRC, so the comparison above tells the two apart.
@@ -714,6 +757,11 @@ internal static class Answers
         TopLevelUsagePage = 0x01,
         TopLevelUsage = 0x05,
         ReconstructedDescriptor = p.Inner.GetDescriptorBytes()!,
+        // What the controller answers for its pool, which a profile gives or
+        // the library does.
+        PidPoolAnswer = FeatureStubTable.PidPool(p.Inner) is { } pool
+            ? new byte[] { 0x13, (byte)pool.Ram, (byte)(pool.Ram >> 8), pool.Effects, (byte)((pool.DeviceManaged ? 1 : 0) | (pool.SharedBlocks ? 2 : 0)) }
+            : null,
     };
 
     /// <summary>The profile the extractor reads from the controller a

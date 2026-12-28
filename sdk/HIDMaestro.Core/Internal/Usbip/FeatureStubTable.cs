@@ -238,6 +238,19 @@ internal sealed class FeatureStubTable
         return null;
     }
 
+    /// <summary>The <c>featureStubs</c> key of a profile that has the pool
+    /// its device starts with and no other answer of its own, or null for any
+    /// other profile.</summary>
+    internal static string? PidPoolAnswer(ControllerProfile profile) =>
+        profile.FeatureStubs?.Reports is { Count: 1 } && PidPool(profile) is { } pool
+            ? PidPoolAnswer(PidReportIdExtractor.Extract(profile.GetDescriptorBytes()).PoolReportId,
+                            pool.Ram, pool.Effects, pool.DeviceManaged, pool.SharedBlocks)
+            : null;
+
+    /// <summary>A pool as the <c>featureStubs</c> key that gives it.</summary>
+    internal static string PidPoolAnswer(byte id, ushort ram, byte effects, bool deviceManaged, bool sharedBlocks) =>
+        $$"""{ "reports": [ { "id": "0x{{id:X2}}", "size": 5, "data": "{{id:X2}}{{ram & 0xFF:X2}}{{ram >> 8:X2}}{{effects:X2}}{{(deviceManaged ? 1 : 0) | (sharedBlocks ? 2 : 0):X2}}", "comment": "PID Pool: the memory and the number of effects the device has." } ] }""";
+
     private static bool IsPidPool(Normal n, PidReportIdExtractor.PidReportIds ids) =>
         ids.DeclaresPool && n.Message == null && n.Id == ids.PoolReportId;
 

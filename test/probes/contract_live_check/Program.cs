@@ -482,11 +482,14 @@ internal static class Program
             }
             // The profile's own on both backends: a Bluetooth identity on
             // USB/IP carries a Bluetooth marker as its first compatible ID,
-            // and the extractor reads the bus from there as hidapi does.
+            // and the extractor reads the bus from there as hidapi does. An
+            // identity with no model of its own gives none: the SideWinder's
+            // one answer is its pool, which the extractor reads from the
+            // device.
             string? want = p.Inner.Resolved.IdentityModel;
             string bus = string.IsNullOrEmpty(p.Inner.Connection) ? "usb" : p.Inner.Connection;
             Check($"{p.Id}: the extracted profile names the model the profile's identity gives it, read on the profile's bus",
-                  x.Inner.DeviceModelFrom != null && x.Inner.DeviceModelFrom == want && x.Connection == bus,
+                  x.Inner.DeviceModelFrom == want && x.Connection == bus,
                   $"{x.Inner.DeviceModelFrom ?? "none"}, {x.Connection} (on {backend}, the profile is on the {bus} bus, where its identity gives {want ?? "none"})");
             Check($"{p.Id}: the extracted profile has the device's version number", x.Inner.VersionNumber == version,
                   $"{x.Inner.VersionNumber:X4}, the device {version:X4}");

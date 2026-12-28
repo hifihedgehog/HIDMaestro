@@ -64,6 +64,9 @@ internal static partial class HidDeviceEnumerator
     [LibraryImport("hid.dll")]
     [return: MarshalAs(UnmanagedType.U1)]
     private static partial bool HidD_GetSerialNumberString(IntPtr hidDeviceObject, byte[] buffer, uint bufferLength);
+    [LibraryImport("hid.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    private static partial bool HidD_GetFeature(IntPtr hidDeviceObject, byte[] buffer, uint bufferLength);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct HIDD_ATTRIBUTES
@@ -128,7 +131,33 @@ internal static partial class HidDeviceEnumerator
         public ushort TopLevelUsagePage;
         public ushort TopLevelUsage;
         public ushort InputReportByteLength;
+        public ushort FeatureReportByteLength;
         public byte[] ReconstructedDescriptor = Array.Empty<byte>();
+
+        /// <summary>What the device answered for its PID Pool report, the
+        /// report ID first. Null until <see cref="ReadPidPool"/> asks, and
+        /// where the device has no such report or gives no answer.</summary>
+        public byte[]? PidPoolAnswer;
+    }
+
+    /// <summary>Asks a force feedback device for its PID Pool report: how
+    /// much memory it has and how many effects it holds at once. DirectInput
+    /// asks for it too before a game's first effect, so it is no more than a
+    /// device sees every day. The handle needs no access, as hidapi's does
+    /// for a device that Windows holds.</summary>
+    internal static void ReadPidPool(RawHidDevice dev)
+    {
+        var ids = PidReportIdExtractor.Extract(dev.ReconstructedDescriptor);
+        if (!ids.DeclaresPool || ids.PoolReportId == 0) return;
+        IntPtr h = CreateFileW(dev.DevicePath, 0, FILE_SHARE_READ_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+        if (h == INVALID_HANDLE) return;
+        try
+        {
+            byte[] answer = new byte[Math.Max((int)dev.FeatureReportByteLength, 5)];
+            answer[0] = ids.PoolReportId;
+            if (HidD_GetFeature(h, answer, (uint)answer.Length)) dev.PidPoolAnswer = answer;
+        }
+        finally { CloseHandle(h); }
     }
 
     /// <summary>Enumerate every HID-class device interface currently present.
@@ -217,6 +246,7 @@ internal static partial class HidDeviceEnumerator
                     dev.TopLevelUsagePage = caps.UsagePage;
                     dev.TopLevelUsage = caps.Usage;
                     dev.InputReportByteLength = caps.InputReportByteLength;
+                    dev.FeatureReportByteLength = caps.FeatureReportByteLength;
 
                     try
                     {
