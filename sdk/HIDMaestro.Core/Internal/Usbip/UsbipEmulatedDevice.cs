@@ -698,6 +698,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
         // messages a function had waiting.
         ResetLayoutState();
         ResetProtocolState();
+        NewImportHasNoRestart();
         if (_messages != null)
         {
             lock (_hidLock) foreach (var q in _messages) q?.Clear();
@@ -1618,8 +1619,13 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                         SendError(cmd.Seqnum, -UsbipProtocol.EPipe);
                         return;
                     }
-                    if (recipient == 1 && descType == 0x22) _enumerated = true;
+                    if (recipient == 1 && descType == 0x22)
+                    {
+                        _enumerated = true;
+                        HostStartsHid();
+                    }
                     else if (recipient == 0 && descType == 0x01) _enumerated = false;
+                    else if (recipient == 0 && descType == 0x02) HostReadConfiguration(wLength);
                     byte[]? d = recipient == 1
                         ? Descriptors.GetHidDescriptor(descType, (byte)(wIndex & 0xFF))
                         : descType == 0x03 && _enumerated && Descriptors.ServesOwnSerial(descIndex)
@@ -1652,6 +1658,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                 case 0x09: // SET_CONFIGURATION
                     _configurationValue = (byte)(wValue & 0xFF);
                     _enumerated = _configurationValue != 0;
+                    HostSelected();
                     ResetAltSettings();
                     SendRetSubmit(cmd.Seqnum, 0, 0, null);
                     return;
@@ -1682,6 +1689,12 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                 case 0x05: // SET_ADDRESS (UDE normally handles this itself)
                     SendRetSubmit(cmd.Seqnum, 0, 0, null);
                     return;
+                case 0x1A when bmRequestType == 0 && wIndex == 0xFFFF:
+                    // An earlier filter's word for a selection, which this
+                    // release's host controller passes on as it is
+                    // (UsbAudioEngine, _explicitAlt). Refused as before.
+                    HostSelected();
+                    break;
             }
             SendError(cmd.Seqnum, -UsbipProtocol.EPipe);
             return;

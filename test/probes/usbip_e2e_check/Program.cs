@@ -83,6 +83,8 @@ internal static partial class Program
         int plugout = Array.IndexOf(argv, "--plugout");
         if (plugout >= 0)
             return PlugoutLive(plugout + 1 < argv.Length && int.TryParse(argv[plugout + 1], out int cycles) ? cycles : 20);
+        // --restart: a composite restarted by Windows.
+        if (Array.IndexOf(argv, "--restart") >= 0) return RestartLive();
         // --record [seconds]: a recording's length and times.
         int record = Array.IndexOf(argv, "--record");
         if (record >= 0)
@@ -178,6 +180,7 @@ internal static partial class Program
         AttachDuringStaleSweep(ctx);
         BusIdReusedDuringStaleSweep(ctx);
         ImportAheadOfAttach(ctx);
+        RestartedAlone(ctx);
 
         // ── An audio handler that disposes its controller ──────────────
         // A FramesReceived handler runs on the device's audio pump. Called

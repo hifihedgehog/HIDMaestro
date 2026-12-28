@@ -716,6 +716,8 @@ internal static partial class UsbipDriverInstaller
     private static partial int CM_Get_DevNode_PropertyW(uint dnDevInst, ref DEVPROPKEY propertyKey, out uint propertyType, byte[]? buffer, ref uint bufferSize, uint flags);
     [LibraryImport("cfgmgr32.dll")]
     private static partial int CM_Get_Child(out uint child, uint parent, uint flags);
+    [LibraryImport("cfgmgr32.dll")]
+    private static partial int CM_Get_Parent(out uint parent, uint devInst, uint flags);
     [LibraryImport("cfgmgr32.dll", StringMarshalling = StringMarshalling.Utf16)]
     private static partial int CM_Get_Device_IDW(uint dnDevInst, [Out] char[] buffer, int bufferLen, uint flags);
     [LibraryImport("cfgmgr32.dll", StringMarshalling = StringMarshalling.Utf16)]

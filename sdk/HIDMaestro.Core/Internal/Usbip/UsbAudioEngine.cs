@@ -194,8 +194,15 @@ internal sealed partial class UsbAudioEngine : IDisposable
     // never received a SET_INTERFACE is open while its endpoint carries
     // traffic, and closes StopAfterTicks after the traffic stops. Once the
     // host delivers a SET_INTERFACE for an interface, only SET_INTERFACE
-    // decides it.
+    // decides it, until that interface carries traffic for StrayTicks while
+    // SET_INTERFACE has it parked. A parked interface has no endpoint for
+    // audio, so its host has stopped forwarding SET_INTERFACE: Windows
+    // restarted the device without the filter
+    // (UsbipEmulatedDevice.Restart.cs).
     private readonly HashSet<byte> _explicitAlt = new();
+    private readonly Dictionary<byte, (long From, long Last)> _stray = new();
+    private static readonly long StrayTicks = 200 * TicksPerMs;
+    private static readonly long StrayGapTicks = 100 * TicksPerMs;
     private readonly HashSet<byte> _inferredOpen = new();
     private readonly Dictionary<byte, long> _lastIsoTick = new();
     private static readonly long StopAfterTicks = 200 * TicksPerMs;
@@ -355,6 +362,12 @@ internal sealed partial class UsbAudioEngine : IDisposable
             _pending.Add(urb);
 
             byte iface = urb.InterfaceNumber;
+            if (urb.AltSetting != 0 && _explicitAlt.Contains(iface) && _altSetting.TryGetValue(iface, out var set) && set == 0)
+            {
+                var stray = _stray.TryGetValue(iface, out var seen) && now - seen.Last <= StrayGapTicks ? (seen.From, now) : (now, now);
+                _stray[iface] = stray;
+                if (now - stray.Item1 >= StrayTicks) _explicitAlt.Remove(iface);
+            }
             if (urb.AltSetting != 0 && !_explicitAlt.Contains(iface))
             {
                 _lastIsoTick[iface] = now;
@@ -455,6 +468,7 @@ internal sealed partial class UsbAudioEngine : IDisposable
             bool wasOpen = _altSetting.TryGetValue(interfaceNumber, out var was) && was != 0;
             _altSetting[interfaceNumber] = altSetting;
             _inferredOpen.Remove(interfaceNumber);
+            _stray.Remove(interfaceNumber);
             if (altSetting == 0)
             {
                 // Parking a stream resets its cursor so the next start

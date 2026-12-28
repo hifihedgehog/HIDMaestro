@@ -686,6 +686,66 @@ internal static partial class Program
               AudioOf(device).GetAltSetting(1) == 1 && LastAlt(altEvents, 1) == 1,
               $"alt {AudioOf(device).GetAltSetting(1)}, last event {LastAlt(altEvents, 1)}");
 
+        // ── A device restarted without the root hub's filter ────────────
+        // No SET_INTERFACE comes from then on. A parked interface that
+        // carries sound says so, and one late transfer does not.
+        Console.WriteLine("\n-- A device restarted without the filter --");
+        {
+            const int P = 10, B = 392;
+            void Play(int transfers)
+            {
+                var seqs = new List<uint>();
+                for (int i = 0; i < transfers; i++)
+                {
+                    uint s = cl.NextSeq();
+                    cl.SendSubmitIsoOut(s, 1, new byte[P * B], P, B);
+                    seqs.Add(s);
+                    if (seqs.Count > 2) { cl.ReadRet(seqs[0]); seqs.RemoveAt(0); }
+                }
+                foreach (uint s in seqs) cl.ReadRet(s);
+            }
+            cl.ControlOut(0x01, 0x0B, 0x0000, 0x0001, Array.Empty<byte>());
+            Play(1);
+            Check("one late transfer leaves a parked interface parked", AudioOf(device).GetAltSetting(1) == 0);
+            Thread.Sleep(400);
+            Play(1);
+            Check("another long after it does as well", AudioOf(device).GetAltSetting(1) == 0);
+            Play(60);
+            Check("sound that keeps coming on a parked interface opens it",
+                  AudioOf(device).GetAltSetting(1) == 1 && LastAlt(altEvents, 1) == 1,
+                  $"alt {AudioOf(device).GetAltSetting(1)}, last event {LastAlt(altEvents, 1)}");
+            WaitUntil(() => AudioOf(device).GetAltSetting(1) == 0 && LastAlt(altEvents, 1) == 0, Hang);
+            Check("and it closes once the sound stops", AudioOf(device).GetAltSetting(1) == 0 && LastAlt(altEvents, 1) == 0);
+
+            int restarts = 0;
+            UsbipEmulatedDevice.RestartedForProbe = _ => Interlocked.Increment(ref restarts);
+            try
+            {
+                void Configuration(int length) => cl.ControlIn(0x80, 0x06, 0x0200, 0, (ushort)length);
+                void Select() => cl.ControlOut(0x00, 0x09, 0x0001, 0, Array.Empty<byte>());
+                void StartHid() => cl.ControlIn(0x81, 0x06, 0x2200, InterfaceOf(profile, "hid"), 337);
+                Configuration(9); Configuration(227); Select(); StartHid();
+                Check("a start with its configuration selected is no restart", restarts == 0);
+                StartHid();
+                Check("the HID part restarted by itself is none either", restarts == 0);
+                Configuration(9); StartHid();
+                Check("a read of the descriptor's length is none", restarts == 0);
+                Configuration(9); Configuration(227); StartHid();
+                Check("a start with no selection after the descriptor is one", restarts == 1);
+                StartHid();
+                Check("it is told once", restarts == 1);
+                cl.ControlIn(0x80, 0x06, 0x0200, 0, 227);
+                var marker = cl.ControlOut(0x00, 0x1A, 0x0000, 0xFFFF, Array.Empty<byte>());
+                StartHid();
+                Check("an earlier filter's word counts as a selection, and is refused as before", restarts == 1 && marker.Status == -32);
+            }
+            finally { UsbipEmulatedDevice.RestartedForProbe = null; }
+            cl.ControlOut(0x01, 0x0B, 0x0001, 0x0001, Array.Empty<byte>());
+            Thread.Sleep(400);
+            Check("SET_INTERFACE decides again once one arrives", AudioOf(device).GetAltSetting(1) == 1);
+        }
+        lock (outFrames) outFrames.SetLength(0);
+
         // ── Isochronous IN: microphone ──────────────────────────────────
         Console.WriteLine("\n-- Isochronous IN --");
         var setIf2 = cl.ControlOut(0x01, 0x0B, 0x0001, 0x0002, Array.Empty<byte>());

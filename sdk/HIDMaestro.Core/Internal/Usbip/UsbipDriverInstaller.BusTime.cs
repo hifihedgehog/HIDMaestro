@@ -4,6 +4,17 @@ namespace HIDMaestro.Internal.Usbip;
 
 internal static partial class UsbipDriverInstaller
 {
+    /// <summary>True when the root hub above the started device
+    /// <paramref name="instanceId"/> runs a usbip filter and the device's own
+    /// stack holds none.</summary>
+    internal static bool FilterMissesDevice(string instanceId)
+    {
+        static bool Filtered(uint devInst) => Array.Exists(GetStackProperty(devInst), d => IsOwnFilterDriver(d) || IsVendorFilterDriver(d));
+        return CM_Locate_DevNodeW(out uint device, instanceId, 0) == CR_SUCCESS && IsStarted(device)
+            && CM_Get_Parent(out uint hub, device, 0) == CR_SUCCESS
+            && Filtered(hub) && !Filtered(device);
+    }
+
     /// <summary>Whether the root hub answers usbaudio's question for the bus
     /// time (USB_BUS_INTERFACE_USBDI, QueryBusTime) with Windows' interrupt
     /// time in milliseconds, as the pinned release's filter does

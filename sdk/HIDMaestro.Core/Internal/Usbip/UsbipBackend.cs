@@ -646,8 +646,9 @@ internal static class UsbipBackend
     /// attaches under the device's gate, so a Dispose or a re-plug under way
     /// comes before it or after it. The host controller starts its own
     /// attempt for a dropped connection 30 s after the end, and that attempt
-    /// is canceled in between.</summary>
-    internal static void PlugInAgain(UsbipServer server, UsbipEmulatedDevice device)
+    /// is canceled in between. <paramref name="why"/> is what the
+    /// diagnostic log says of it.</summary>
+    internal static void PlugInAgain(UsbipServer server, UsbipEmulatedDevice device, string why = "its import ended unasked")
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         int budget = TimeoutScale.Apply(10_000);
@@ -678,12 +679,20 @@ internal static class UsbipBackend
             }
             if (port == 0) return;
             VhciClient.StopAttachAttempts("127.0.0.1", server.Port, device.BusId);
-            DeviceOrchestrator.LogDiag($"usbip {device.BusId}: its import ended unasked. Away after {awayMs} ms, plugged in again on port {port} after {sw.ElapsedMilliseconds} ms.");
+            DeviceOrchestrator.LogDiag($"usbip {device.BusId}: {why}. Away after {awayMs} ms, plugged in again on port {port} after {sw.ElapsedMilliseconds} ms.");
         }
         catch (Exception ex)
         {
-            DeviceOrchestrator.LogDiag($"usbip {device.BusId}: its import ended unasked and it was not plugged in again: {ex.GetType().Name}: {ex.Message}");
+            DeviceOrchestrator.LogDiag($"usbip {device.BusId}: {why}, and it was not plugged in again: {ex.GetType().Name}: {ex.Message}");
         }
+    }
+
+    /// <summary>Plug <paramref name="device"/> out and in again. A
+    /// controller taken off meanwhile stays off.</summary>
+    internal static void PlugOutAndIn(UsbipServer server, UsbipEmulatedDevice device)
+    {
+        if (device.UnlessRetired(() => PlugOut(server, device)))
+            PlugInAgain(server, device, "Windows restarted it without the root hub's filter");
     }
 
     /// <summary>The name, in <see cref="AdminNamespace"/>, of the event that
