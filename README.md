@@ -129,6 +129,9 @@ Without a line of code, `HIDMaestroTest.exe emulate dualsense` from the same ZIP
 - A profile whose extended report no program can receive is listed in `HMContext.ProfileLoadIssues`, and `HIDMaestroProfileCheck` prints it (2.4.4).
 - A virtual DualSense or DualSense Edge reports what its adaptive triggers do, as the real pad does: the effect on each trigger and how far the pull has come in it, so a game can read that a trigger's weapon has fired. A program changes nothing for it, even one that builds its own USB reports and leaves those bytes at zero (2.4.4).
 - A key or mouse button that a program holds goes up when the program exits or ends on an unhandled exception, on both drivers (2.4.4).
+- Each force a DirectInput game plays has its own number in every report. A game can hold 40 forces at once, and learns from `PublishPidState` when one has ended (2.4.5).
+- `AddPidFfbBlock` gives force feedback to gamepads as well as joysticks, from any place among the builder's calls, and `sidewinder-force-feedback-2` has the real stick's own report descriptor (2.4.5).
+- `HMDeviceExtractor` and the profile extractor rebuild a connected controller's descriptor with every report, field and range that Windows keeps of it (2.4.5).
 
 The [release notes](https://github.com/hifihedgehog/HIDMaestro/releases) have every other change and how each was tested.
 
