@@ -81,7 +81,7 @@ internal static partial class UsbipDriverInstaller
         // when it loads, which the forced install below does.
         ClearStaleVerifier(new[] { ReadInfText(inf) }, "before the install");
 
-        var sw = Stopwatch.StartNew();
+        var began = Stopwatch.StartNew();
         try { RunForceDriver(inf); }
         catch (TimeoutException) { throw; }
         catch when (rollBack)
@@ -96,12 +96,15 @@ internal static partial class UsbipDriverInstaller
         UsbipInstallRecord.Write(record with { OemInf = oem, PackageAdded = added });
         DeviceOrchestrator.LogDiag($"UsbipDriverInstaller: {record.Instance} runs {oem ?? "an unknown package"} ({(added ? "added by this install" : "already in the driver store")}).");
 
+        // The driver install has its own limit (RunForceDriver). The one for
+        // the answer starts here.
+        var sw = Stopwatch.StartNew();
         while (sw.ElapsedMilliseconds < TimeoutScale.Apply(60_000))
         {
             if (VhciClient.IsAvailable())
             {
                 StampOwnerHardwareId();
-                DeviceOrchestrator.LogDiag($"UsbipDriverInstaller: the host controller answers {sw.ElapsedMilliseconds} ms after its driver install began.");
+                DeviceOrchestrator.LogDiag($"UsbipDriverInstaller: the host controller answers {began.ElapsedMilliseconds} ms after its driver install began.");
                 work.Report("USB audio transport ready.");
                 return true;
             }
@@ -372,12 +375,13 @@ internal static partial class UsbipDriverInstaller
     /// driver would hold the calling thread forever, and that thread belongs
     /// to the consumer. The helper and the package are held, and checked
     /// under the hold, until the helper has exited: the update reads the
-    /// package's files while it runs.</summary>
+    /// package's files while it runs. Returns the helper's exit code, 0 or
+    /// <see cref="RestartWanted"/>.</summary>
     /// <exception cref="TimeoutException">The helper did not return within
     /// 90 s and was ended.</exception>
     /// <exception cref="InvalidOperationException">The helper returned an
     /// error.</exception>
-    private static void RunForceDriver(string inf)
+    private static int RunForceDriver(string inf)
     {
         var sw = Stopwatch.StartNew();
         using (SwdDeviceFactory.PinHelper(out string helper))
@@ -392,12 +396,19 @@ internal static partial class UsbipDriverInstaller
                 try { p.Kill(entireProcessTree: true); } catch { }
                 throw new TimeoutException($"The driver install for {UdeHardwareId} did not return in time.");
             }
-            if (p.ExitCode != 0 && p.ExitCode != 3010)
+            if (p.ExitCode != 0 && p.ExitCode != RestartWanted)
                 throw new InvalidOperationException(
                     $"hmswd force-driver returned {p.ExitCode}: {(stderr.Wait(TimeoutScale.Apply(5_000)) ? stderr.Result.Trim() : "")}");
             DeviceOrchestrator.LogDiag($"UsbipDriverInstaller:   driver install returned {p.ExitCode} in {sw.ElapsedMilliseconds} ms.");
+            return p.ExitCode;
         }
     }
+
+    /// <summary>ERROR_SUCCESS_REBOOT_REQUIRED (winerror.h): hmswd's exit
+    /// code when Windows put the package on the device and asks for a
+    /// restart (driver/hmswd/hmswd.c). The driver that ran before the update
+    /// can still be the one that runs.</summary>
+    internal const int RestartWanted = 3010;
 
     /// <summary>The driver install's <see cref="ProcessStartInfo"/>: hmswd
     /// force-driver with the package and usbip-win2's hardware id, no

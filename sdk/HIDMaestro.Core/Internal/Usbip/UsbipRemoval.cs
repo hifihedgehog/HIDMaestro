@@ -342,12 +342,12 @@ internal static partial class UsbipRemoval
         // It stands while a host controller is present for it to describe.
         // Windows drops it at the next restart, which is when a removal can
         // take that host controller.
-        if (UsbipDriverInstaller.CarriedThisSession() != null)
+        if (UsbipDriverInstaller.SessionKeyExists())
         {
             string where = $@"HKLM\{UsbipDriverInstaller.CarriedThisSessionKey}";
             if (stayed.Count > 0)
                 entries.Add(new("registry key", where, UninstallOutcome.Kept,
-                    "it notes that a host controller that stays carried a device since Windows started. Windows drops it at the next restart."));
+                    "it notes what a host controller that stays went through since Windows started. Windows drops it at the next restart."));
             else if (preview) entries.Add(new("registry key", where, UninstallOutcome.WouldRemove));
             else
                 entries.Add(new("registry key", where,

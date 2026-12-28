@@ -263,7 +263,10 @@ internal static partial class UsbipDriverInstaller
     /// attach holds it across its plugin request (VhciClient.Attach), so no
     /// device lands on a hub that a restart takes away. A replug holds it
     /// only for its attach: a restart between its unplug and its plug finds
-    /// the hub empty, takes nothing, and the plug waits for it.</summary>
+    /// the hub empty, takes nothing, and the plug waits for it. The move off
+    /// an older host controller holds it from its first check to the new
+    /// driver's answer (<see cref="ReplaceLegacyTransport"/>), and takes it
+    /// after the transport lock, in the order a restart does.</summary>
     internal const string HubRestartGateObject = "UsbipHubRestart";
 
     /// <summary>Hold the hub restart gate until the scope ends, waiting up to
@@ -492,7 +495,11 @@ internal static partial class UsbipDriverInstaller
         // form (docs/INTERNALS.md, Composite Stream State Without
         // SET_INTERFACE), and every installer that puts one there adds
         // usbip-win2's own filter of that release, which stays alone there.
-        if (!IsPinnedPackage(GetStringProperty(controller, DEVPKEY_Device_DriverInfPath) ?? ""))
+        // The driver that answers counts as well as the package: after a
+        // move Windows did not finish, the package is the pinned one and the
+        // older driver still runs.
+        if (!IsPinnedPackage(GetStringProperty(controller, DEVPKEY_Device_DriverInfPath) ?? "")
+            || VhciClient.InstalledLayout() is { } spoken && spoken != VhciClient.Layouts[0].Name)
         {
             if (listed)
             {

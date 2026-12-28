@@ -88,6 +88,9 @@ internal static partial class UsbipDriverInstaller
             return true;
         }
 
+        // The wait below can be for another program's move, which ends only
+        // once this thread lets go of the host controller it opened.
+        VhciClient.CloseHeld();
         lock (s_lock)
         {
             if (IsInstalled) return true;
@@ -383,8 +386,8 @@ internal static partial class UsbipDriverInstaller
             _ => throw new ArgumentOutOfRangeException(nameof(file)),
         };
 
-    // Set once the check below has run in this process, whatever it found.
-    // Written under s_lock.
+    // Set once the move has nothing left to do in this process, whatever it
+    // found. Written under s_lock.
     private static volatile bool s_legacyChecked;
 
     private static int s_legacyMoves;
@@ -393,28 +396,49 @@ internal static partial class UsbipDriverInstaller
     /// an older usbip-win2 onto the bundled one.</summary>
     internal static int LegacyMoves => Volatile.Read(ref s_legacyMoves);
 
-    private static void ReplaceLegacyTransportOnce(Action<string>? progress)
+    /// <summary>The move at the start of a USB/IP create, before the create
+    /// holds a lock, a lease or the host controller: Windows takes a driver
+    /// off a device only once every handle to it is closed. Where no host
+    /// controller answers there is nothing to move, and the install comes
+    /// with the device (<see cref="EnsureInstalled"/>).</summary>
+    /// <exception cref="InvalidOperationException">The host controller takes
+    /// no device until its move is finished, or this process is removing
+    /// HIDMaestro.</exception>
+    internal static void MoveLegacyTransport()
+    {
+        if (s_legacyChecked || !IsInstalled) return;
+        // The claim through the removal gate, with no lock of the SDK's
+        // held, as before every machine-wide write.
+        if (!MachineClaims.ClaimBeforeWrite()) throw new InvalidOperationException(MachineClaims.RemovingHereMessage);
+        ReplaceLegacyTransportOnce(null);
+    }
+
+    internal static void ReplaceLegacyTransportOnce(Action<string>? progress)
     {
         if (s_legacyChecked) return;
+        // Neither this move nor another program's, which this thread may
+        // wait for, ends while the thread keeps the host controller open.
+        VhciClient.CloseHeld();
         lock (s_lock)
         {
             if (s_legacyChecked) return;
-            // The look needs no lock. On a machine whose host controller is
-            // not an older HIDMaestro one, which is every machine once moved,
-            // a composite create takes no machine-wide lock and starts no
-            // thread here.
-            if (InstalledLegacyUde() == null)
+            // The look takes no lock but the hub restart gate, for a moment.
+            // On a machine whose host controller runs the pinned release,
+            // which is every machine once moved, a composite create takes no
+            // transport lock and starts no thread here.
+            if (!OlderDriverAnswers())
             {
                 s_legacyChecked = true;
                 return;
             }
             // The move is a transport deploy like the install: under the
             // transport lock, so two programs never force the host
-            // controller's driver at once, and read again under it. The
-            // transport answers already, so nothing here fails the create. A
-            // lock this process could not take leaves the move for its next
-            // composite create.
+            // controller's driver at once, and read again under it. A second
+            // program waits here for the first one's move, with no handle to
+            // the host controller. A lock this process could not take leaves
+            // the move for its next composite create.
             bool ran = false, removing = false;
+            MoveResult result = default;
             try
             {
                 TransportWork.Run(work =>
@@ -427,27 +451,155 @@ internal static partial class UsbipDriverInstaller
                         return false;
                     }
                     Volatile.Write(ref ran, true);
-                    ReplaceLegacyTransport(work);
+                    result = ReplaceLegacyTransport(work);
                     return true;
                 }, progress);
             }
             catch (Exception ex)
             {
-                // Nothing here removes the old driver before the new one is
-                // on the device, so a failure leaves the transport that was
-                // answering still answering.
+                // The older package stays in the driver store. Whether its
+                // driver still takes devices is open once Windows was asked
+                // for the update, and a create that fails after that says
+                // that Windows has to be restarted (AfterFailedMove).
                 DeviceOrchestrator.LogDiag(Volatile.Read(ref ran)
                     ? $"UsbipDriverInstaller: legacy replace stopped: {ex.GetType().Name}: {ex.Message}"
                     : $"UsbipDriverInstaller: legacy replace not checked, the transport lock was not taken: {ex.GetType().Name}: {ex.Message}");
             }
-            if (Volatile.Read(ref ran)) s_legacyChecked = true;
             if (Volatile.Read(ref removing)) throw new InvalidOperationException(MachineClaims.RemovingHereMessage);
+            // A move that is not finished is tried again by the next create.
+            // Until then the host controller takes no device.
+            if (result.End == MoveEnd.Unfinished) throw NotFinished(result);
+            if (Volatile.Read(ref ran)) s_legacyChecked = true;
         }
     }
 
-    /// <summary>The older HIDMaestro host controller this machine runs, or
-    /// null when it runs none, or its owner keeps the transport as it is.
-    /// Reads the service's image and nothing else.</summary>
+    /// <summary>Whether an older driver answers now, or one may be on its
+    /// way out or in: a hub restart or another program's move holds the gate,
+    /// and the transport lock is where to wait for it. Read under the gate,
+    /// so this program's handle never stands in the way of another's
+    /// move.</summary>
+    private static bool OlderDriverAnswers()
+    {
+        try
+        {
+            using var gate = HoldHubRestartGate();
+            return InstalledLegacyUde() != null;
+        }
+        catch (Exception e) when (e is InvalidOperationException or UnauthorizedAccessException) { return true; }
+    }
+
+    /// <summary>How a move ended.</summary>
+    internal enum MoveEnd
+    {
+        /// <summary>The pinned driver answers.</summary>
+        Current,
+        /// <summary>The older driver runs on and takes devices.</summary>
+        LeftAlone,
+        /// <summary>The older driver runs on, and takes no device until the
+        /// pinned one replaces it.</summary>
+        Unfinished,
+    }
+
+    /// <summary>A move's end, why the older driver runs on, and the programs
+    /// that hold its host controller open when that is the reason.</summary>
+    internal readonly record struct MoveResult(MoveEnd End, string Why = "", string? HeldBy = null);
+
+    /// <summary>What a move does and asks, in one place, so the order can be
+    /// checked with no host controller: why the host controller is in use,
+    /// the programs that hold it open, the package's staging, the forced
+    /// driver install with its exit code, the request layout of the driver
+    /// that answers, and a clock.</summary>
+    internal sealed record MoveSteps(Func<string?> InUse, Func<string?> HeldBy, Action Prepare, Func<int> Update,
+        Func<string?> Layout, Func<long> Clock, Action<int> Sleep);
+
+    /// <summary>The move itself. Windows is asked for the update only while
+    /// nothing uses the host controller and no program holds it open: a
+    /// driver that Windows asked to go, and that stayed for a program's
+    /// handle, takes no more devices. Both are read again right before the
+    /// update. The move is done when the driver that answers speaks the
+    /// pinned release's layout, whatever the update returned.
+    ///
+    /// <para><paramref name="unfinished"/> says that an earlier update left
+    /// the older driver running. That one is waited for longer, since no
+    /// device can be created before it is replaced. A program that opens the
+    /// host controller between the last look and the update can still keep
+    /// the older driver. The same update goes through once that program has
+    /// let go, so it is made once more.</para></summary>
+    /// <exception cref="InvalidOperationException">No driver answered after
+    /// the update, or the older one did after one that asked for no
+    /// restart.</exception>
+    internal static MoveResult Move(MoveSteps steps, bool unfinished)
+    {
+        const int pollMs = 250, lookMs = 100;
+        string pinned = VhciClient.Layouts[0].Name;
+        MoveResult Stays(string why, string? heldBy = null) => new(unfinished ? MoveEnd.Unfinished : MoveEnd.LeftAlone, why, heldBy);
+        MoveResult Held(string by) => Stays($"{by} holds the host controller open", by);
+        string? WaitForHolders()
+        {
+            long until = steps.Clock() + TimeoutScale.Apply(unfinished ? 5_000 : 1_000);
+            while (true)
+            {
+                string? by = steps.HeldBy();
+                if (by == null || steps.Clock() >= until) return by;
+                steps.Sleep(lookMs);
+            }
+        }
+
+        if (steps.InUse() is { } use) return Stays(use);
+        if (WaitForHolders() is { } holder) return Held(holder);
+        steps.Prepare();
+        for (int attempt = 1; ; attempt++)
+        {
+            if (steps.InUse() is { } usedNow) return Stays(usedNow);
+            if (steps.HeldBy() is { } heldNow) return Held(heldNow);
+            int exit = steps.Update();
+            unfinished = true;
+            // The update has its own limit. The one for the answer starts
+            // here. An older driver that answers after an update that asks
+            // for a restart is the one that stays.
+            long limit = steps.Clock() + TimeoutScale.Apply(60_000);
+            string? layout;
+            while ((layout = steps.Layout()) != pinned && (layout == null || exit != RestartWanted) && steps.Clock() < limit)
+                steps.Sleep(pollMs);
+            if (layout == pinned) return new(MoveEnd.Current);
+            if (layout == null || exit != RestartWanted)
+                throw new InvalidOperationException(layout == null
+                    ? $"The usbip-win2 {Version} host controller did not come up within the timeout after the driver update."
+                    : $"The older host controller, with the request layout of {layout}, still answers after the driver update.");
+            if (WaitForHolders() is { } late) return Held(late);
+            if (attempt == 2) return Stays("Windows kept the older driver");
+        }
+    }
+
+    /// <summary>What a create says while the older driver runs on and takes
+    /// no device.</summary>
+    private static InvalidOperationException NotFinished(MoveResult result)
+    {
+        string what = $"usbip-win2's USB/IP host controller takes no device until its driver of release {Version} runs";
+        return result.HeldBy is { } by
+            ? new HMResourceInUseException($"{what}, and {by} holds the older driver open. Close that program and create the controller again, or restart Windows.",
+                "USB/IP host controller", null)
+            : new InvalidOperationException($"{what} ({result.Why}). {RestartOnce}");
+    }
+
+    /// <summary>Fast Startup keeps the drivers of the last session through a
+    /// shutdown, and a restart does not.</summary>
+    private const string RestartOnce = "Restart Windows once, with Restart and not Shut down, and create the controller again.";
+
+    /// <summary>The exception of a USB/IP create that failed after a driver
+    /// update failed in this Windows session, or null when none did or the
+    /// create failed for a reason of its own.</summary>
+    internal static InvalidOperationException? AfterFailedMove(Exception failure) =>
+        (failure is System.ComponentModel.Win32Exception or TimeoutException || failure.GetType() == typeof(InvalidOperationException))
+        && SessionValue(MoveFailedValue) is { } why
+            ? new InvalidOperationException($"The move of usbip-win2's USB/IP host controller to release {Version} failed in this Windows session ({why}). {RestartOnce}", failure)
+            : null;
+
+    /// <summary>The older host controller this machine runs, or null when it
+    /// runs none, or its owner keeps the transport as it is. The driver that
+    /// answers decides, not the file behind its service: after an update
+    /// Windows did not finish, the file is the pinned one and the older
+    /// driver still runs.</summary>
     private static LegacyUde? InstalledLegacyUde()
     {
         // A machine whose owner wants the transport left as it is, and the
@@ -459,17 +611,24 @@ internal static partial class UsbipDriverInstaller
             return null;
         }
 
+        string? layout = VhciClient.InstalledLayout();
+        if (layout == null) return null;
+        if (layout == VhciClient.Layouts[0].Name)
+        {
+            DeviceOrchestrator.LogDiag($"UsbipDriverInstaller: host controller speaks the layout of {Version}.");
+            return null;
+        }
         string? sys = InstalledUdeImagePath();
         if (sys == null || !File.Exists(sys)) return null;
         string installed = Sha256Of(sys);
         bool arm64 = RuntimeInformation.OSArchitecture == Architecture.Arm64;
-        if (LegacyUdeOf(installed, arm64, VhciClient.InstalledLayout, InstalledUdeDriverVersion) is LegacyUde older) return older;
-        DeviceOrchestrator.LogDiag(
-            installed.Equals(PinnedUdeHash("usbip2_ude.sys"), StringComparison.OrdinalIgnoreCase)
-                ? $"UsbipDriverInstaller: host controller is the pinned {Version}."
-                : $"UsbipDriverInstaller: host controller {installed[..16]} is none HIDMaestro installed and speaks no older layout; leaving it alone.");
-        return null;
+        return IsPinnedUde(installed)
+            ? new LegacyUde(layout, arm64, installed, SessionValue(MovedFromValue) ?? "")
+            : LegacyUdeOf(installed, arm64, () => layout, InstalledUdeDriverVersion);
     }
+
+    private static bool IsPinnedUde(string sysSha256) =>
+        sysSha256.Equals(PinnedUdeHash("usbip2_ude.sys"), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The host controller to move off, or null when the installed
     /// one stays: one of <see cref="LegacyUdes"/> by its bytes, or one that
@@ -481,7 +640,7 @@ internal static partial class UsbipDriverInstaller
         foreach (var legacy in LegacyUdes)
             if (legacy.Arm64 == arm64 && sysSha256.Equals(legacy.SysSha256, StringComparison.OrdinalIgnoreCase))
                 return legacy;
-        if (sysSha256.Equals(PinnedUdeHash("usbip2_ude.sys"), StringComparison.OrdinalIgnoreCase)) return null;
+        if (IsPinnedUde(sysSha256)) return null;
         return layout() is { } spoken && spoken != VhciClient.Layouts[0].Name
             ? new LegacyUde(spoken, arm64, sysSha256, driverVersion() ?? "")
             : null;
@@ -498,78 +657,94 @@ internal static partial class UsbipDriverInstaller
         return null;
     }
 
-    private static void ReplaceLegacyTransport(TransportWork work)
+    /// <summary>The move with its real steps, under the transport lock. It
+    /// holds the hub restart gate from the first check to the new driver's
+    /// answer, so no attach of another program lands between a check and the
+    /// update, and an attach that comes meanwhile waits with no handle
+    /// (<see cref="VhciClient.Attach"/>).</summary>
+    private static MoveResult ReplaceLegacyTransport(TransportWork work)
     {
-        if (InstalledLegacyUde() is not LegacyUde old) return;
-
-        // Never change a driver under a device someone is using, ours or
-        // another program's. The next process start tries again.
-        int imports = VhciClient.GetImportedDevices().Count;
-        if (imports > 0)
-        {
-            DeviceOrchestrator.LogDiag($"UsbipDriverInstaller: {old.Version} host controller has {imports} attached device(s); not replacing it now.");
-            return;
-        }
-
-        // A host controller that has carried a device since Windows started
-        // does not answer PnP's query-remove. Measured on 26200, 2026-09-20:
-        // the forced update then sits in "Error 481: timed out waiting for
-        // this device to complete a PnP query-remove request" for four
-        // minutes, the old image stays loaded, the new package cannot
-        // start, and the transport is gone until Windows next starts. An
-        // unused controller lets go at once. Windows keeps the last arrival
-        // time of every device that ever attached through the controller,
-        // whoever attached it, so that is what decides. Any doubt means no.
-        if (HostControllerUsedSinceBoot(out string why))
-        {
-            DeviceOrchestrator.LogDiag($"UsbipDriverInstaller: {old.Version} host controller left alone for this session: {why}.");
-            return;
-        }
-
-        work.Report($"Updating the USB audio transport to usbip-win2 {Version}...");
-        DeviceOrchestrator.LogDiag($"UsbipDriverInstaller: replacing the usbip-win2 {old.Version} host controller with {Version}.");
-
-        string inf = StageUdePackage();
-
-        // The 0.9.7.5 INF wrote KMDF's debug values, and the pinned INF
-        // does not: clear them before the new driver loads.
-        ClearStaleVerifier(new[] { ReadInfText(inf) }, "before the move");
-
-        // hmswd force-driver puts this INF on every device carrying the
-        // hardware id whatever the installed package's DriverVer
-        // (RunForceDriver). A timeout there leaves the transport that was
-        // answering in place, still there to use.
+        if (InstalledLegacyUde() is not LegacyUde old) return new(MoveEnd.Current);
+        bool unfinished = IsPinnedUde(old.SysSha256), asked = false;
         var sw = Stopwatch.StartNew();
-        RunForceDriver(inf);
-
-        while (sw.ElapsedMilliseconds < TimeoutScale.Apply(60_000))
+        string inf = "";
+        using var gate = HoldHubRestartGate(() => TcpConnectionOwner.EndConnectionsToExitedServers(UsbipBackend.IsOurPort));
+        MoveResult result;
+        try
         {
-            string? now = InstalledUdeImagePath();
-            if (VhciClient.IsAvailable() && now != null && File.Exists(now) &&
-                Sha256Of(now).Equals(PinnedUdeHash("usbip2_ude.sys"), StringComparison.OrdinalIgnoreCase))
-            {
-                // Only now is the old package unused, so a plain delete
-                // works and nothing has to be forced. Best effort: a
-                // package left behind is inert, it just ranks first again
-                // if the devnode is ever recreated.
-                foreach (string oem in old.DriverVer.Length > 0 ? LegacyUdePackages(old.DriverVer) : new())
+            result = Move(new MoveSteps(
+                InUse, VhciClient.HeldBy,
+                Prepare: () =>
                 {
-                    int rc = RunPnputil($"/delete-driver {oem}");
-                    DeviceOrchestrator.LogDiag($"UsbipDriverInstaller:   pnputil /delete-driver {oem} -> {rc}");
-                }
-                // A host controller HIDMaestro installed stays HIDMaestro's
-                // on its new package.
-                UsbipInstallRecord.RefreshDriver();
-                Interlocked.Increment(ref s_legacyMoves);
-                DeviceOrchestrator.LogDiag($"UsbipDriverInstaller: host controller is {Version} after {sw.ElapsedMilliseconds} ms.");
-                work.Report("USB audio transport ready.");
-                return;
-            }
-            Thread.Sleep(250);
+                    work.Report($"Updating the USB audio transport to usbip-win2 {Version}...");
+                    DeviceOrchestrator.LogDiag($"UsbipDriverInstaller: replacing the usbip-win2 {old.Version} host controller with {Version}" +
+                        $"{(unfinished ? ", which an earlier update left running" : "")}.");
+                    inf = StageUdePackage();
+                    // The 0.9.7.5 INF wrote KMDF's debug values, and the
+                    // pinned INF does not: clear them before the new driver
+                    // loads.
+                    ClearStaleVerifier(new[] { ReadInfText(inf) }, "before the move");
+                },
+                // hmswd force-driver puts this INF on every device carrying
+                // the hardware id whatever the installed package's DriverVer.
+                Update: () => { asked = true; return RunForceDriver(inf); },
+                VhciClient.InstalledLayout, () => Environment.TickCount64, Thread.Sleep), unfinished);
+        }
+        catch (Exception ex) when (asked)
+        {
+            NoteForThisSession(MoveFailedValue, $"{ex.GetType().Name}: {ex.Message}");
+            throw;
         }
 
-        throw new InvalidOperationException(
-            $"The usbip-win2 {Version} host controller did not come up within the timeout after the driver update.");
+        if (result.End != MoveEnd.Current)
+        {
+            // The package of the driver that runs on stays in the store, and
+            // its version is kept for the create that finishes the move.
+            if (result.End == MoveEnd.Unfinished && old.DriverVer.Length > 0) NoteForThisSession(MovedFromValue, old.DriverVer);
+            DeviceOrchestrator.LogDiag($"UsbipDriverInstaller: {old.Version} host controller {(result.End == MoveEnd.LeftAlone ? "left alone" : "still runs, and takes no device")}: {result.Why}.");
+            return result;
+        }
+
+        // Only now is the old package unused, so a plain delete works and
+        // nothing has to be forced. Best effort: a package left behind is
+        // inert, it just ranks first again if the devnode is ever recreated.
+        foreach (string oem in old.DriverVer.Length > 0 ? LegacyUdePackages(old.DriverVer) : new())
+        {
+            int rc = RunPnputil($"/delete-driver {oem}");
+            DeviceOrchestrator.LogDiag($"UsbipDriverInstaller:   pnputil /delete-driver {oem} -> {rc}");
+        }
+        ForgetMovedFrom();
+        // A host controller HIDMaestro installed stays HIDMaestro's on its
+        // new package.
+        UsbipInstallRecord.RefreshDriver();
+        Interlocked.Increment(ref s_legacyMoves);
+        DeviceOrchestrator.LogDiag($"UsbipDriverInstaller: host controller is {Version} after {sw.ElapsedMilliseconds} ms.");
+        work.Report("USB audio transport ready.");
+        return result;
+    }
+
+    /// <summary>Why the older host controller is in use, or null when
+    /// nothing uses it. Its driver never changes under a device someone uses,
+    /// this program's or another's.
+    ///
+    /// <para>A host controller that has carried a device since Windows
+    /// started does not answer Windows' request to go. Measured on 26200,
+    /// 2026-09-20: the forced update then waits four minutes for it, the old
+    /// image stays loaded, the new package cannot start, and the transport
+    /// is gone until Windows next starts. An unused controller lets go at
+    /// once. Windows keeps the last arrival time of every device that ever
+    /// attached through the controller, whoever attached it, so that is what
+    /// decides. A device the driver has saved is attached at every start of
+    /// the driver, and tried again while its server does not answer
+    /// (persistent.cpp <c>plugin_persistent_devices</c>), which leaves no
+    /// arrival, so one counts as well. Any doubt means in use.</para></summary>
+    private static string? InUse()
+    {
+        int imports = VhciClient.GetImportedDevices().Count;
+        if (imports > 0) return $"{imports} attached device(s)";
+        int saved = VhciClient.SavedDevices();
+        if (saved != 0) return saved > 0 ? $"{saved} saved device(s), which its driver attaches by itself" : "its saved devices could not be read";
+        return HostControllerUsedSinceBoot(out string why) ? why : null;
     }
 
     /// <summary>True when any device has arrived through a usbip host
@@ -579,7 +754,10 @@ internal static partial class UsbipDriverInstaller
     {
         try
         {
-            DateTime bootUtc = DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
+            // A failed update leaves a host controller whose driver may no
+            // longer be there to read.
+            if (SessionValue(MoveFailedValue) is { } failed) { why = failed; return true; }
+            var (startNow, startThen) = WindowsStarted();
 
             // The controller's one present child is its virtual root hub,
             // and every attached device is a child of that hub.
@@ -617,7 +795,7 @@ internal static partial class UsbipDriverInstaller
                 if (parent == null || !hubs.Contains(parent)) continue;
                 DateTime? arrived = GetFileTimeProperty(dev, DEVPKEY_Device_LastArrivalDate);
                 if (arrived == null) { why = $"{id} has no arrival time"; return true; }
-                if (arrived.Value >= bootUtc) { why = $"{id} arrived at {arrived.Value:HH:mm:ss}Z, after Windows started"; return true; }
+                if (SinceStart(arrived.Value, startNow, startThen)) { why = $"{id} arrived at {arrived.Value:HH:mm:ss}Z, after Windows started"; return true; }
             }
             // An uninstall that kept the host controller for this reason
             // removed the records above and left a note for the rest of the
@@ -633,11 +811,51 @@ internal static partial class UsbipDriverInstaller
         }
     }
 
-    /// <summary>The volatile key that notes a host controller carried a
-    /// device in this Windows session. Windows drops a volatile key at the
-    /// next restart, which is when the note stops being true.</summary>
+    /// <summary>Whether <paramref name="stamp"/>, a time Windows wrote,
+    /// came after Windows started, whose start is given on the clock as it is
+    /// now and as it was at the start. A clock that was set since has stamps
+    /// of both kinds, so the earlier start decides, and a stamp that could be
+    /// from before the start counts as after it.</summary>
+    internal static bool SinceStart(DateTime stamp, DateTime startNow, DateTime startThen) =>
+        stamp >= (startNow < startThen ? startNow : startThen);
+
+    /// <summary>When Windows started, on the clock as it is now and as it was
+    /// at the start.</summary>
+    private static (DateTime Now, DateTime Then) WindowsStarted()
+    {
+        var info = new byte[48];
+        int status = NtQuerySystemInformation(3 /* SystemTimeOfDayInformation */, info, info.Length, out _);
+        if (status != 0) throw new InvalidOperationException($"the start time of Windows was not read (0x{status:X8})");
+        return (DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64), StartThen(info));
+    }
+
+    /// <summary>The start of Windows on the clock of that moment, from a
+    /// SYSTEM_TIMEOFDAY_INFORMATION (phnt ntexapi.h): BootTime at 0, and
+    /// BootTimeBias at 32. A change of the clock moves both by the same
+    /// amount (KeSetSystemTime in ReactOS's ntoskrnl/ke/clock.c), so their
+    /// difference is the start as the clock read it then.</summary>
+    internal static DateTime StartThen(ReadOnlySpan<byte> timeOfDay) =>
+        DateTime.FromFileTimeUtc(BitConverter.ToInt64(timeOfDay) - BitConverter.ToInt64(timeOfDay[32..]));
+
+    [LibraryImport("ntdll.dll")]
+    private static partial int NtQuerySystemInformation(int infoClass, [Out] byte[] info, int length, out int written);
+
+    /// <summary>The volatile key with what this Windows session has to know
+    /// about the host controller: that it carried a device, or that a driver
+    /// update failed on it. Windows drops a volatile key at the next restart,
+    /// which is when both stop being true. A release before 2.4.4 takes the
+    /// key alone for a note that the host controller was used.</summary>
     internal const string CarriedThisSessionKey = @"SOFTWARE\HIDMaestroUsbipSession";
     private const string CarriedValue = "Carried";
+
+    /// <summary>Why a driver update failed after Windows was asked for it.
+    /// No program asks again in this Windows session.</summary>
+    private const string MoveFailedValue = "MoveFailed";
+
+    /// <summary>The version in the DriverVer of the package whose driver runs
+    /// on after an update Windows did not finish. The create that finishes
+    /// the move deletes that package.</summary>
+    private const string MovedFromValue = "MovedFrom";
 
     /// <summary>Note that a host controller carried a device since Windows
     /// started, with the reading's reason. The uninstall writes it before
@@ -646,14 +864,16 @@ internal static partial class UsbipDriverInstaller
     /// reads, and without the note a second removal in the same session, or
     /// the move off an older host controller, would take the controller for
     /// one that is safe to remove.</summary>
-    internal static void NoteCarriedThisSession(string why)
+    internal static void NoteCarriedThisSession(string why) => NoteForThisSession(CarriedValue, why);
+
+    private static void NoteForThisSession(string value, string text)
     {
         try
         {
             using var k = Microsoft.Win32.Registry.LocalMachine.CreateSubKey(CarriedThisSessionKey,
                 Microsoft.Win32.RegistryKeyPermissionCheck.Default, Microsoft.Win32.RegistryOptions.Volatile);
-            // The first reason stands: a later reading is this note's own.
-            if (k.GetValue(CarriedValue) == null) k.SetValue(CarriedValue, why);
+            // The first text stands: a later reading is this note's own.
+            if (k.GetValue(value) == null) k.SetValue(value, text);
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException)
         {
@@ -661,16 +881,67 @@ internal static partial class UsbipDriverInstaller
         }
     }
 
-    /// <summary>The note's reason, or null when no note stands.</summary>
+    /// <summary>One value of the session key, or null when it is not
+    /// there.</summary>
+    private static string? SessionValue(string value)
+    {
+        try
+        {
+            using var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(CarriedThisSessionKey);
+            return k?.GetValue(value) as string is { Length: > 0 } text ? text : null;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException) { return null; }
+    }
+
+    /// <summary>Delete the older package's version once the move is
+    /// finished, and the key with it when it holds nothing else.</summary>
+    private static void ForgetMovedFrom()
+    {
+        try
+        {
+            bool empty;
+            using (var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(CarriedThisSessionKey, writable: true))
+            {
+                if (k == null) return;
+                k.DeleteValue(MovedFromValue, throwOnMissingValue: false);
+                empty = k.ValueCount == 0;
+            }
+            if (empty) ClearCarriedThisSession();
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException) { }
+    }
+
+    /// <summary>The note's reason, or null when no note stands. The older
+    /// package's version alone is no note of use.</summary>
     internal static string? CarriedThisSession()
     {
         try
         {
             using var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(CarriedThisSessionKey);
-            if (k == null) return null;
-            return k.GetValue(CarriedValue) as string is { Length: > 0 } why ? why : "noted by a removal earlier in this Windows session";
+            return k == null ? null : NoteIn(value => k.GetValue(value) as string, k.GetValueNames());
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException) { return null; }
+    }
+
+    /// <summary>The note in the session key's values.</summary>
+    internal static string? NoteIn(Func<string, string?> read, string[] names)
+    {
+        foreach (string value in new[] { CarriedValue, MoveFailedValue })
+            if (read(value) is { Length: > 0 } why) return why;
+        return names.Length == 1 && names[0].Equals(MovedFromValue, StringComparison.OrdinalIgnoreCase)
+            ? null
+            : "noted by a removal earlier in this Windows session";
+    }
+
+    /// <summary>Whether the session key is there, whatever it holds.</summary>
+    internal static bool SessionKeyExists()
+    {
+        try
+        {
+            using var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(CarriedThisSessionKey);
+            return k != null;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException) { return false; }
     }
 
     /// <summary>Delete the note, once no host controller is left for it to
@@ -679,7 +950,7 @@ internal static partial class UsbipDriverInstaller
     {
         try { Microsoft.Win32.Registry.LocalMachine.DeleteSubKeyTree(CarriedThisSessionKey, throwOnMissingSubKey: false); }
         catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException) { }
-        return CarriedThisSession() == null;
+        return !SessionKeyExists();
     }
 
     private static string? GetStringProperty(uint devInst, DEVPROPKEY key)

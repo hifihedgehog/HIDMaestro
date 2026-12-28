@@ -47,6 +47,7 @@ internal static partial class VhciClient
     private const uint PLUGIN_HARDWARE = 0x0022E000;         // fn 0x800
     private const uint PLUGOUT_HARDWARE = 0x0022E004;        // fn 0x801
     private const uint GET_IMPORTED_DEVICES = 0x0022E008;    // fn 0x802
+    private const uint GET_PERSISTENT = 0x0022E010;          // fn 0x804
     private const uint STOP_ATTACH_ATTEMPTS = 0x0022E014;    // fn 0x805
     private const uint PLUGIN_HARDWARE_ONCE = 0x0022E018;    // fn 0x806
 
@@ -170,6 +171,19 @@ internal static partial class VhciClient
         }
     }
 
+    /// <summary>Close the host controller as this thread keeps it open
+    /// (<see cref="HoldOpen"/>), ahead of a wait for work that replaces its
+    /// driver or restarts it. Windows takes a driver off a device only once
+    /// every handle to the device is closed, so a thread that waits for such
+    /// work with a handle would hold the work up. The hold stands, and its
+    /// next call opens the host controller again.</summary>
+    internal static void CloseHeld()
+    {
+        if (t_held == IntPtr.Zero) return;
+        CloseHandle(t_held);
+        t_held = IntPtr.Zero;
+    }
+
     private static SafeHandleWrapper Open()
     {
         if (t_held != IntPtr.Zero) return new SafeHandleWrapper(t_held, owns: false);
@@ -257,6 +271,38 @@ internal static partial class VhciClient
         catch { return null; }
     }
 
+    /// <summary>How many devices the host controller has saved to attach
+    /// at its start, or -1 when it does not say. The driver keeps them in
+    /// its PersistentDevices value (consts.h
+    /// <c>persistent_devices_value_name</c>, read in persistent.cpp) and
+    /// answers GET_PERSISTENT with the value as it is, a list of strings. It
+    /// answers ERROR_FILE_NOT_FOUND when none was ever saved
+    /// (libusbip/src/persistent.cpp <c>get_persistent</c>). The request is
+    /// the same in every tag from 0.9.7.5 on.</summary>
+    internal static int SavedDevices()
+    {
+        try
+        {
+            using var h = Open();
+            for (int size = 4096; size <= 1 << 20; size *= 4)
+            {
+                var buf = new byte[size];
+                if (DeviceIoControl(h.Handle, GET_PERSISTENT, buf, 0, buf, (uint)size, out uint got, IntPtr.Zero))
+                    return CountStrings(buf.AsSpan(0, (int)Math.Min(got, (uint)size)));
+                int error = Marshal.GetLastWin32Error();
+                if (error == 2 /* ERROR_FILE_NOT_FOUND */) return 0;
+                if (error != 234 /* ERROR_MORE_DATA */) return -1;
+            }
+        }
+        catch (Exception e) when (e is InvalidOperationException or Win32Exception) { }
+        return -1;
+    }
+
+    /// <summary>The strings of a REG_MULTI_SZ value that are not
+    /// empty.</summary>
+    internal static int CountStrings(ReadOnlySpan<byte> multiSz) =>
+        Encoding.Unicode.GetString(multiSz).Split('\0', StringSplitOptions.RemoveEmptyEntries).Length;
+
     /// <summary>Attach one exported device. Blocks until the driver has
     /// connected to the server, completed the import handshake, and
     /// plugged the UDE device in. Returns the vhci port for detach.
@@ -274,9 +320,13 @@ internal static partial class VhciClient
         // path until its connection ends, and this request would wait behind
         // it (TcpConnectionOwner). Its attach holds the gate as well, and
         // lets it go only when that connection ends and its request returns,
-        // so the wait for the gate ends such connections as it goes.
+        // so the wait for the gate ends such connections as it goes. The
+        // move off an older host controller holds the gate too, and its
+        // driver goes only once every handle is closed, the one this create
+        // keeps among them.
         using var gate = UsbipDriverInstaller.HoldHubRestartGate(() =>
         {
+            CloseHeld();
             if (giveUp?.Invoke() == true) throw new OperationCanceledException($"The attach of {busid} was given up while it waited for the attach gate.");
             EndAttachesOfExitedPrograms();
         });

@@ -924,8 +924,11 @@ public sealed class HMContext : IDisposable
             {
                 throw Internal.ProfileDefects.ToProfileException(profile.Inner, e);
             }
-            // Before this create holds a lock, a lease or the host controller.
+            // Before this create holds a lock, a lease or the host
+            // controller: the move off an older one needs every handle to it
+            // closed.
             Internal.Usbip.UsbipStartupTask.WaitOnce();
+            Internal.Usbip.UsbipDriverInstaller.MoveLegacyTransport();
         }
 
         // What programs that have exited left goes first, once per
@@ -949,6 +952,7 @@ public sealed class HMContext : IDisposable
         // not (ReaderWriterLockSlim.TryEnterReadLockCore).
         Internal.OwnerSweep.CreateGate.EnterReadLock();
         try { return CreateUnderLease(slot, profile, presented, identityKey, resolved); }
+        catch (Exception e) when (resolved == HMBackend.Usbip && Internal.Usbip.UsbipDriverInstaller.AfterFailedMove(e) is { } told) { throw told; }
         finally { Internal.OwnerSweep.CreateGate.ExitReadLock(); }
     }
 
