@@ -119,18 +119,19 @@ internal static partial class VhciClient
     }
 
     /// <summary>The processes with a handle to one of the devices. Every
-    /// handle of a file's type is copied and asked two questions, which
-    /// Windows answers itself, also while a read is pending on the handle:
-    /// the device's type (FileFsDeviceInformation), and, for a device of the
-    /// host controller's type, its name (FileVolumeNameInformation). The
-    /// name of the file object would wait for such a read. Null when the
+    /// handle of a file's type is copied and asked for the name of its
+    /// device (FileVolumeNameInformation), which Windows answers itself, also
+    /// while a read is pending on the handle. The name of the file object
+    /// waits for such a read, and so does the device's type
+    /// (FileFsDeviceInformation) of a file on another PC: Windows' WebDAV
+    /// service keeps two of those busy for as long as it runs. The names of
+    /// the devices behind 6,200 files took 34 ms on an ARM64 PC. Null when the
     /// list of handles is not to be had. A process that lets nobody copy
     /// its handles goes to <paramref name="refused"/>.</summary>
     private static unsafe List<int>? ReadHolders(IReadOnlyList<string> paths, List<int> refused)
     {
         var own = new HashSet<IntPtr>();
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var kinds = new HashSet<long>();
         byte* list = null;
         IntPtr process = IntPtr.Zero;
         bool open = true;
@@ -138,8 +139,8 @@ internal static partial class VhciClient
         {
             foreach (string path in paths)
             {
-                // No access is needed for the two questions. A root hub that
-                // does not open leaves the look at the host controller, which
+                // No access is needed for the question. A root hub that does
+                // not open leaves the look at the host controller, which
                 // comes first.
                 IntPtr h = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
                 if (h == INVALID_HANDLE_VALUE)
@@ -148,8 +149,7 @@ internal static partial class VhciClient
                     throw new Win32Exception(Marshal.GetLastWin32Error(), $"CreateFile('{path}') failed.");
                 }
                 own.Add(h);
-                if (DeviceKind(h) is not long kind || DeviceName(h) is not string name) return null;
-                kinds.Add(kind);
+                if (DeviceName(h) is not string name) return null;
                 names.Add(name);
             }
             if (own.Count == 0) return new();
@@ -212,8 +212,7 @@ internal static partial class VhciClient
                 }
                 try
                 {
-                    if (DeviceKind(copy) is long kind && kinds.Contains(kind) && DeviceName(copy) is string name && names.Contains(name))
-                        held.Add((int)pid);
+                    if (DeviceName(copy) is string name && names.Contains(name)) held.Add((int)pid);
                 }
                 finally { CloseHandle(copy); }
             }
@@ -225,15 +224,6 @@ internal static partial class VhciClient
             NativeMemory.Free(list);
             if (open) foreach (IntPtr h in own) CloseHandle(h);
         }
-    }
-
-    /// <summary>The device type and characteristics behind a handle, as one
-    /// number, or null.</summary>
-    private static unsafe long? DeviceKind(IntPtr h)
-    {
-        long info = 0;
-        IntPtr* status = stackalloc IntPtr[2];
-        return NtQueryVolumeInformationFile(h, status, &info, sizeof(long), 4 /* FileFsDeviceInformation */) == 0 ? info : null;
     }
 
     /// <summary>The name of the device behind a handle, such as
@@ -274,9 +264,6 @@ internal static partial class VhciClient
 
     [LibraryImport("ntdll.dll")]
     private static unsafe partial uint NtQuerySystemInformation(int infoClass, void* buffer, uint length, out uint needed);
-
-    [LibraryImport("ntdll.dll")]
-    private static unsafe partial uint NtQueryVolumeInformationFile(IntPtr file, IntPtr* status, void* buffer, int length, int infoClass);
 
     [LibraryImport("ntdll.dll")]
     private static unsafe partial uint NtQueryInformationFile(IntPtr file, IntPtr* status, void* buffer, int length, int infoClass);

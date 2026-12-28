@@ -337,6 +337,19 @@ internal static partial class Program
             child.StandardInput.Close();
             child.WaitForExit(10_000);
             Check("and no longer once it let go", Holders() is var after && (after == null || !after.Contains(named)));
+
+            // A file on another PC whose read is pending, as Windows' WebDAV
+            // service keeps two of while it runs. Windows tells the kind of
+            // such a file's device only after the read.
+            using var busy = Holder("busy");
+            ready = busy.StandardOutput.ReadLine();
+            named = $"{busy.ProcessName} (process {busy.Id})";
+            sw.Restart();
+            var beside = Look();
+            Check("a program that also reads from another PC is named without a wait for that read",
+                  ready == "holding" && beside.HeldBy != null && beside.HeldBy.Contains(named) && sw.ElapsedMilliseconds < 20_000, $"{ready}: {named} in {sw.ElapsedMilliseconds} ms");
+            busy.StandardInput.Close();
+            busy.WaitForExit(10_000);
             Check("a device that is not there names no program and counts as held",
                   VhciClient.LookForHolders(new[] { @"\\.\HidMaestroNoSuchDevice" }, 20_000).HeldBy is { } unknown && !unknown.Contains("process"));
 
@@ -376,11 +389,24 @@ internal static partial class Program
     }
 
     /// <summary>The other program of the check above: holds the device until
-    /// its input closes. A <paramref name="locked"/> one first takes every
-    /// right to it from everyone, with an empty DACL on its process.</summary>
-    static int Hold(string device, bool locked)
+    /// its input closes. A "locked" one first takes every right to it from
+    /// everyone, with an empty DACL on its process. A "busy" one also waits
+    /// for a byte from a pipe that it opened as another PC's.</summary>
+    static int Hold(string device, string how)
     {
-        if (locked)
+        if (how == "busy")
+        {
+            string name = $"hm-bundle-check-{Environment.ProcessId}";
+            var server = new System.IO.Pipes.NamedPipeServerStream(name);
+            IntPtr far = CreateFileW($@"\\localhost\pipe\{name}", 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+            if (far == new IntPtr(-1)) { Console.WriteLine($"no pipe through the network: error {Marshal.GetLastWin32Error()}"); return 1; }
+            server.WaitForConnection();
+            using var asked = new System.Threading.ManualResetEventSlim();
+            new System.Threading.Thread(() => { asked.Set(); ReadFile(far, new byte[1], 1, out _, IntPtr.Zero); }) { IsBackground = true }.Start();
+            asked.Wait();
+            System.Threading.Thread.Sleep(200);
+        }
+        if (how == "locked")
         {
             // SECURITY_DESCRIPTOR_RELATIVE: revision 1, SE_SELF_RELATIVE and
             // SE_DACL_PRESENT, and an ACL of revision 2 with no entry.
@@ -398,6 +424,9 @@ internal static partial class Program
         Console.In.ReadToEnd();
         return 0;
     }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool ReadFile(IntPtr file, byte[] buffer, int length, out int read, IntPtr overlapped);
 
     [DllImport("advapi32.dll", SetLastError = true)]
     static extern bool SetKernelObjectSecurity(IntPtr handle, uint info, byte[] descriptor);
