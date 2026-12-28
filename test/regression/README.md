@@ -147,8 +147,8 @@ still running then fails its scenario as a hang, with the probe's
 transcript, and its process tree is stopped.
 
 Total wall time at 2.4.4, with 115
-scenarios: 48 minutes on the development laptop, a Lenovo Legion Pro 7 16AFR10H, which runs
-every scenario, and 28 minutes on an ARM64 Microsoft Surface Pro. At 2.4.2 it was 39 minutes on a
+scenarios: 50 minutes on the development laptop, a Lenovo Legion Pro 7 16AFR10H, which runs
+every scenario, and 30 minutes on an ARM64 Microsoft Surface Pro. At 2.4.2 it was 39 minutes on a
 desktop PC with an AMD Ryzen 9 9950X3D and 81 minutes on a MeLE PCG02 GLE stick PC at
 `HIDMAESTRO_TIMEOUT_SCALE=2`. The last three run without the scenarios they skip. Use `-Filter`
 to run one scenario when iterating.
