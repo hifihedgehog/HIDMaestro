@@ -7,10 +7,12 @@ namespace HIDMaestro.Internal;
 /// Walks a HID report descriptor to find which Report IDs carry the
 /// canonical HID PID 1.0 Pool / State / Block Load / Set Effect / Block
 /// Free / Device Control reports. This lets the driver serve dinput8's
-/// FFB enumeration on profiles whose firmware uses non-canonical Report
-/// IDs (e.g. Microsoft SideWinder Force Feedback 2 puts Pool at Feature
-/// RID 0x03, Block Load at Feature RID 0x02, Set Effect at Output RID
-/// 0x01: all far from the canonical 0x13 / 0x12 / 0x11).
+/// FFB enumeration on a descriptor with non-canonical Report IDs. A real
+/// Microsoft SideWinder Force Feedback 2 has Pool at Feature RID 0x03,
+/// Block Load at Feature RID 0x02 and Set Effect at Output RID 0x01, far
+/// from the canonical 0x13 / 0x12 / 0x11. The catalog's profile of it has
+/// the canonical IDs, and a program that brings the device's own
+/// descriptor has these.
 ///
 /// Detection key: each PID 1.0 report wraps its value items in a
 /// Logical Collection (0xA1 0x02) whose Usage is a fixed PID Page
@@ -39,11 +41,10 @@ namespace HIDMaestro.Internal;
 /// AddPidFfbBlock descriptors that already use the canonical IDs.
 ///
 /// Background: pre-v1.3.7 the driver hardcoded the canonical IDs in
-/// IOCTL_UMDF_HID_GET_FEATURE / IOCTL_UMDF_HID_SET_FEATURE, so dinput8's
-/// HidD_GetFeature(0x03) on a SideWinder virtual hit the "unknown RID"
-/// fallthrough and returned STATUS_NOT_SUPPORTED. dinput8 found no Pool
-/// data and refused to enumerate FFB. Issue: SideWinder FFB regression
-/// reported during v1.3.6 PadForge testing.
+/// IOCTL_UMDF_HID_GET_FEATURE / IOCTL_UMDF_HID_SET_FEATURE. The SideWinder
+/// profile had the device's own IDs then, so dinput8's HidD_GetFeature(0x03)
+/// hit the "unknown RID" fallthrough and returned STATUS_NOT_SUPPORTED.
+/// dinput8 found no Pool data and refused to enumerate FFB.
 /// </summary>
 public static class PidReportIdExtractor
 {

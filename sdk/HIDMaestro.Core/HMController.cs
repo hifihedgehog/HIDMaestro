@@ -635,14 +635,14 @@ public sealed partial class HMController : IDisposable
     {
         if (_pidStateView == IntPtr.Zero)
         {
-            // v1.3.7: the section carries the profile descriptor's PID
-            // Report ID layout, before any IOCTL handler reads. Builder-emitted descriptors
-            // (every existing profile that uses HidDescriptorBuilder.
-            // AddPidFfbBlock) come back with canonical IDs; vendor-PID
-            // descriptors (Microsoft SideWinder Force Feedback 2 with
-            // Pool=0x03, BlockLoad=0x02, Set Effect=0x01) return their own
-            // and the driver dispatches IOCTLs to the right RIDs.
-            // See PidReportIdExtractor for the LC-usage match table.
+            // The section carries the report IDs of the descriptor's PID
+            // reports before any IOCTL handler reads them (v1.3.7). They are
+            // 0x11 to 0x1C with HidDescriptorBuilder.AddPidFfbBlock's block
+            // and in the catalog. A descriptor taken from a device can have
+            // others, as a real SideWinder Force Feedback 2 has its Pool on
+            // 0x03 and its Block Load on 0x02, and then the driver answers
+            // on those. PidReportIdExtractor finds them by the usage of the
+            // collection around each report.
             _pidStateView = SharedMemoryIO.EnsurePidStateMapping(Index, Presented.Inner.GetDescriptorBytes());
         }
         return _pidStateView;
