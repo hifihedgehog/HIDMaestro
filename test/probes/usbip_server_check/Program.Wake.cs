@@ -1439,6 +1439,19 @@ internal static partial class Program
             return cmd.Seqnum;
         }
 
+        /// <summary>An isochronous IN transfer of <paramref name="packets"/>
+        /// packets of up to <paramref name="packetBytes"/> bytes.</summary>
+        public uint SubmitIsoIn(byte endpoint, int packets, int packetBytes)
+        {
+            var cmd = Command(endpoint, true, packets * packetBytes);
+            cmd.NumberOfPackets = packets;
+            var iso = new (uint Offset, uint Length)[packets];
+            for (int i = 0; i < packets; i++) iso[i] = ((uint)(i * packetBytes), (uint)packetBytes);
+            _in[cmd.Seqnum] = true;
+            Device.HandleSubmit(cmd, ReadOnlySpan<byte>.Empty, iso);
+            return cmd.Seqnum;
+        }
+
         /// <summary>The next seqnum, for a command another thread sends.</summary>
         public uint NextSeq() => ++_seq;
 

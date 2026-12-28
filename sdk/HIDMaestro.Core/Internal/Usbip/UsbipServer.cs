@@ -418,6 +418,9 @@ internal sealed partial class UsbipServer : IDisposable
                 if (!LeaveHandshake()) return;
 
                 TrackVhciPort(device);
+                // On a pool thread of its own, so a question Windows holds
+                // does not keep the port from being found.
+                device.Audio?.AskFrameClock();
                 CommandLoop(device);
             }
             catch (Exception e)

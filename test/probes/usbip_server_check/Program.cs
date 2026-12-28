@@ -2324,6 +2324,9 @@ internal static partial class Program
             NoConnections();
         }
 
+        HeldClockQuestionAtImport(server, ctx.GetProfile("dualsense-composite")!.Inner);
+        NoConnections();
+
         // The reader thread's detach held at the HID lock, before it clears
         // the import's reads and lets the device go, while Dispose runs on
         // another thread, and the sections unmapped once Dispose returns, as

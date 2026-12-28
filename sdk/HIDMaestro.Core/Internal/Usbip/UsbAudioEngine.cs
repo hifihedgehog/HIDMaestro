@@ -115,9 +115,19 @@ internal sealed partial class UsbAudioEngine : IDisposable
 
     // Whether the bus time Windows reads on this device's hub is Windows' own
     // interrupt time, in milliseconds, which every transfer's start frame is
-    // then given in: 1 when it is, 2 when not, 0 until a stream starts. Read
-    // again as each stream starts.
+    // then given in: 1 when it is, 2 when not, 0 until the first answer. A
+    // pool thread writes it (AnswerFrameClock).
     private int _frameClock;
+
+    // Questions for that clock with no answer yet. Above 0 a pool thread is
+    // asking.
+    private int _clockQuestions;
+
+    /// <summary>usbip_server_check (S43) sets it to hold the question for the
+    /// clock as Windows can, which no check can bring about on demand, and to
+    /// answer it with 1 or 2. An answer of 0 leaves it to Windows. Null
+    /// outside the probe.</summary>
+    internal static Func<int>? FrameClockAnswer;
 
     // When the pump last sent a microphone transfer. The pump's alone.
     private long _micAnsweredAt;
@@ -349,6 +359,7 @@ internal sealed partial class UsbAudioEngine : IDisposable
     public void SubmitIso(PendingIso urb)
     {
         long now = Stopwatch.GetTimestamp();
+        bool starts;
         lock (_lock)
         {
             // After Dispose the pump has ended, or is ending and closing its
@@ -362,33 +373,15 @@ internal sealed partial class UsbAudioEngine : IDisposable
             if (cursor < now - 50 * TicksPerMs) cursor = now; // (re)anchor
             cursor += urb.PacketCount * TicksPerMs;
             urb.DueTick = cursor;
-            if (urb.AltSetting == 0 || !TrafficStartsLocked(urb, now))
-            {
-                QueueUrbLocked(urb);
-                return;
-            }
+            starts = urb.AltSetting != 0 && TrafficStartsLocked(urb, now);
+            _pending.Add(urb);
+            // The pump wakes for an URB due before the tick it waits for, or
+            // when it is parked. A later one it finds at that tick's pass,
+            // which scans the whole list. A subscriber to OutSubmitted hears
+            // of an OUT URB at once.
+            if (urb.DueTick < _armedDue || (!urb.IsIn && OutSubmitted != null)) _wake.Set();
         }
-        // Read here, on the connection's reader and outside the lock, so the
-        // other direction's transfers do not wait for it, and before the
-        // pump can complete the stream's first transfer.
-        FramesFollowInterruptTime(again: true);
-        lock (_lock)
-        {
-            if (_stop) ReturnUrbLocked(urb);
-            else QueueUrbLocked(urb);
-        }
-    }
-
-    /// <summary>Hands the pump an URB that has its due tick. Caller holds
-    /// <see cref="_lock"/>.</summary>
-    private void QueueUrbLocked(PendingIso urb)
-    {
-        _pending.Add(urb);
-        // The pump wakes for an URB due before the tick it waits for, or
-        // when it is parked. A later one it finds at that tick's pass,
-        // which scans the whole list. A subscriber to OutSubmitted hears
-        // of an OUT URB at once.
-        if (urb.DueTick < _armedDue || (!urb.IsIn && OutSubmitted != null)) _wake.Set();
+        if (starts) AskFrameClock();
     }
 
     /// <summary>Follows the traffic of an interface that no SET_INTERFACE
@@ -496,9 +489,7 @@ internal sealed partial class UsbAudioEngine : IDisposable
     /// interface's stream state follows SET_INTERFACE alone.</summary>
     public void SetAltSetting(byte interfaceNumber, byte altSetting)
     {
-        // Read here, on the connection's reader, so the pump does not stop
-        // to ask as the stream's first transfer completes.
-        if (altSetting != 0) FramesFollowInterruptTime(again: true);
+        if (altSetting != 0) AskFrameClock();
         lock (_lock) _explicitAlt.Add(interfaceNumber);
         ApplyAltSetting(interfaceNumber, altSetting);
     }
@@ -1003,24 +994,42 @@ internal sealed partial class UsbAudioEngine : IDisposable
     /// for the age of a recording's data, and places the recording by it.
     /// So the frame is read off the same clock, as a host controller fills
     /// in its own frame number. On a hub whose bus time is not that clock
-    /// the frame is 0.</summary>
+    /// the frame is 0. Before the first answer the frame is on the interrupt
+    /// time, which HIDMaestro's filter and the pinned release's both give. On
+    /// a hub with no filter nobody reads the frame.</summary>
     private int StartFrameOf(PendingIso p)
     {
-        if (!FramesFollowInterruptTime()) return 0;
+        if (Volatile.Read(ref _frameClock) == 2) return 0;
         QueryInterruptTime(out ulong now);
         return unchecked((int)(uint)(now / 10_000) - p.PacketCount);
     }
 
-    /// <summary>Whether a transfer's start frame is on Windows' interrupt
-    /// time. Asked <paramref name="again"/> as each stream starts, on the
-    /// connection's reader. A hub takes another filter only as it restarts.
-    /// That ends every stream on it, and this engine lives on, so the answer
-    /// holds while a stream runs and not from one to the next.</summary>
-    private bool FramesFollowInterruptTime(bool again = false)
+    /// <summary>Has a pool thread ask which clock the hub gives the bus time
+    /// in. The connection's reader calls it as the host imports the device, so
+    /// the answer is there before the first stream, and again as each stream
+    /// starts, since a hub that restarts can take another filter while this
+    /// engine lives on. Nothing waits for the answer. The configuration
+    /// manager can hold the question for as long as Windows installs another
+    /// device, and until it answers the transfers go on with the last answer.
+    /// One question is open at a time, however many streams start while it is
+    /// held, and one more follows it for all of them.</summary>
+    internal void AskFrameClock()
     {
-        int clock = again ? 0 : Volatile.Read(ref _frameClock);
-        if (clock == 0) Volatile.Write(ref _frameClock, clock = UsbipDriverInstaller.BusTimeIsInterruptTime() ? 1 : 2);
-        return clock == 1;
+        if (Interlocked.Increment(ref _clockQuestions) == 1)
+            ThreadPool.UnsafeQueueUserWorkItem(static engine => engine.AnswerFrameClock(), this, preferLocal: false);
+    }
+
+    private void AnswerFrameClock()
+    {
+        int asked;
+        do
+        {
+            asked = Volatile.Read(ref _clockQuestions);
+            int clock = FrameClockAnswer?.Invoke() ?? 0;
+            if (clock == 0) Volatile.Write(ref _frameClock, clock = UsbipDriverInstaller.BusTimeIsInterruptTime() ? 1 : 2);
+            else Volatile.Write(ref _frameClock, clock);
+        }
+        while (Interlocked.CompareExchange(ref _clockQuestions, 0, asked) != asked);
     }
 
     /// <summary>What each packet of a microphone transfer carries: one
