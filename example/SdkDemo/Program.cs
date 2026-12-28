@@ -21,6 +21,7 @@
 // terminal.
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading;
@@ -117,41 +118,32 @@ ctrl1.OutputReceived += (controller, packet) =>
 };
 
 // ── 4b. PID Force Feedback (HID PID 1.0) ─────────────────────────────
-// Profiles with a HID PID 1.0 force-feedback collection in their
-// descriptor (Logitech wheels, some HOTAS, DirectInput FFB joysticks)
-// expect the device to answer HidD_GetFeature for three Report IDs:
-//   0x12  Block Load: issued after dinput8 sends Create New Effect
-//   0x13  Pool: issued by EnumEffects / IDirectInputDevice8::Initialize
-//   0x14  PID State: issued during effect Start/Stop
+// A controller whose descriptor has a HID PID 1.0 force feedback block
+// takes DirectInput effects. HidDescriptorBuilder.AddPidFfbBlock writes
+// the block, as section 10 does for a flight stick. A game's reports
+// arrive in OutputReceived:
+//   0x11 (HidFeature)  Create New Effect: the type of the next effect
+//   0x12 to 0x16       its parameters: envelope, condition, periodic,
+//                      constant force, ramp
+//   0x11 (HidOutput)   Set Effect: duration, gain, direction
+//   0x1A               Effect Operation: 1 start, 2 start alone, 3 stop
+//   0x1B               Block Free: the effect is gone
+//   0x1C               Device Control: 4 is a reset, every effect is gone
+//   0x1D               Device Gain
 //
-// HIDMaestro reads these from a per-controller shared section the
-// consumer fills via PublishPidPool / PublishPidState. Before the
-// first PublishPidPool call, the driver returns STATUS_NO_SUCH_DEVICE
-// for the Pool Report (matches vJoy's "FFB not enabled" convention)
-// so DirectInput cleanly concludes "device exists but no FFB" rather
-// than hanging or retrying.
+// The driver numbers the effects and answers the reports a game reads for
+// that: Block Load (0x12), PID Pool (0x13) and PID State (0x14). The first
+// byte of every effect report is the effect's number. Keep your effects by
+// it, drop one at its Block Free and all of them at a reset, and start a
+// new one at the first report with a number you hold no effect for. The
+// game's next effect gets the number again.
 //
-// Block Load is allocated by the driver synchronously inside its
-// SetFeature(0x11 Create New Effect) IOCTL handler: by the time the
-// SDK's OutputReceived fires for the Create New Effect notification,
-// the BL state is already canonical and readable via
-// GetCurrentPidBlockLoad. PublishPidBlockLoad is reserved for
-// consumers that need to override the driver's auto-allocation
-// (e.g., reflecting a real physical device's EBI assignment).
-//
-// Custom-built profiles needing PID FFB should call
-// HidDescriptorBuilder.AddPidFfbBlock when authoring the descriptor
-// it emits the canonical "minimum viable" PID FFB report set
-// (one Create New Effect Feature, full Output report set), auto-injects
-// the Report ID 0x01 input prefix, and rejects Gamepad-TLC misuse.
-// Adding extra Feature reports (0x12/0x13/0x14) inside the same
-// Application Collection AVs pid.dll (DirectX 8-era FFB enumeration
-// bug, not OS-build-gated): see the doc on AddPidFfbBlock.
+// A pool of 40 effects is there from the create. PublishPidPool replaces
+// it for a device that holds fewer, and PublishPidState says what
+// PID State answers.
 //
 // A descriptor without the PID usage page (0x0F) has no force feedback
 // reports, whatever is published. ctrl0, a DualSense, is one of those.
-// The flight stick of section 10 has the block, and the demo publishes
-// its Pool and State there.
 
 // ── 5. Submit input using the full HMGamepadState surface ────────────
 // SubmitState is the canonical input path: caller drives the cadence,
@@ -353,14 +345,11 @@ Thread.Sleep(3000);
 
 // ── 10. Fully custom controller from scratch ─────────────────────────
 // Build a controller that doesn't exist in the catalog: a simple
-// 4-axis, 6-button flight stick with a hat switch and DirectInput PID
-// force-feedback. AddPidFfbBlock emits the canonical "minimum viable"
-// FFB report set; pair it with PublishPidPool / PublishPidState (and
-// optionally GetCurrentPidBlockLoad) to expose Logitech-wheel-style
-// FFB to DirectInput consumers.
+// 4-axis, 6-button flight stick with a hat switch and DirectInput
+// force feedback, which AddPidFfbBlock adds (section 4b).
 Console.WriteLine("\n  Building a custom flight stick (with PID FFB) from scratch...");
 var stickDescBuilder = new HidDescriptorBuilder()
-    .Joystick()                       // Joystick TLC required by AddPidFfbBlock
+    .Joystick()
     .AddStick("Left", bits: 16)       // main stick X/Y
     .AddTrigger("Left", bits: 8)      // throttle (Z)
     .AddTrigger("Right", bits: 8)     // rudder (Rz)
@@ -386,20 +375,39 @@ Console.Write($"  Deploying {flightStick.Name} (VID={flightStick.VendorId:X4} PI
 using var ctrl3 = ctx.CreateController(flightStick);
 Console.WriteLine("OK");
 
-// Section 4b: DirectInput finds force feedback once the Pool is there.
+// Section 4b: this stick holds 16 effects at once, where the block's own
+// pool holds 40. The game's seventeenth CreateEffect returns
+// DIERR_DEVICEFULL.
 ctrl3.PublishPidPool(
-    ramPoolSize:             0xFFFF,
+    ramPoolSize:             0x7FFF,
     simultaneousEffectsMax:  16,
     deviceManagedPool:       true,
-    sharedParameterBlocks:   false);
-ctrl3.PublishPidState(effectBlockIndex: 0,
-    PidStateFlags.ActuatorsEnabled | PidStateFlags.ActuatorPower);
-Console.WriteLine("  PID FFB enabled on ctrl3 (Pool + initial State published)");
+    sharedParameterBlocks:   true);
+Console.WriteLine("  Force feedback on ctrl3, 16 effects at once");
 
-// Read the EBI the driver auto-allocated (after a SetFeature(0x11)
-// arrives via OutputReceived):
-//   var bl = ctrl3.GetCurrentPidBlockLoad();
-//   // bl.EffectBlockIndex now holds the EBI dinput8 will reference
+// The effects a game holds, by the number in the first byte of each report.
+var effects = new Dictionary<byte, string>();
+ctrl3.OutputReceived += (controller, packet) =>
+{
+    var d = packet.Data.Span;
+    if (packet.Source != HMOutputSource.HidOutput || d.Length == 0) return;
+    switch (packet.ReportId)
+    {
+        case 0x15 when d.Length >= 3:
+            effects[d[0]] = $"constant force {BitConverter.ToInt16(d[1..])}";
+            Console.WriteLine($"  [force] effect {d[0]}: {effects[d[0]]}");
+            break;
+        case 0x1A when d.Length >= 2:
+            Console.WriteLine($"  [force] effect {d[0]}: {(d[1] == 3 ? "stop" : "start")}");
+            break;
+        case 0x1B:
+            effects.Remove(d[0]);
+            break;
+        case 0x1C when d[0] == 4:
+            effects.Clear();
+            break;
+    }
+};
 
 // Fly around for 3 seconds
 Console.WriteLine("  Sending flight stick input for 3 seconds...");

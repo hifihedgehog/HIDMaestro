@@ -366,6 +366,25 @@ Windows configures a touchscreen and a touchpad through a feature report of thei
 
 `HidDescriptorBuilder.Touchscreen`, `Touchpad` and `Pen` build complete collections. The touchscreen's finger is the one this release's tests ran on its four gate systems, with its contact ID widened to 0 to 255. The touchpad follows the layout mac-precision-touchpad gives Windows for an Apple trackpad (`AmtPtpDeviceUsbUm\include\DeviceFamily\WellspringMt2.h` and `Hid.h`), with Microsoft's default certification blob, which that project also carries. The pen is Microsoft's sample pen. `HMProfileBuilder.FromDescriptorBuilder` puts the answers their feature reports need into the profile: the most contacts, the touchpad's capabilities and certification, and the configuration reports Windows writes, marked to notify the controller.
 
+### DirectInput Force Feedback
+
+A controller with the block of `HidDescriptorBuilder.AddPidFfbBlock` takes DirectInput effects over HID PID 1.0. For each effect a game creates, DirectInput sends Create New Effect (feature report 0x11) with the effect's type, reads the effect's number from Block Load (feature report 0x12), sends the parameters (output reports 0x12 to 0x16) and ends with Set Effect (output report 0x11). It starts and stops the effect with Effect Operation (0x1A) and releases it with Block Free (0x1B). A game that takes the pad for itself sends Device Control (0x1C) with the value 4, a reset, and sends it again when it lets go.
+
+The device numbers the effects, because the block declares Block Load and PID Pool (feature report 0x13). Windows then writes the number into every report of the effect, so a game that changes two springs at once says which is which. On UMDF2 the driver answers from the section `Global\HIDMaestroPidState<N>`, and on USB/IP the device does (`UsbipEmulatedDevice.Pid.cs`), by the same rules:
+
+- A new effect gets the lowest free number from 1 to the pool's size, 40 at most, before the game's call returns.
+- Block Free gives the number back, and a reset gives all of them back. DirectInput sends its output reports with `WriteFile`, which the driver gets as `IOCTL_HID_WRITE_REPORT` and a USB/IP device on its interrupt OUT endpoint. Both act on the two reports there as they do on SET_REPORT, and pass them on to the program.
+- When every number is taken, Block Load says Full with the number past the pool's last, which no effect has, and the game's `CreateEffect` returns `DIERR_DEVICEFULL`. The block's Block Load counts to 41 for that, and every other report counts to 40.
+- The two RAM fields stop at 32767. A game reads them as signed 16-bit numbers, and its `GetForceFeedbackState` answers up to that size.
+
+The library publishes a pool of 40 effects and a state, power on and actuators enabled, before Windows sees the controller (`SharedMemoryIO.PreparePidState`). It does so for every descriptor that declares Block Load or PID Pool, so both answer a game before the program has done anything. `PublishPidPool` and `PublishPidState` replace them. After a reset the state names no effect and is neither paused nor playing, its actuators are enabled, and its power and two switches stay as published.
+
+The program and the driver write the section from two processes. A write starts with an odd sequence number and ends with an even one, by the same rules on both sides (`PidStateBeginWrite`, `PidStateEndWrite`). The driver takes a copy again when a write disturbed it, for 20 ms at most, and then answers with the last one.
+
+Through 2.4.4 the block left out Block Load, PID Pool and PID State. Windows numbers the effects of such a device itself and writes 0 into the parameter reports.
+
+With the block, the stick on X and Y has an Input item for each axis (`HidDescriptorBuilder.StickCollection`). DirectInput lists the axes of one item from the last to the first, and SDL's steering axis (`SDL_HAPTIC_STEERING_AXIS`) is the first axis in the list that takes a force. With X and Y in one item that was Y, and a force along Y turns no wheel. The other sticks keep one item for both axes, because the library tells a stick on Z and Rz from two triggers by it (`HidReportBuilder.ResolveSemantics`), and so does every stick of a descriptor without the block.
+
 ### Wide Frames
 
 The input section carries an extended frame in an 80-byte field, and the delivery acknowledgement held 8 release frames of 80 bytes. Through 2.3.0 the writer cut a longer frame to 80 bytes, and the UMDF2 driver then dropped it as a report of the wrong length, so a touchscreen with a 116-byte report sent nothing at all. From 2.4.0 the SDK refuses such a frame before it touches the section where the device's reader cannot take it, and a frame of 81 to 1024 bytes goes whole through a section of its own, `Global\HIDMaestroWideFrames<N>` (`HIDMAESTRO_WIDE_FRAMES` in `driver.h`). Both older sections keep their layouts, so a program on an earlier SDK runs on the 2.4.0 driver unchanged.
