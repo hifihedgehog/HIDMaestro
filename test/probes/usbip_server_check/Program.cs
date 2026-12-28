@@ -192,6 +192,10 @@ internal static partial class Program
             RestingArmedReport(ctx, server, "dualsense", 53, 0x2A);
             RestingArmedReport(ctx, server, "dualshock-4-v2-composite", 30, 0x1B);
             RestingArmedReport(ctx, server, "dualshock-4-v2", 30, 0x1B);
+            RestingArmedReport(ctx, server, "dualsense-bt", 54, 0x2A, 0x31, 2);
+            RestingArmedReport(ctx, server, "dualsense-bt-full", 54, 0x2A, 0x31, 2);
+            RestingArmedReport(ctx, server, "dualsense-edge-bt", 54, 0x2A, 0x31, 2);
+            RestingArmedReport(ctx, server, "dualshock-4-v2-bt", 32, 0x1B, 0x11, 3);
         }
         if (!args.Contains("teardown")) ProtocolInputGetReport(ctx, server);
         if (!args.Contains("teardown")) LongIsoUrbs(ctx, server);
@@ -1780,10 +1784,12 @@ internal static partial class Program
         }
     }
 
-    /// <summary>GET_REPORT(Input) on a pad that sends its whole report 0x01
-    /// from power-on, before its program sends a frame: the pad at rest,
-    /// its battery at <paramref name="battery"/>.</summary>
-    static void RestingArmedReport(HMContext ctx, UsbipServer server, string id, int batteryAt, byte battery)
+    /// <summary>GET_REPORT(Input) for a pad's full report before its program
+    /// sends a frame: the pad at rest, its battery at
+    /// <paramref name="battery"/>. On USB that is report 0x01, which the pad
+    /// sends from power-on. On Bluetooth it is the 78 bytes of 0x31 or 0x11,
+    /// which it sends once a program has asked for it.</summary>
+    static void RestingArmedReport(HMContext ctx, UsbipServer server, string id, int batteryAt, byte battery, byte reportId = 0x01, int sticksAt = 1)
     {
         Console.WriteLine($"\n-- GET_REPORT(Input) of {id} before its first frame --");
         var profile = ctx.GetProfile(id)!.Inner;
@@ -1795,11 +1801,13 @@ internal static partial class Program
             cl.SendImport(device.BusId);
             cl.ReadExactly(8);
             cl.ReadExactly(312);
-            var r = cl.ControlIn(0xA1, 0x01, 0x0101, device.Descriptors.HidInterfaceNumber, 64);
-            bool whole = r.Status == 0 && r.Data.Length == 64;
-            Check("it answers the pad at rest: sticks at 0x80, the hat neutral",
-                  whole && r.Data[0] == 0x01 && r.Data.AsSpan(1, 4).IndexOfAnyExcept((byte)0x80) < 0
-                  && (r.Data[battery == 0x2A ? 8 : 5] & 0x0F) == 8,
+            ushort size = (ushort)(reportId == 0x01 ? 64 : 78);
+            var r = cl.ControlIn(0xA1, 0x01, (ushort)(0x0100 | reportId), device.Descriptors.HidInterfaceNumber, size);
+            bool whole = r.Status == 0 && r.Data.Length == size;
+            // A DualSense has its triggers and a counter before the hat.
+            Check($"it answers the pad at rest in report 0x{reportId:X2}: sticks at 0x80, the hat neutral",
+                  whole && r.Data[0] == reportId && r.Data.AsSpan(sticksAt, 4).IndexOfAnyExcept((byte)0x80) < 0
+                  && (r.Data[sticksAt + (battery == 0x2A ? 7 : 4)] & 0x0F) == 8,
                   $"status {r.Status}, {Convert.ToHexString(r.Data)}");
             Check($"its battery reads 0x{battery:X2}, a full charge", whole && r.Data[batteryAt] == battery,
                   whole ? $"0x{r.Data[batteryAt]:X2}" : "");
