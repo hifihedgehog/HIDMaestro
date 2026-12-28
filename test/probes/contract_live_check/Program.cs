@@ -469,6 +469,7 @@ internal static class Program
             HMProfile x;
             List<byte[]?> device;
             HMBackend backend;
+            ushort version;
             using (var c = Create(ctx, 0, p, p.Id))
             {
                 if (c == null) continue;
@@ -476,6 +477,7 @@ internal static class Program
                 var d = Find(c);
                 if (d == null) { Check($"{p.Id}: its HID device is listed", false, Node(c)); continue; }
                 x = HMDeviceExtractor.Extract(d);
+                version = d.VersionNumber;
                 device = Answers(c, reports);
             }
             // The profile's own on both backends: a Bluetooth identity on
@@ -486,6 +488,8 @@ internal static class Program
             Check($"{p.Id}: the extracted profile names the model the profile's identity gives it, read on the profile's bus",
                   x.Inner.DeviceModelFrom != null && x.Inner.DeviceModelFrom == want && x.Connection == bus,
                   $"{x.Inner.DeviceModelFrom ?? "none"}, {x.Connection} (on {backend}, the profile is on the {bus} bus, where its identity gives {want ?? "none"})");
+            Check($"{p.Id}: the extracted profile has the device's version number", x.Inner.VersionNumber == version,
+                  $"{x.Inner.VersionNumber:X4}, the device {version:X4}");
             using (var c = Create(ctx, 0, x, $"{p.Id}: the extracted profile"))
             {
                 if (c == null) continue;

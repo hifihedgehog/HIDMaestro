@@ -680,6 +680,17 @@ internal static class Answers
                     string.Join(" ", json.Split('\n').Where(l => l.Contains("\"connection\"", StringComparison.Ordinal)
                                                               || l.Contains("\"bluetooth", StringComparison.Ordinal)).Select(l => l.Trim())));
         });
+        // Through 2.4.3 every extracted profile reported 1.00.
+        foreach (ushort version in new ushort[] { 0x0000, 0x0100, 0x0811 })
+            c.Run($"a device of version 0x{version:X4} extracts with that version, and its JSON loads with it", () =>
+            {
+                var device = Device(ctx.AllProfiles.First(x => x.Id == "dualshock-4-v2-bt"));
+                device.VersionNumber = version;
+                var x = FromDevice(device, BusFromIds(Array.Empty<string>(), Array.Empty<string>()));
+                string json = HMDeviceExtractor.ToJson(x);
+                ushort? loaded = Load(JsonNode.Parse(json)!.AsObject()).Profile?.Inner.VersionNumber;
+                return (x.Inner.VersionNumber == version && loaded == version, $"{x.Inner.VersionNumber:X4}, loaded {loaded:X4}");
+            });
         c.Run("a device whose parent names USB, or no bus, extracts as usb", () =>
         {
             var usb = BusFromIds(new[] { @"USB\Class_03&SubClass_00&Prot_00", @"USB\Class_03" }, Array.Empty<string>());
@@ -697,6 +708,7 @@ internal static class Answers
         DevicePath = @"\\?\HID#HIDCLASS#check",
         VendorId = p.VendorId,
         ProductId = p.ProductId,
+        VersionNumber = p.Inner.HidVersionNumber ?? p.Inner.VersionNumber ?? 0x0100,
         ProductString = p.ProductString,
         ManufacturerString = p.Inner.ManufacturerString,
         TopLevelUsagePage = 0x01,

@@ -162,6 +162,9 @@ public static class HMDeviceExtractor
             .Descriptor(raw.ReconstructedDescriptor)
             .Notes(notes)
             .Build();
+        // The version tells programs a device apart as well: Chromium reads
+        // a DualShock 4 as a Bluetooth one by its 0.
+        profile.Inner.VersionNumber = raw.VersionNumber;
         // v2.0.0: the profile names the model its identity gives it, so the
         // JSON it saves to states the device's behavior.
         return ResolveDeviceModel(profile);
@@ -223,6 +226,8 @@ public static class HMDeviceExtractor
         AppendField(sb, "vendor", profile.Vendor);
         AppendField(sb, "vid", $"0x{profile.VendorId:X4}");
         AppendField(sb, "pid", $"0x{profile.ProductId:X4}");
+        if (profile.Inner.VersionNumber is { } version)
+            AppendRawField(sb, "versionNumber", version.ToString(System.Globalization.CultureInfo.InvariantCulture));
         AppendField(sb, "productString", profile.ProductString);
         AppendField(sb, "manufacturerString", profile.Inner.ManufacturerString ?? "");
         AppendField(sb, "deviceDescription", profile.Inner.DeviceDescription);
