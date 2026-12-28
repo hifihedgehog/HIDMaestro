@@ -39,6 +39,10 @@ internal static partial class Program
         int blockAt = withBlock.AsSpan().IndexOf(HidDescriptorBuilder.MinimumViablePidFfbBlock);
         byte[] split = withBlock[..blockAt].Append((byte)0xC0).ToArray();
         Check("X and Y in an item each without the block does not", blockAt > 0 && !GameInputMapping.HasMeasuredShape(split));
+        // An input report beside the pad's own and the block's.
+        byte[] vendor = { 0x06, 0x00, 0xFF, 0x85, 0x1E, 0x09, 0x01, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x04, 0x81, 0x02 };
+        Check("the pad with the block and an input report of the program's own does not",
+              !GameInputMapping.HasMeasuredShape(Canonical(16, 16, 11).AddPidFfbBlock().AddRaw(vendor).Build()));
 
         var joy = new HidDescriptorBuilder().Joystick();
         joy.AddStick("Left", 16); joy.AddStick("Right", 16); joy.AddTrigger("Left", 16); joy.AddTrigger("Right", 16);

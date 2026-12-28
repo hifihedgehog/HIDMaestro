@@ -858,7 +858,8 @@ public class HidReportBuilder
                 }
             }
         }
-        if (chosen < 0 && inputs.Count > 0) chosen = 0;
+        // The force feedback block's PID State is no input of the pad.
+        if (chosen < 0) chosen = inputs.FindIndex(r => !GameInputMapping.IsForceFeedbackState(r.Layout));
         if (chosen >= 0)
         {
             InputReportId = inputs[chosen].Layout.ReportId;

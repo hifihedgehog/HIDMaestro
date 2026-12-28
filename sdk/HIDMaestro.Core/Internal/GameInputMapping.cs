@@ -60,9 +60,10 @@ internal static class GameInputMapping
     /// X, Y, Z, Rx, Ry, Rz instead, so no other shape qualifies.
     ///
     /// <para>The same pad with <see cref="HidDescriptorBuilder.AddPidFfbBlock"/>
-    /// has X and Y in an item each and the block's output and feature reports
-    /// under IDs of their own. WGI numbered its axes the same (measured on
-    /// Windows 11 26200, 2026-12-28), so it qualifies as well.</para></summary>
+    /// has X and Y in an item each and the block's reports under IDs of their
+    /// own, one input report among them, the force feedback state. WGI
+    /// numbered its axes the same (measured on Windows 11 26200, 2026-12-28),
+    /// so it qualifies as well.</para></summary>
     internal static bool HasMeasuredShape(byte[] d)
     {
         var expected = new[]
@@ -93,13 +94,13 @@ internal static class GameInputMapping
         foreach (var r in map.Reports)
         {
             reportIds.Add(r.ReportId);
-            if (r.Kind == HidReportKind.Input) inputIds.Add(r.ReportId);
+            if (r.Kind == HidReportKind.Input && !IsForceFeedbackState(r)) inputIds.Add(r.ReportId);
         }
         var values = new List<uint[]>();
         int buttons = 0;
         foreach (var r in map.Reports)
         {
-            if (r.Kind != HidReportKind.Input) continue;
+            if (r.Kind != HidReportKind.Input || IsForceFeedbackState(r)) continue;
             foreach (var f in r.Fields)
             {
                 if (f.Constant) continue;
@@ -121,6 +122,12 @@ internal static class GameInputMapping
             values.Count == items.Length && !items.Where((item, k) => !values[k].SequenceEqual(item)).Any();
         return reportIds.Count <= 1 ? Lists(expected) : Lists(expectedWithForceFeedback);
     }
+
+    /// <summary>Whether an input report holds force feedback's items (page
+    /// 0x0F) and nothing else.</summary>
+    internal static bool IsForceFeedbackState(HidReportLayout r) =>
+        r.Fields.Any(f => !f.Constant)
+        && r.Fields.All(f => f.Constant || f.Usages.Length > 0 && AllOnPage(f, 0x0F));
 
     private static bool AllOnPage(HidField f, ushort page)
     {
