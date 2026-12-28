@@ -21,7 +21,8 @@ namespace HIDMaestro.Internal;
 /// layouts, logical ranges, usage pages, sizes) but not byte-for-byte
 /// identical. Filter drivers can mutate the descriptor before it reaches
 /// user mode anyway, and some ordering/padding information is lost
-/// during the HID parser's initial pass. For HIDMaestro's purpose
+/// during the HID parser's initial pass, among it the constant bytes at
+/// the end of a report that has an ID. For HIDMaestro's purpose
 /// creating a virtual controller that behaves identically to a physical
 /// one: logical equivalence is the correct fidelity bar.</para>
 /// </summary>
@@ -451,6 +452,9 @@ internal static class HidDescriptorReconstructor
             bool deviceHasReportIds = false;
             var list = mainItemList;
             ItemNode? nodeBeforeTopLevelCollEnd = null;
+            // The last node before the item at hand and before the delimiters
+            // that name its usages.
+            ItemNode? beforeItem = null;
 
             while (list != null && list.Next != null)
             {
@@ -459,6 +463,15 @@ internal static class HidDescriptorReconstructor
                 {
                     if (list.FirstBit != -1)
                     {
+                        // A report whose first bits carry no usage starts
+                        // with padding, and every field after it keeps its
+                        // place.
+                        if (list.FirstBit > 0 && lastReportItemLookup[mt, list.ReportId] == null && beforeItem != null)
+                        {
+                            InsertAfter(beforeItem, 0, list.FirstBit - 1,
+                                NodeType.Padding, -1, 0,
+                                list.MainItemType, list.ReportId);
+                        }
                         if (lastBitPosition[mt, list.ReportId] + 1 != list.FirstBit &&
                             lastReportItemLookup[mt, list.ReportId] != null &&
                             lastReportItemLookup[mt, list.ReportId]!.FirstBit != list.FirstBit)
@@ -478,6 +491,8 @@ internal static class HidDescriptorReconstructor
                 }
                 if (list.Next.MainItemType == MainItems.CollectionEnd)
                     nodeBeforeTopLevelCollEnd = list;
+                if (list.MainItemType is not (MainItems.DelimiterOpen or MainItems.DelimiterUsage or MainItems.DelimiterClose))
+                    beforeItem = list;
                 list = list.Next;
             }
 
@@ -498,7 +513,7 @@ internal static class HidDescriptorReconstructor
                                 NodeType.Padding, -1, 0,
                                 (MainItems)rt, (byte)rid);
                             if (ReferenceEquals(lri, nodeBeforeTopLevelCollEnd))
-                                nodeBeforeTopLevelCollEnd = padNode.Next;
+                                nodeBeforeTopLevelCollEnd = padNode;
                             lastBitPosition[rt, rid] += padding;
                         }
                     }
@@ -730,6 +745,11 @@ internal static class HidDescriptorReconstructor
             }
             else if (list.TypeOfNode == NodeType.Padding)
             {
+                if (lastReportId != list.ReportId)
+                {
+                    WriteShortItem(buf, GlobalReportId, list.ReportId);
+                    lastReportId = list.ReportId;
+                }
                 int totalBits = list.LastBit - list.FirstBit + 1;
                 if (totalBits % 8 == 0)
                 {
@@ -814,24 +834,29 @@ internal static class HidDescriptorReconstructor
                     !caps[list.Next.CapsIndex].IsRange &&
                     caps[list.Next.CapsIndex].UsagePage == c.UsagePage &&
                     caps[list.Next.CapsIndex].ReportID == c.ReportID &&
-                    caps[list.Next.CapsIndex].BitField == c.BitField)
+                    caps[list.Next.CapsIndex].BitField == c.BitField &&
+                    // Two arrays stay two items: each has its own list of
+                    // usages and its own range. Only the usages of one array
+                    // share its first bit.
+                    ((c.BitField & 0x02) != 0 || list.Next.FirstBit == list.FirstBit))
                 {
                     if (list.Next.FirstBit != list.FirstBit)
                         reportCount++;
                 }
                 else
                 {
-                    // Button caps store LogicalMin/Max in a sub-union; if both zero,
-                    // the preparsed data convention means "simple 0..1 button".
-                    if (c.LogicalMin == 0 && c.LogicalMax == 0)
+                    // A one-bit button's range is stored as 0 and 0, and its
+                    // descriptor says 0 to 1. An array's range is stored as
+                    // its descriptor gives it.
+                    if (c.Limits.Button.LogicalMin == 0 && c.Limits.Button.LogicalMax == 0)
                     {
                         WriteShortItem(buf, GlobalLogicalMinimum, 0);
                         WriteShortItem(buf, GlobalLogicalMaximum, 1);
                     }
                     else
                     {
-                        WriteShortItem(buf, GlobalLogicalMinimum, c.LogicalMin);
-                        WriteShortItem(buf, GlobalLogicalMaximum, c.LogicalMax);
+                        WriteShortItem(buf, GlobalLogicalMinimum, c.Limits.Button.LogicalMin);
+                        WriteShortItem(buf, GlobalLogicalMaximum, c.Limits.Button.LogicalMax);
                     }
 
                     WriteShortItem(buf, GlobalReportSize, c.ReportSize);
@@ -940,10 +965,10 @@ internal static class HidDescriptorReconstructor
                     !c.IsRange &&
                     !caps[list.Next.CapsIndex].IsRange &&
                     caps[list.Next.CapsIndex].UsagePage == c.UsagePage &&
-                    caps[list.Next.CapsIndex].LogicalMin == c.LogicalMin &&
-                    caps[list.Next.CapsIndex].LogicalMax == c.LogicalMax &&
-                    caps[list.Next.CapsIndex].PhysicalMin == c.PhysicalMin &&
-                    caps[list.Next.CapsIndex].PhysicalMax == c.PhysicalMax &&
+                    caps[list.Next.CapsIndex].Limits.NotButton.LogicalMin == c.Limits.NotButton.LogicalMin &&
+                    caps[list.Next.CapsIndex].Limits.NotButton.LogicalMax == c.Limits.NotButton.LogicalMax &&
+                    caps[list.Next.CapsIndex].Limits.NotButton.PhysicalMin == c.Limits.NotButton.PhysicalMin &&
+                    caps[list.Next.CapsIndex].Limits.NotButton.PhysicalMax == c.Limits.NotButton.PhysicalMax &&
                     caps[list.Next.CapsIndex].UnitsExp == c.UnitsExp &&
                     caps[list.Next.CapsIndex].Units == c.Units &&
                     caps[list.Next.CapsIndex].ReportSize == c.ReportSize &&
@@ -956,15 +981,16 @@ internal static class HidDescriptorReconstructor
                 }
                 else
                 {
-                    WriteShortItem(buf, GlobalLogicalMinimum, c.LogicalMin);
-                    WriteShortItem(buf, GlobalLogicalMaximum, c.LogicalMax);
+                    var limits = c.Limits.NotButton;
+                    WriteShortItem(buf, GlobalLogicalMinimum, limits.LogicalMin);
+                    WriteShortItem(buf, GlobalLogicalMaximum, limits.LogicalMax);
 
-                    if (lastPhysicalMin != c.PhysicalMin || lastPhysicalMax != c.PhysicalMax)
+                    if (lastPhysicalMin != limits.PhysicalMin || lastPhysicalMax != limits.PhysicalMax)
                     {
-                        WriteShortItem(buf, GlobalPhysicalMinimum, c.PhysicalMin);
-                        lastPhysicalMin = c.PhysicalMin;
-                        WriteShortItem(buf, GlobalPhysicalMaximum, c.PhysicalMax);
-                        lastPhysicalMax = c.PhysicalMax;
+                        WriteShortItem(buf, GlobalPhysicalMinimum, limits.PhysicalMin);
+                        lastPhysicalMin = limits.PhysicalMin;
+                        WriteShortItem(buf, GlobalPhysicalMaximum, limits.PhysicalMax);
+                        lastPhysicalMax = limits.PhysicalMax;
                     }
 
                     if (lastUnitExponent != c.UnitsExp)

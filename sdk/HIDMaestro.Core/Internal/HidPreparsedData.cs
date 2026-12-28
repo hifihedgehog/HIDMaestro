@@ -105,18 +105,9 @@ internal struct HidPpCap
     public ushort DataIndexMin;   // NotRange.DataIndex
     public ushort DataIndexMax;   // NotRange.Reserved4
 
-    // Union Button / NotButton (20 bytes).
-    //   Button.LogicalMin/Max = LONG/LONG
-    //   NotButton = HasNull(1) + Reserved4[3] + LogicalMin + LogicalMax + PhysicalMin + PhysicalMax
-    // We read both through the same offsets: interpret as NotButton unless IsButtonCap.
-    public byte HasNull;          // NotButton.HasNull
-    public byte Reserved4a;
-    public byte Reserved4b;
-    public byte Reserved4c;
-    public int LogicalMin;        // shared: Button.LogicalMin == NotButton.LogicalMin offset
-    public int LogicalMax;
-    public int PhysicalMin;       // NotButton only
-    public int PhysicalMax;       // NotButton only
+    // Union Button / NotButton (20 bytes). IsButtonCap says which of the two
+    // the cap holds.
+    public HidPpCapLimits Limits;
 
     public uint Units;
     public uint UnitsExp;
@@ -129,6 +120,40 @@ internal struct HidPpCap
     public bool IsAlias                => (Flags & 0x20) != 0;
     public bool IsStringRange          => (Flags & 0x40) != 0;
     public bool IsDesignatorRange      => (Flags & 0x80) != 0;
+}
+
+/// <summary>The union at the end of <see cref="HidPpCap"/>. The two members
+/// put the logical range at different offsets, so a reader takes the one
+/// <see cref="HidPpCap.IsButtonCap"/> names.</summary>
+[StructLayout(LayoutKind.Explicit, Size = 20)]
+internal struct HidPpCapLimits
+{
+    [FieldOffset(0)] public HidPpButtonLimits Button;
+    [FieldOffset(0)] public HidPpValueLimits NotButton;
+}
+
+/// <summary>The range of a button cap: a one-bit button, whose range is
+/// stored as 0 and 0, or an array, whose range is the indices of its
+/// usages.</summary>
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+internal struct HidPpButtonLimits
+{
+    public int LogicalMin;
+    public int LogicalMax;
+}
+
+/// <summary>The ranges of a value cap, behind its null-state flag.</summary>
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+internal struct HidPpValueLimits
+{
+    public byte HasNull;
+    public byte Reserved4a;
+    public byte Reserved4b;
+    public byte Reserved4c;
+    public int LogicalMin;
+    public int LogicalMax;
+    public int PhysicalMin;
+    public int PhysicalMax;
 }
 
 /// <summary>Link collection tree node. 16 bytes. Mirrors

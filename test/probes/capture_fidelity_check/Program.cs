@@ -25,6 +25,9 @@
 //              11 and 37 to 48 zero, the battery 0xEE or 0xEF as on USB,
 //              and motion in 13 to 36 (PsMoveSources.cs).
 //   answers, dumps  in PsMoveSources.cs.
+//   rebuilt    The descriptor HMDeviceExtractor rebuilds from the parsed form
+//              Windows keeps has each array's own logical range
+//              (Preparsed.cs).
 //
 // Exit 0 PASS, 1 FAIL.
 using System;
@@ -53,6 +56,7 @@ internal static partial class Program
         InfText();
         CatalogStrings();
         CapturedDescriptors();
+        RebuiltDescriptors();
         PsMoveReport();
         PsMoveAnswers();
         DescriptorDumps();
