@@ -440,6 +440,7 @@ internal sealed partial class UsbipServer : IDisposable
         /// whose thread did not start.</summary>
         internal void End()
         {
+            BeforeEnd();
             _deadline.Dispose();
             Uncount();
             _device?.DetachConnection(this);

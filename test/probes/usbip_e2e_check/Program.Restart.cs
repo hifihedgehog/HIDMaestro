@@ -42,6 +42,17 @@ internal static partial class Program
             {
                 Check("the sound endpoint appeared", WaitFor(() => FindEndpoint(DataFlow.Render, "Wireless Controller") != null, 15_000));
                 Restarted(c);
+                // Once more with a record of the port that takes long to
+                // write, as on a busy PC: the plug-out then returns while its
+                // connection still ends.
+                var device = c.UsbipHandle!.Device;
+                var record = device.VhciPortChanged;
+                device.VhciPortChanged = port =>
+                {
+                    if (port == 0) Thread.Sleep(200);
+                    record?.Invoke(port);
+                };
+                Restarted(c);
             }
             WaitCompositeGone();
         }

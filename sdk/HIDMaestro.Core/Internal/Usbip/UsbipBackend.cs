@@ -114,10 +114,25 @@ internal static class UsbipBackend
     /// then on. Until 2.4.4 the re-plug of a create that had failed went on
     /// after its controller was gone and plugged in the next one's device
     /// beside that one's own create (S113 on the Surface,
-    /// 2026-12-27).</para></summary>
+    /// 2026-12-27).</para>
+    ///
+    /// <para>A re-plug that fails throws, and the plug-in goes on being tried
+    /// on a thread of its own (<see cref="PlugInAgain"/>).</para></summary>
     internal static bool? ReplugForStamp(UsbipEmulatedDevice device, string instanceId, bool xinputhid)
     {
         var server = UsbipServer.GetOrStart();
+        if (!device.TakeReplugTurn()) return null;
+        try { return ReplugForStampInTurn(server, device, instanceId, xinputhid); }
+        catch
+        {
+            server.StartPlugIn(device, "its re-plug for xinputhid's values failed");
+            throw;
+        }
+        finally { device.EndReplugTurn(); }
+    }
+
+    private static bool? ReplugForStampInTurn(UsbipServer server, UsbipEmulatedDevice device, string instanceId, bool xinputhid)
+    {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         DuringStampReplug?.Invoke(device, "refused");
         if (!device.UnlessRetired(() => PlugOut(server, device))) return TakenOff("the unplug");
@@ -142,12 +157,13 @@ internal static class UsbipBackend
             {
                 if (!device.UnlessRetired(() =>
                     {
-                        port = VhciClient.Attach("127.0.0.1", server.Port, device.BusId);
+                        port = VhciClient.Attach("127.0.0.1", server.Port, device.BusId, giveUp: () => device.Retired);
                         device.SetVhciPortIfAttached(port);
                     })) return TakenOff("it was plugged in again");
                 break;
             }
             catch (System.ComponentModel.Win32Exception) when (sw.ElapsedMilliseconds < 2 * leave) { Thread.Sleep(50); }
+            catch (OperationCanceledException) when (device.Retired) { return TakenOff("it was plugged in again"); }
         }
         if (DeviceOrchestrator.DiagEnabled)
             DeviceOrchestrator.LogDiag($"usbip node stamp {instanceId}: away after {awayMs}ms, xinputhid values {(wrote ? (xinputhid ? "written" : "cleared") : "NOT written")}, plugged in on port {port} after {sw.ElapsedMilliseconds}ms");
@@ -639,67 +655,191 @@ internal static class UsbipBackend
         catch (Exception ex) { DeviceOrchestrator.LogDiag($"usbip {device.BusId}: the plug-out failed: {ex.GetType().Name}: {ex.Message}"); }
     }
 
+    /// <summary>How long a plug-in waits for the last import to go,
+    /// unscaled. For twice as long its tries follow each other every 50 ms.
+    /// usbip_server_check shortens this and
+    /// <see cref="PlugInRetryMs"/>.</summary>
+    internal static int PlugInWaitMs = 10_000;
+
+    /// <summary>How long after a try the next one comes, once the first
+    /// twenty seconds of them have failed.</summary>
+    internal static int PlugInRetryMs = 5_000;
+
     /// <summary>Plug <paramref name="device"/> in again after its import
-    /// ended without a plug-out of HIDMaestro's: its connection dropped, or
-    /// another program detached it. Waits until the host controller has let
-    /// go of the import and Windows of the device, up to ten seconds, and
-    /// attaches under the device's gate, so a Dispose or a re-plug under way
-    /// comes before it or after it. The host controller starts its own
+    /// ended: its connection dropped, another program detached it, or
+    /// HIDMaestro plugged it out. Waits until the server, the host
+    /// controller and Windows have let go of the import, up to ten seconds,
+    /// and attaches under the device's gate, so a Dispose or a re-plug under
+    /// way comes before it or after it. The host controller starts its own
     /// attempt for a dropped connection 30 s after the end, and that attempt
-    /// is canceled in between. <paramref name="why"/> is what the
-    /// diagnostic log says of it.</summary>
-    internal static void PlugInAgain(UsbipServer server, UsbipEmulatedDevice device, string why = "its import ended unasked")
+    /// is canceled in between. It starts none after a plug-out, so an attach
+    /// that fails is tried again, for as long as the controller has its
+    /// device off: every 50 ms for twenty seconds, and every
+    /// <see cref="PlugInRetryMs"/> from then on. Between two tries no lock is
+    /// held, the machine-wide gate of the attaches among them.
+    ///
+    /// <para>Returns once the device is plugged in or there is no more reason
+    /// to (<see cref="StaysOff"/>), with a line in the diagnostic log either
+    /// way, where <paramref name="why"/> says what the plug-in followed. The
+    /// failures are logged at the first, second, fourth and so on, so a
+    /// device that stays off for a day adds some twenty lines. Runs on the
+    /// thread of <see cref="UsbipServer.StartPlugIn"/>.</para></summary>
+    internal static void PlugInAgain(UsbipServer server, UsbipEmulatedDevice device, string why)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        int budget = TimeoutScale.Apply(10_000);
-        try
+        int budget = TimeoutScale.Apply(PlugInWaitMs);
+        string? id = device.Descriptors.UsbInstanceId;
+        while (StaysOff(server, device) == null && sw.ElapsedMilliseconds < budget
+               && (server.IsEnding(device) || VhciClient.FindLocation("127.0.0.1", server.Port, device.BusId) > 0
+                   || (id != null && UsbRecords.Present(id))))
+            Thread.Sleep(20);
+        long awayMs = sw.ElapsedMilliseconds, failures = 0;
+        string? off = null;
+        while (true)
         {
-            if (Evicted()) return;
-            string? id = device.Descriptors.UsbInstanceId;
-            while (!device.Retired && !server.Serves(device) && sw.ElapsedMilliseconds < budget
-                   && (VhciClient.FindLocation("127.0.0.1", server.Port, device.BusId) > 0 || (id != null && UsbRecords.Present(id))))
-                Thread.Sleep(20);
-            long awayMs = sw.ElapsedMilliseconds;
             int port = 0;
-            while (true)
+            Exception? failed = null;
+            // A re-plug under way plugs the device in itself, or leaves it
+            // to the next pass here.
+            if (device.TryTakeReplugTurn())
             {
                 try
                 {
                     if (!device.UnlessRetired(() =>
                         {
-                            // A re-plug, or an attempt of the host
-                            // controller's, came first.
-                            if (server.Serves(device)) return;
-                            port = VhciClient.Attach("127.0.0.1", server.Port, device.BusId);
+                            // Asked under the gate, right before each attach.
+                            off = StaysOff(server, device);
+                            if (off != null) return;
+                            port = VhciClient.Attach("127.0.0.1", server.Port, device.BusId, giveUp: () => device.Retired);
                             device.SetVhciPortIfAttached(port);
-                        })) return;
-                    break;
+                        })) off = StaysOff(server, device);
                 }
-                catch (System.ComponentModel.Win32Exception) when (sw.ElapsedMilliseconds < 2 * budget) { Thread.Sleep(50); }
+                catch (OperationCanceledException) when (device.Retired) { /* the pause below ends it */ }
+                catch (Exception ex) { failed = ex; }
+                finally { device.EndReplugTurn(); }
             }
-            if (port == 0) return;
-            VhciClient.StopAttachAttempts("127.0.0.1", server.Port, device.BusId);
-            DeviceOrchestrator.LogDiag($"usbip {device.BusId}: {why}. Away after {awayMs} ms, plugged in again on port {port} after {sw.ElapsedMilliseconds} ms.");
-        }
-        catch (Exception ex)
-        {
-            DeviceOrchestrator.LogDiag($"usbip {device.BusId}: {why}, and it was not plugged in again: {ex.GetType().Name}: {ex.Message}");
+            if (port > 0)
+            {
+                VhciClient.StopAttachAttempts("127.0.0.1", server.Port, device.BusId);
+                DeviceOrchestrator.LogDiag($"usbip {device.BusId}: {why}. Away after {awayMs} ms, plugged in again on port {port} after {sw.ElapsedMilliseconds} ms{(failures > 0 ? $" and {failures} failed tries" : "")}.");
+                return;
+            }
+            int pause = failed != null && sw.ElapsedMilliseconds >= 2 * budget ? PlugInRetryMs : 50;
+            if (failed != null && System.Numerics.BitOperations.IsPow2(++failures))
+                DeviceOrchestrator.LogDiag($"usbip {device.BusId}: {why}. Plugging it in again failed {failures} times in {sw.ElapsedMilliseconds} ms, last with {failed.GetType().Name}: {failed.Message} The next try comes in {pause} ms.");
+            for (long next = sw.ElapsedMilliseconds + pause; off == null && sw.ElapsedMilliseconds < next; off = StaysOff(server, device))
+                Thread.Sleep(Math.Min(pause, 100));
+            if (off != null)
+            {
+                DeviceOrchestrator.LogDiag($"usbip {device.BusId}: {why}. Not plugged in again from here, {sw.ElapsedMilliseconds} ms after it: {off}.");
+                return;
+            }
         }
     }
 
-    /// <summary>Plug <paramref name="device"/> out and in again. A
-    /// controller taken off meanwhile stays off.</summary>
+    /// <summary>Why a device whose import ended is not to be plugged in
+    /// again, or null when it is.</summary>
+    private static string? StaysOff(UsbipServer server, UsbipEmulatedDevice device) =>
+        device.Retired || device.IsDisposed ? "its controller is taken off"
+        : !server.Exports(device) ? "the server does not export it any more"
+        : server.Serves(device) ? "an import serves it already"
+        : Evicted() ? "a program takes every HIDMaestro device off"
+        : null;
+
+    /// <summary>Plug <paramref name="device"/> out and in again, the plug-in
+    /// on a thread of its own (<see cref="PlugInAgain"/>), whatever became of
+    /// the plug-out. A controller taken off meanwhile stays off.</summary>
     internal static void PlugOutAndIn(UsbipServer server, UsbipEmulatedDevice device)
     {
-        if (device.UnlessRetired(() => PlugOut(server, device)))
-            PlugInAgain(server, device, "Windows restarted it without the root hub's filter");
+        bool plugsOut = device.TakeReplugTurn();
+        if (plugsOut)
+        {
+            try { plugsOut = device.UnlessRetired(() => PlugOut(server, device)); }
+            catch (Exception ex) { DeviceOrchestrator.LogDiag($"usbip {device.BusId}: the plug-out failed: {ex.GetType().Name}: {ex.Message}"); }
+            finally { device.EndReplugTurn(); }
+        }
+        if (plugsOut) server.StartPlugIn(device, "Windows restarted it without the root hub's filter");
+        else DeviceOrchestrator.LogDiag($"usbip {device.BusId}: its controller was taken off before the device was plugged out and in again.");
     }
 
     /// <summary>The name, in <see cref="AdminNamespace"/>, of the event that
     /// exists while a program takes every HIDMaestro device off the machine
-    /// (<see cref="DetachAllOwned"/>). The programs whose devices those are
-    /// leave them off.</summary>
+    /// (<see cref="HoldEviction"/>). The programs whose devices those are
+    /// leave them off. A program on 2.4.0 to 2.4.3 neither makes the event
+    /// nor asks for it: it plugs no device in again by itself, and a device
+    /// of this release that it takes off comes back, as one does that
+    /// someone detaches with usbip-win2's own command.</summary>
     internal const string EvictionObject = "UsbipEviction";
+
+    /// <summary>How long the event stays after the last plug-out of another
+    /// program's device. That program asks for it as the first thing once
+    /// its connection has ended.</summary>
+    internal const int EvictionStaysMs = 1000;
+
+    /// <summary>The part of <see cref="EvictionStaysMs"/> the removal waits
+    /// out itself, in case its program ends right after it. The steps that
+    /// follow the plug-outs count, and mostly take longer than
+    /// this.</summary>
+    internal const int EvictionWaitMs = 250;
+
+    // Guards the three below. Only a removal takes it, and no wait is under
+    // it.
+    private static readonly object s_evictionLock = new();
+    private static EventWaitHandle? s_eviction;
+    private static int s_evictionHolds;
+    // When another program's device was last plugged out, a
+    // TickCount64. 0 when none was.
+    private static long s_othersPluggedOut;
+    // The events of this process that exist, one whose removal has ended
+    // included.
+    private static int s_ownEvictions;
+
+    /// <summary>Hold the event for as long as the returned scope lives, from
+    /// before the first plug-out to the end of the removal. Holds of one
+    /// process nest, on any thread. After the outermost one the event stays
+    /// for <see cref="EvictionStaysMs"/> from the last plug-out, closed by a
+    /// timer.</summary>
+    internal static IDisposable HoldEviction()
+    {
+        lock (s_evictionLock)
+        {
+            if (s_evictionHolds++ == 0 && (s_eviction = AnnounceEviction()) != null) Interlocked.Increment(ref s_ownEvictions);
+        }
+        return new EvictionHold();
+    }
+
+    private sealed class EvictionHold : IDisposable
+    {
+        private int _done;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _done, 1) != 0) return;
+            EventWaitHandle? ended;
+            long since;
+            lock (s_evictionLock)
+            {
+                if (--s_evictionHolds > 0) return;
+                ended = s_eviction;
+                s_eviction = null;
+                since = s_othersPluggedOut == 0 ? EvictionStaysMs : Environment.TickCount64 - s_othersPluggedOut;
+                s_othersPluggedOut = 0;
+            }
+            if (ended == null) return;
+            if (since < EvictionWaitMs) Thread.Sleep((int)(EvictionWaitMs - since));
+            int left = (int)(EvictionStaysMs - Math.Max(since, EvictionWaitMs));
+            if (left <= 0) { Close(); return; }
+            Timer? later = null;
+            later = new Timer(_ => { Close(); later?.Dispose(); }, null, Timeout.Infinite, Timeout.Infinite);
+            later.Change(left, Timeout.Infinite);
+
+            void Close()
+            {
+                ended.Dispose();
+                Interlocked.Decrement(ref s_ownEvictions);
+            }
+        }
+    }
 
     /// <summary>The event, or null in a process that may not create it: one
     /// without administrator rights, whose own devices go all the
@@ -714,8 +854,13 @@ internal static class UsbipBackend
         }
     }
 
-    private static bool Evicted()
+    /// <summary>Whether another program takes every HIDMaestro device off the
+    /// machine now. A removal of this process's own has taken its devices off
+    /// for good (<see cref="TakeOffOwn"/>), and the ones made after it are
+    /// not its business.</summary>
+    internal static bool Evicted()
     {
+        if (Volatile.Read(ref s_ownEvictions) > 0) return false;
         try
         {
             if (!EventWaitHandle.TryOpenExisting(AdminNamespace.Name(EvictionObject), out var e)) return false;
@@ -791,8 +936,9 @@ internal static class UsbipBackend
         try
         {
             // The programs whose devices go leave them off while this is
-            // there (PlugInAgain).
-            using var eviction = AnnounceEviction();
+            // there (PlugInAgain). The removals that call this hold it to
+            // their own end.
+            using var eviction = HoldEviction();
             // This process's own devices go first, plugged out and then
             // stopped. They take no part in the stop-event drain the UMDF2
             // controllers use, and a device left registered would answer an
@@ -816,7 +962,7 @@ internal static class UsbipBackend
             }
             VhciClient.StopAttachAttempts("127.0.0.1", AttemptLocations(_ => true, deadOnly: false));
             // The other programs see their connections end now.
-            if (others > 0) Thread.Sleep(250);
+            if (others > 0) lock (s_evictionLock) s_othersPluggedOut = Environment.TickCount64;
         }
         catch { /* best-effort: eviction must never throw out of a sweep */ }
     }
@@ -922,10 +1068,18 @@ internal sealed class UsbipBackendHandle : IDisposable
     /// <see cref="ObjectDisposedException"/> when the controller is disposed,
     /// before or during the re-plug, and plugs nothing in from then
     /// on: the location is the next controller's on the index
-    /// (<see cref="UsbipEmulatedDevice.UnlessRetired"/>).</summary>
+    /// (<see cref="UsbipEmulatedDevice.UnlessRetired"/>). A re-plug of the
+    /// device that is under way ends first
+    /// (<see cref="UsbipEmulatedDevice.TakeReplugTurn"/>).</summary>
     public int Replug(string instanceId, int leaveWaitMs, Action? whileAway = null, Action? undo = null)
     {
-        if (Volatile.Read(ref _disposed) != 0) throw new ObjectDisposedException(nameof(UsbipBackendHandle));
+        if (Volatile.Read(ref _disposed) != 0 || !Device.TakeReplugTurn()) throw new ObjectDisposedException(nameof(UsbipBackendHandle));
+        try { return ReplugInTurn(instanceId, leaveWaitMs, whileAway, undo); }
+        finally { Device.EndReplugTurn(); }
+    }
+
+    private int ReplugInTurn(string instanceId, int leaveWaitMs, Action? whileAway, Action? undo)
+    {
         if (!Device.UnlessRetired(() => UsbipBackend.PlugOut(_server, Device)))
             throw new ObjectDisposedException(nameof(UsbipBackendHandle));
         try
@@ -956,8 +1110,10 @@ internal sealed class UsbipBackendHandle : IDisposable
             catch (Exception again)
             {
                 if (Device.Retired) throw new ObjectDisposedException(nameof(UsbipBackendHandle), again);
+                _server.StartPlugIn(Device, "its re-plug failed");
                 throw new InvalidOperationException(
-                    $"The re-plug of {instanceId} failed ({failed.Message}), and plugging the device in again failed too ({again.Message}).", failed);
+                    $"The re-plug of {instanceId} failed ({failed.Message}), and plugging the device in again failed too ({again.Message}). " +
+                    "HIDMaestro goes on trying until the controller is disposed.", failed);
             }
             throw new InvalidOperationException(
                 $"The re-plug of {instanceId} failed, and the device is plugged in again as it was: {failed.Message}", failed);
@@ -980,7 +1136,7 @@ internal sealed class UsbipBackendHandle : IDisposable
                 int port = 0;
                 if (!Device.UnlessRetired(() =>
                     {
-                        port = attach?.Invoke() ?? VhciClient.Attach("127.0.0.1", _server.Port, Device.BusId);
+                        port = attach?.Invoke() ?? VhciClient.Attach("127.0.0.1", _server.Port, Device.BusId, giveUp: () => Device.Retired);
                         Device.SetVhciPortIfAttached(port);
                     })) throw new ObjectDisposedException(nameof(UsbipBackendHandle));
                 return port;
@@ -991,6 +1147,7 @@ internal sealed class UsbipBackendHandle : IDisposable
                 // after the unplug, and refuses an import while it does.
                 Thread.Sleep(50);
             }
+            catch (OperationCanceledException) when (Device.Retired) { throw new ObjectDisposedException(nameof(UsbipBackendHandle)); }
         }
     }
 

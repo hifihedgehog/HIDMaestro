@@ -259,9 +259,15 @@ internal static partial class VhciClient
 
     /// <summary>Attach one exported device. Blocks until the driver has
     /// connected to the server, completed the import handshake, and
-    /// plugged the UDE device in. Returns the vhci port for detach.</summary>
-    public static int Attach(string host, int port, string busid)
+    /// plugged the UDE device in. Returns the vhci port for detach.
+    ///
+    /// <para>A re-plug passes <paramref name="giveUp"/>, which is asked while
+    /// the attach still waits for others, and ends it with an
+    /// <see cref="OperationCanceledException"/>. Dispose waits for a re-plug's
+    /// step, and so not for theirs. The re-plug logs its own failures.</para></summary>
+    public static int Attach(string host, int port, string busid, Func<bool>? giveUp = null)
     {
+        if (HostControllerForProbe is { } probe) return probe.Attach(port, busid);
         // Never onto a root hub that a restart for its filter is taking away
         // (UsbipDriverInstaller.HoldHubRestartGate). A program killed inside
         // an earlier attach's handshake holds the host controller's attach
@@ -269,11 +275,15 @@ internal static partial class VhciClient
         // it (TcpConnectionOwner). Its attach holds the gate as well, and
         // lets it go only when that connection ends and its request returns,
         // so the wait for the gate ends such connections as it goes.
-        using var gate = UsbipDriverInstaller.HoldHubRestartGate(EndAttachesOfExitedPrograms);
+        using var gate = UsbipDriverInstaller.HoldHubRestartGate(() =>
+        {
+            if (giveUp?.Invoke() == true) throw new OperationCanceledException($"The attach of {busid} was given up while it waited for the attach gate.");
+            EndAttachesOfExitedPrograms();
+        });
         // A program on an SDK before 2.4.0 attaches without the gate.
         EndAttachesOfExitedPrograms();
         // The imports of programs that are gone leave the list first.
-        WaitForDeadImports(port);
+        WaitForDeadImports(port, giveUp);
         using var h = Open();
         // The kept layout, which the create's census found, goes first. The
         // driver refuses a request of another layout's size before it acts
@@ -288,7 +298,7 @@ internal static partial class VhciClient
             int error = Marshal.GetLastWin32Error();
             Layout probed = kept == null ? layout : Keep(Probe(h.Handle, out _, out _));
             if (ReferenceEquals(probed, layout))
-                throw AttachFailed(error, layout.Name, busid, host, port);
+                throw AttachFailed(error, layout.Name, busid, host, port, log: giveUp == null);
             layout = probed;
             kept = null;
         }
@@ -368,6 +378,7 @@ internal static partial class VhciClient
     /// many it detached.</summary>
     public static int DetachLocation(string host, int port, string busid)
     {
+        if (HostControllerForProbe is { } probe) return probe.Detach(port, busid);
         int detached = 0;
         foreach (var row in GetImportedDevices())
         {
@@ -382,6 +393,7 @@ internal static partial class VhciClient
     /// 0 when nothing is imported there.</summary>
     public static int FindLocation(string host, int port, string busid)
     {
+        if (HostControllerForProbe is { } probe) return probe.Find(port, busid);
         foreach (var row in GetImportedDevices())
             if (row.Host == host && SamePort(row.Service, port) && row.BusId == busid) return row.Port;
         return 0;
@@ -541,7 +553,7 @@ internal static partial class VhciClient
     /// stop_attach_attempts, the same in all three tags).</summary>
     public static int StopAttachAttempts(string host, IReadOnlyCollection<(int Port, string BusId)> locations)
     {
-        if (locations.Count == 0) return 0;
+        if (locations.Count == 0 || HostControllerForProbe != null) return 0;
         try
         {
             // In the pause between two attempts, never beside one that runs.

@@ -284,7 +284,9 @@ internal static partial class UsbipDriverInstaller
         catch (AbandonedMutexException) { held = true; }
         while (!held && sw.ElapsedMilliseconds < budget)
         {
-            whileWaiting?.Invoke();
+            // One that throws ends the wait.
+            try { whileWaiting?.Invoke(); }
+            catch { m.Dispose(); throw; }
             long left = Math.Max(0, budget - sw.ElapsedMilliseconds);
             try { held = m.WaitOne((int)(whileWaiting == null ? left : Math.Min(left, 250))); }
             catch (AbandonedMutexException) { held = true; }

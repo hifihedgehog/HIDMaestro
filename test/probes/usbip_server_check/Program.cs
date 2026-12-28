@@ -147,6 +147,7 @@ internal static partial class Program
         if (args.Contains("plugout"))
         {
             Plugout(ctx, server);
+            Replugs(ctx, server);
             HostControllerWaits();
             Console.WriteLine($"\n=== {s_total - s_failures}/{s_total} checks passed ===");
             return s_failures == 0 ? 0 : 1;
@@ -196,7 +197,7 @@ internal static partial class Program
         if (!args.Contains("teardown")) LongIsoUrbs(ctx, server);
         if (!args.Contains("teardown")) Arrivals(ctx, server);
         if (!args.Contains("teardown")) ReleaseOnExit();
-        if (!args.Contains("teardown")) { Plugout(ctx, server); HostControllerWaits(); StartupTask(); }
+        if (!args.Contains("teardown")) { Plugout(ctx, server); Replugs(ctx, server); HostControllerWaits(); StartupTask(); }
         Teardown(ctx, server);
         if (!args.Contains("teardown")) DisposeWakesPump(ctx);
 

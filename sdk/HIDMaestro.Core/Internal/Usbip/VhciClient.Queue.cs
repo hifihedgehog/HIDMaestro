@@ -22,6 +22,16 @@ internal static partial class VhciClient
     /// own. Null outside the probe.</summary>
     internal static Func<List<TcpRow>>? TcpTableForProbe;
 
+    /// <summary>The host controller's answers to an attach, a detach and a
+    /// lookup of one location of a loopback port: a vhci port, how many
+    /// imports it detached, and a vhci port or 0.</summary>
+    internal sealed record StandIn(Func<int, string, int> Attach, Func<int, string, int> Detach, Func<int, string, int> Find);
+
+    /// <summary>Set by usbip_server_check, which plays the host controller
+    /// over loopback, so a re-plug runs with no driver. Null outside the
+    /// probe.</summary>
+    internal static StandIn? HostControllerForProbe;
+
     /// <summary>The same for the listing of imports.</summary>
     internal static Func<List<(int Port, string BusId, string Service, string Host)>>? ImportsForProbe;
 
@@ -68,11 +78,18 @@ internal static partial class VhciClient
     /// listens is in the host controller's list, up to
     /// <see cref="DeadImportWaitMs"/>. The controller takes such an import
     /// off by itself once its connection has ended, and the attach comes
-    /// after that. <paramref name="own"/> is the port of the attach. Returns
-    /// whether the list was clear.</summary>
-    internal static bool WaitForDeadImports(int own)
+    /// after that. <paramref name="own"/> is the port of the attach, and
+    /// <paramref name="giveUp"/> ends the wait early. Returns whether the
+    /// list was clear.
+    ///
+    /// <para>The TCP table can leave out a live listener, as it does on the
+    /// ARM64 test PC, so a server it does not list is asked by a connect
+    /// (<see cref="UsbipBackend.SweepView.IsListening"/>) before its import
+    /// counts as dead.</para></summary>
+    internal static bool WaitForDeadImports(int own, Func<bool>? giveUp = null)
     {
         var sw = Stopwatch.StartNew();
+        UsbipBackend.SweepView? asked = null;
         while (true)
         {
             bool dead = false;
@@ -83,10 +100,11 @@ internal static partial class VhciClient
                 if (port == own || !UsbipBackend.IsOurPort(port)) continue;
                 table ??= TcpTable();
                 if (table == null) return true;
-                if (!table.Exists(t => t.State == TcpListen && t.LocalPort == port)) { dead = true; break; }
+                if (table.Exists(t => t.State == TcpListen && t.LocalPort == port)) continue;
+                if (!(asked ??= new()).IsListening(port)) { dead = true; break; }
             }
             if (!dead) return true;
-            if (sw.ElapsedMilliseconds >= TimeoutScale.Apply(DeadImportWaitMs)) return false;
+            if (sw.ElapsedMilliseconds >= TimeoutScale.Apply(DeadImportWaitMs) || giveUp?.Invoke() == true) return false;
             Thread.Sleep(5);
         }
     }
@@ -216,16 +234,17 @@ internal static partial class VhciClient
     internal const int ErrorNoInterface = 632;
 
     /// <summary>The exception for an attach the host controller refused,
-    /// also written to the diagnostic log. Error 632 is named: Windows
-    /// answers with it when a component does not offer the interface it was
-    /// asked for, and its number alone says nothing.</summary>
-    internal static Win32Exception AttachFailed(int error, string layout, string busid, string host, int port)
+    /// also written to the diagnostic log unless <paramref name="log"/> is
+    /// false. Error 632 is named: Windows answers with it when a component
+    /// does not offer the interface it was asked for, and its number alone
+    /// says nothing.</summary>
+    internal static Win32Exception AttachFailed(int error, string layout, string busid, string host, int port, bool log = true)
     {
         string text = $"usbip-win2 {layout} attach of {busid} at {host}:{port} failed" +
             (error == ErrorNoInterface
                 ? " with Windows error 632 (ERROR_NOINTERFACE): a Windows component did not offer an interface the attach asked for."
                 : $" with Windows error {error}.");
-        DeviceOrchestrator.LogDiag(text);
+        if (log) DeviceOrchestrator.LogDiag(text);
         return new Win32Exception(error, text);
     }
 

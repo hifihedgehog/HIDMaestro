@@ -211,6 +211,9 @@ internal static partial class Uninstaller
         // program can start during it. Its controllers must not go with
         // everything else, so the run stops before the devices.
         if (StartedSince(told) is { } late) return Stopped(before, told, late, clock);
+        // From the first plug-out to the end, a program that starts late
+        // plugs no USB/IP device in again.
+        using var eviction = Usbip.UsbipBackend.HoldEviction();
         Step(told, "devices", DeviceOrchestrator.RemoveEverythingForUninstall);
         Step(told, "phantom records again", () => PhantomPass("second"));
         Step(told, "interface registrations", () =>

@@ -3939,13 +3939,21 @@ internal static partial class DeviceOrchestrator
         // the read side. The walk below removes those same records and the
         // packages they are bound to, so it waits for both and holds the
         // next back until it is done.
+        IDisposable? eviction = null;
         OwnerSweep.CreateGate.EnterWriteLock();
         try
         {
             BeforeEverythingActs?.Invoke();
+            // The other programs leave their USB/IP devices off until the
+            // sweep has ended. Its end waits outside the gate.
+            eviction = Usbip.UsbipBackend.HoldEviction();
             RemoveEverythingGated(preserveInstall);
         }
-        finally { OwnerSweep.CreateGate.ExitWriteLock(); }
+        finally
+        {
+            OwnerSweep.CreateGate.ExitWriteLock();
+            eviction?.Dispose();
+        }
     }
 
     /// <summary>Called by <see cref="RemoveEverything"/> once it holds
