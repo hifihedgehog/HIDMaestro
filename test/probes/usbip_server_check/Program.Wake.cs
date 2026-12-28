@@ -1427,6 +1427,18 @@ internal static partial class Program
             return cmd.Seqnum;
         }
 
+        /// <summary>A control read of up to <paramref name="length"/>
+        /// bytes.</summary>
+        public uint ControlIn(byte bmRequestType, byte bRequest, ushort wValue, ushort wIndex, ushort length)
+        {
+            uint seq = NextSeq();
+            _in[seq] = true;
+            var cmd = Command(seq, 0, true, length);
+            cmd.Setup = bmRequestType | ((ulong)bRequest << 8) | ((ulong)wValue << 16) | ((ulong)wIndex << 32) | ((ulong)length << 48);
+            Device.HandleSubmit(cmd, ReadOnlySpan<byte>.Empty, ReadOnlySpan<(uint, uint)>.Empty);
+            return seq;
+        }
+
         /// <summary>An isochronous OUT transfer of <paramref name="packets"/>
         /// packets of <paramref name="packetBytes"/> bytes of silence.</summary>
         public uint SubmitIsoOut(byte endpoint, int packets, int packetBytes)

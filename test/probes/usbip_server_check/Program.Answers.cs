@@ -217,23 +217,32 @@ internal static partial class Program
     /// at a time, until a read gets nothing. <paramref name="ours"/>: a
     /// plug-out of HIDMaestro's ends it. <paramref name="reset"/>: the host
     /// resets the port before it reads, as an enumeration does.
-    /// <paramref name="leds"/>: the keyboard's LED report, which the host
-    /// sends 60 ms after the first read, <paramref name="beforeLeds"/> right
-    /// before it, and nothing may come earlier. FirstMs is the time to the
-    /// first report from the LED report, or without one from the first
-    /// read.</summary>
+    /// The rest is <see cref="ReadOn"/>'s.</summary>
     static (List<string> Got, double FirstMs) NextImport(HandoffRig rig, byte[]? leds = null, bool ours = false, bool reset = false,
-        Action? meanwhile = null, Action? beforeLeds = null, bool nothing = false)
+        Action? meanwhile = null, Action? written = null)
     {
         if (ours) typeof(UsbipServer.Connection).GetField("_plugoutAsked", Private)!.SetValue(rig.Connection, true);
         rig.Device.DetachConnection(rig.Connection);
         meanwhile?.Invoke();
         if (!rig.Device.TryClaimConnection(rig.Connection)) throw new InvalidOperationException("the device refused the new import");
-        if (reset)
-        {
-            rig.ControlOut(0x23, 0x03, 4, 0, Array.Empty<byte>());
-            rig.Next();
-        }
+        if (reset) ResetPort(rig);
+        return ReadOn(rig, leds, written);
+    }
+
+    static void ResetPort(HandoffRig rig)
+    {
+        rig.ControlOut(0x23, 0x03, 4, 0, Array.Empty<byte>());
+        rig.Next();
+    }
+
+    /// <summary>What the host reads from here on, one read at a time, until a
+    /// read gets nothing. The program writes <paramref name="written"/> right
+    /// after the first read. <paramref name="leds"/>: the keyboard's LED
+    /// report, which the host sends 60 ms later, and nothing may come before
+    /// it. FirstMs is the time to the first report from the LED report, or
+    /// without one from the first read.</summary>
+    static (List<string> Got, double FirstMs) ReadOn(HandoffRig rig, byte[]? leds = null, Action? written = null)
+    {
         var got = new List<string>();
         double firstMs = 0;
         long from = Stopwatch.GetTimestamp();
@@ -249,15 +258,15 @@ internal static partial class Program
             rig.SubmitIn(rig.PrimaryIn, 64);
             return true;
         }
+        written?.Invoke();
         if (leds != null)
         {
             if (Take(60)) got.Add("before the LED report");
-            beforeLeds?.Invoke();
             from = Stopwatch.GetTimestamp();
             control = rig.NextSeq() + 1;
             rig.ControlOut(0x21, 0x09, (ushort)(0x0200 | (leds.Length > 1 ? leds[0] : 0)), rig.Device.Descriptors.HidInterfaceNumber, leds);
         }
-        while (got.Count < 16 && Take(got.Count > 0 || leds != null || nothing ? 200 : 2000)) { }
+        while (got.Count < 16 && Take(got.Count > 0 || leds != null ? 200 : 2000)) { }
         return (got, firstMs);
     }
 
@@ -266,9 +275,11 @@ internal static partial class Program
     /// <summary>Windows keeps a key down whose keyboard went away, and lifts
     /// it when a keyboard reports it down and then up. So after a connection
     /// that ended while the host had a key down, or may have had, the next
-    /// import reads that report before the ones written since. It reads
-    /// nothing again after an end with every key up, and nothing after a
-    /// plug-out of HIDMaestro's.</summary>
+    /// import reads that report before the ones written since, and so do the
+    /// reads after a port reset. On a keyboard with LEDs everything waits
+    /// after such an end until Windows sends the LED state. Nothing is read
+    /// again after an end with every key up, and nothing after a plug-out of
+    /// HIDMaestro's.</summary>
     static void KeysAfterAnEnd()
     {
         int index = HandoffIndex + 48;
@@ -300,6 +311,12 @@ internal static partial class Program
             rig.Report(report);
             if (!rig.WaitTaken()) throw new InvalidOperationException("the input pump did not take a report");
         }
+        // The LED state of a keyboard without report IDs.
+        void Leds(HandoffRig rig)
+        {
+            rig.ControlOut(0x21, 0x09, 0x0200, rig.Device.Descriptors.HidInterfaceNumber, leds);
+            rig.Next();
+        }
         static string Hex(params byte[][] reports) => reports.Length == 0 ? "nothing" : string.Join(", ", reports.Select(r => Convert.ToHexString(r)));
         // after: the least FirstMs.
         static void Expect(string what, (List<string> Got, double FirstMs) next, int after, params byte[][] want) =>
@@ -325,10 +342,55 @@ internal static partial class Program
                 Write(rig, up);
                 for (int i = 0; i < 20; i++) Write(rig, move);
             });
-            string moved = Convert.ToHexString(move);
             Check("the same with 20 movements of the same device's mouse behind the release",
-                  got.Count > 2 && got[0] == Convert.ToHexString(k) && got[^1] == Convert.ToHexString(up) && got.Skip(1).SkipLast(1).All(r => r == moved),
+                  got.SequenceEqual(new[] { k, up }.Concat(Enumerable.Repeat(move, 7)).Select(r => Convert.ToHexString(r))),
                   $"read {string.Join(", ", got)}");
+        });
+        On(WithMouse, (rig, pack, k, m, up) =>
+        {
+            Take(rig, k);
+            uint extra = 0;
+            bool sent = true;
+            byte[] move = pack.PackMouse(new HMMouseState { X = 5, Y = 5 }, ref extra, ref sent, new KeyboardMouseBuffers())[0].ToArray();
+            Write(rig, up);
+            for (int i = 0; i < 20; i++) Write(rig, move);
+            var (got, _) = ReadOn(rig);
+            Check("a key's release stays in a full queue while 20 movements of the same device's mouse pass through it",
+                  got.SequenceEqual(new[] { up }.Concat(Enumerable.Repeat(move, 7)).Select(r => Convert.ToHexString(r))),
+                  $"read {string.Join(", ", got)}");
+        });
+        foreach (bool reset in new[] { true, false })
+            On(One, (rig, _, k, m, up) =>
+            {
+                Take(rig, k);
+                Write(rig, up);
+                if (reset) ResetPort(rig);
+                // HID class starts the device again.
+                rig.ControlIn(0x81, 0x06, 0x2200, rig.Device.Descriptors.HidInterfaceNumber, 4096);
+                rig.Next();
+                Expect($"a key whose release waited when HID class started the device again{(reset ? " after a port reset" : "")} goes down and up once Windows has sent the LED state",
+                       ReadOn(rig, leds), 0, k, up);
+            });
+        On(One, (rig, _, k, m, up) =>
+        {
+            Take(rig, k);
+            rig.SubmitIn(rig.PrimaryIn, 64);
+            rig.ControlIn(0x81, 0x06, 0x2200, rig.Device.Descriptors.HidInterfaceNumber, 4096);
+            rig.Next();
+            rig.Report(up);
+            var next = rig.NextWithin(Hang);
+            Check("a read of the report descriptor while a read is parked holds back no report",
+                  next.Data != null && next.Data.SequenceEqual(up), $"read {next}");
+        });
+        On(One, (rig, _, k, m, up) =>
+        {
+            Leds(rig);
+            Take(rig, k);
+            Write(rig, up);
+            ResetPort(rig);
+            var next = ReadOn(rig);
+            Expect("a key whose release waited at a port reset goes up at the next reads when HID class goes on, with no wait",
+                   next with { FirstMs = next.FirstMs < 200 ? 1 : 0 }, 1, k, up);
         });
         On(One, (rig, _, k, m, up) =>
         {
@@ -369,21 +431,29 @@ internal static partial class Program
             Take(rig, k);
             Take(rig, up);
             rig.SubmitIn(rig.PrimaryIn, 64);
-            var next = NextImport(rig, meanwhile: () => { Write(rig, m); Write(rig, up); });
-            Expect("an import with every key up at the end before it and at its first read reads the reports written since alone, at once", next with { FirstMs = next.FirstMs < 200 ? 1 : 0 }, 1, m, up);
+            Expect("a key pressed and let go while the keyboard is away goes down and up on the next import, once Windows has sent the LED state",
+                   NextImport(rig, leds, meanwhile: () => { Write(rig, m); Write(rig, up); }), 0, m, up);
+        });
+        On(One, (rig, _, k, m, up) =>
+        {
+            Take(rig, k);
+            Take(rig, up);
+            rig.SubmitIn(rig.PrimaryIn, 64);
+            Expect("a key pressed after the next import's first read waits for the LED state too",
+                   NextImport(rig, leds, reset: true, written: () => Write(rig, m)), 0, m);
         });
         On(One, (rig, _, k, m, up) =>
         {
             Take(rig, k);
             rig.SubmitIn(rig.PrimaryIn, 64);
-            Expect("an import after a plug-out of HIDMaestro's reads nothing again", NextImport(rig, ours: true, nothing: true), 0);
+            Expect("an import after a plug-out of HIDMaestro's reads nothing again", NextImport(rig, leds, ours: true, reset: true), 0);
         });
         On(WithMouse, (rig, pack, k, m, up) =>
         {
             // Play/Pause.
             Take(rig, pack.PackConsumer(new ushort[] { 0xCD }, new KeyboardMouseBuffers()).ToArray());
             rig.SubmitIn(rig.PrimaryIn, 64);
-            Expect("a media key held as the connection ended is not pressed again", NextImport(rig, nothing: true), 0);
+            Expect("a media key held as the connection ended is not pressed again", NextImport(rig, leds), 0);
         });
         On(One, (rig, _, k, m, up) =>
         {
@@ -401,8 +471,7 @@ internal static partial class Program
             rig.Device.DetachConnection(rig.Connection);
             Write(rig, k);
             rig.Device.TryClaimConnection(rig.Connection);
-            rig.ControlOut(0x21, 0x09, 0x0200, rig.Device.Descriptors.HidInterfaceNumber, leds);
-            rig.Next();
+            Leds(rig);
             rig.SubmitIn(rig.PrimaryIn, 64);
             var first = rig.NextWithin(UsbipEmulatedDevice.LedWaitMs / 2);
             Check("a key pressed while the keyboard is away goes to the first read when the LED state came before it",
@@ -413,7 +482,7 @@ internal static partial class Program
             Take(rig, k);
             rig.SubmitIn(rig.PrimaryIn, 64);
             Expect("reports written while the import waits for Windows follow in order",
-                   NextImport(rig, leds, beforeLeds: () => { Write(rig, up); Write(rig, m); Write(rig, up); }), 0, k, up, m, up);
+                   NextImport(rig, leds, written: () => { Write(rig, up); Write(rig, m); Write(rig, up); }), 0, k, up, m, up);
         });
         On(One, (rig, _, k, m, up) =>
         {
@@ -453,7 +522,7 @@ internal static partial class Program
             return pack.PackMouse(new HMMouseState { Buttons = buttons, X = x, Y = y }, ref extra, ref sent, b)[0].ToArray();
         }
         byte[] down = Move(HMMouseButtons.Left, 25, -7), up = Move(HMMouseButtons.None, 3, 4);
-        using var rig = new HandoffRig(mouse, HandoffIndex + 62);
+        using var rig = new HandoffRig(mouse, HandoffIndex + 70);
         rig.SubmitIn(rig.PrimaryIn, down.Length);
         rig.Report(down);
         var first = rig.NextWithin(Hang);
@@ -462,6 +531,11 @@ internal static partial class Program
         var second = rig.NextWithin(Hang);
         var (got, ms) = NextImport(rig);
         string still = Convert.ToHexString(Move(HMMouseButtons.Left, 0, 0)), rest = Convert.ToHexString(Move(HMMouseButtons.None, 0, 0));
+        // Every button is up now, and the host has read that.
+        var free = NextImport(rig, reset: true, written: () => rig.Report(up));
+        Check("a mouse with every button up at the end and at the next import's first read moves at once",
+              free.Got.SequenceEqual(new[] { Convert.ToHexString(up) }) && free.FirstMs < 200,
+              $"read {(free.Got.Count == 0 ? "nothing" : string.Join(", ", free.Got))} after {free.FirstMs:F0} ms");
         Check("a mouse button whose release was on its way when the connection ended goes down and up on the next import, half a second after its first read and with no movement",
               first.Data != null && first.Data.SequenceEqual(down) && second.Data != null && second.Data.SequenceEqual(up) && got.SequenceEqual(new[] { still, rest }) && ms >= 450,
               $"first {first}, then {second}, next import read {(got.Count == 0 ? "nothing" : string.Join(", ", got))} after {ms:F0} ms");
