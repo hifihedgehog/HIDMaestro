@@ -247,7 +247,10 @@ internal static class DropHeld
             var script = new StringBuilder("@chcp 65001 >nul\r\n");
             foreach (System.Collections.DictionaryEntry v in Environment.GetEnvironmentVariables())
                 if (((string)v.Key).StartsWith("HIDMAESTRO_", StringComparison.OrdinalIgnoreCase)) script.Append($"@set \"{v.Key}={v.Value}\"\r\n");
-            script.Append($"@{run} {arguments} > \"%~dp0out.txt\" 2>&1\r\n@>\"%~dp0exit.txt\" echo %errorlevel%\r\n");
+            // The battery knows its own processes by their parent, which is
+            // Task Scheduler here, and this one by its last argument
+            // (test\regression\HMForeign.cs).
+            script.Append($"@{run} {arguments} --for {Environment.ProcessId} > \"%~dp0out.txt\" 2>&1\r\n@>\"%~dp0exit.txt\" echo %errorlevel%\r\n");
             File.WriteAllText(Path.Combine(dir, "run.cmd"), script.ToString(), new UTF8Encoding(false));
             // conhost --headless gives the program a console with no window.
             File.WriteAllText(Path.Combine(dir, "task.xml"), $"""

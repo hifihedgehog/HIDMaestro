@@ -24,7 +24,10 @@
 // LIST_MODULES_ALL, GetModuleBaseNameW). The battery's own process tree
 // (its probes, the test app and the peers they start) is left out: a
 // process belongs to it when its parent does and it was created after that
-// parent, so a reused process ID never joins it. So are the programs
+// parent, so a reused process ID never joins it. A probe that starts itself
+// again in the session of the user at the console does it through a
+// scheduled task, so that process has another parent. Its command line ends
+// with the process it was started for, "--for 1234". So are the programs
 // Windows ships in its own directory, which never load HIDMaestro, except
 // the PowerShell hosts, whose scripts can: reading every process's modules
 // takes about a second on the devbox with 362 processes, and the image
@@ -36,6 +39,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 public static class HMForeign
@@ -76,6 +80,9 @@ public static class HMForeign
     static extern int GetModuleFileNameExW(IntPtr process, IntPtr module, StringBuilder name, int size);
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, StringBuilder name, ref int size);
+
+    [DllImport("ntdll.dll")]
+    static extern int NtQueryInformationProcess(IntPtr process, int infoClass, IntPtr buffer, int length, out int needed);
 
     const uint TH32CS_SNAPPROCESS = 0x2;
     const uint PROCESS_QUERY_INFORMATION = 0x0400, PROCESS_VM_READ = 0x0010, PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
@@ -225,6 +232,32 @@ public static class HMForeign
         finally { CloseHandle(h); }
     }
 
+    /// <summary>Whether the process's command line ends with "--for" and
+    /// the ID of one of <paramref name="own"/>: a probe's second process,
+    /// which a scheduled task started for it.</summary>
+    static bool StartedFor(uint pid, HashSet<uint> own)
+    {
+        IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (h == IntPtr.Zero) return false;
+        const int Size = 70000;
+        IntPtr buffer = Marshal.AllocHGlobal(Size);
+        try
+        {
+            // ProcessCommandLineInformation: a UNICODE_STRING, then its text.
+            int needed;
+            if (NtQueryInformationProcess(h, 60, buffer, Size, out needed) != 0) return false;
+            string line = Marshal.PtrToStringUni(Marshal.ReadIntPtr(buffer, IntPtr.Size), (ushort)Marshal.ReadInt16(buffer) / 2);
+            Match m = Regex.Match(line, @" --for (\d+)\s*$");
+            uint starter;
+            return m.Success && uint.TryParse(m.Groups[1].Value, out starter) && own.Contains(starter);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+            CloseHandle(h);
+        }
+    }
+
     static bool HasModule(uint pid)
     {
         return ModulePath(pid) != null;
@@ -353,7 +386,14 @@ public static class HMForeign
                 if (records.TryGetValue(e.Pid, out start))
                 {
                     long c = Created(e.Pid);
-                    if (c > 0 && Math.Abs(c - start) < TimeSpan.TicksPerSecond) { found = e.Name + " (" + e.Pid + ")"; continue; }
+                    if (c > 0 && Math.Abs(c - start) < TimeSpan.TicksPerSecond)
+                    {
+                        // One of the battery's stays so, and Orphans names it
+                        // when the probe leaves it running.
+                        if (StartedFor(e.Pid, tree)) s_own[e.Pid] = c;
+                        else found = e.Name + " (" + e.Pid + ")";
+                        continue;
+                    }
                 }
                 Read r;
                 bool known = s_without.TryGetValue(e.Pid, out r) && r.Name == e.Name && r.Parent == e.Parent;

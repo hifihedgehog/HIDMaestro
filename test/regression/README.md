@@ -82,7 +82,10 @@ a verdict and runs again once it has gone. `HMForeign.cs` finds them: a
 process outside the battery's own process tree with `HIDMaestro.Core.dll`
 loaded. A process the battery started stays its own after its parent
 exits, so one a crashed probe leaves running fails the scenario that left
-it and is stopped, instead of holding the battery back.
+it and is stopped, instead of holding the battery back. A probe that starts
+itself again in the session of the user at the console does it through a
+scheduled task, so it adds `--for <its process ID>` to that command line, and
+the battery takes the second process for its own.
 
 Xbox Game Bar is the other exception. Where a controller's Xbox button
 opens it for the user signed in at the console, the scenarios' presses of
