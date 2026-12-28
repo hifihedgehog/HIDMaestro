@@ -9,7 +9,8 @@
 // IOCTL_UMDF_HID_GET_FEATURE, _SET_FEATURE, _SET_OUTPUT_REPORT,
 // _GET_INPUT_REPORT and IOCTL_HID_WRITE_REPORT cases), worked out by hand
 // here from that code, with a STALL where the driver fails the request.
-// Then the candidate report IDs against driver.c BuildPidCandidates on
+// Then the SideWinder's own descriptor and effect numbers, over the same
+// wire, the candidate report IDs against driver.c BuildPidCandidates on
 // descriptors made for each of its rules, the input report 0x14 of a device
 // without the PID page and of one with it for rumble alone, which is that
 // device's own, and the SideWinder's PID State input report 2, in its
@@ -47,6 +48,9 @@ internal static class Offline
         {
             ctx.LoadDefaultProfiles();
             Served(ctx);
+            SideWinderDescriptor(ctx);
+            SideWinderEffects(ctx);
+            NoPoolDeclared();
             Wire();
             OwnReport14("without the PID page", ctx.GetProfile("thrustmaster-t300rs-ps3")!.Inner, Index + 3, servesPid: false);
             OwnReport14("with the PID page for rumble alone", RumblePad(), Index + 8, servesPid: true);
@@ -73,6 +77,216 @@ internal static class Offline
         using (var d = new UsbipEmulatedDevice(sidewinder, Index))
             Check("a derived device (sidewinder-force-feedback-2) serves it", d.ServesPid && d.Derived);
         SharedMemoryIO.DestroyController(Index);
+    }
+
+    // ── The SideWinder's descriptor ─────────────────────────────────────
+
+    /// <summary>The short items of a report descriptor: the item's place,
+    /// its prefix without the size bits, and its data.</summary>
+    static IEnumerable<(int At, int Tag, byte[] Data)> Items(byte[] d)
+    {
+        for (int i = 0; i < d.Length;)
+        {
+            int size = (d[i] & 3) == 3 ? 4 : d[i] & 3;
+            yield return (i, d[i] & 0xFC, d[(i + 1)..(i + 1 + size)]);
+            i += 1 + size;
+        }
+    }
+
+    static int Signed(byte[] v) => v.Length switch
+    {
+        1 => (sbyte)v[0],
+        2 => BinaryPrimitives.ReadInt16LittleEndian(v),
+        4 => BinaryPrimitives.ReadInt32LittleEndian(v),
+        _ => 0,
+    };
+
+    /// <summary>What the profile declares against the real device. The six
+    /// lists and their ranges are those of the 1343 bytes a real 045E:001B
+    /// serves (LinusU/rust-crimson-skies at e8ac7c8e,
+    /// crates/cs_app/src/input/hid/testdata/sidewinder_ff2.hex, the items at
+    /// 279, 965, 1032, 1175, 1249 and 1272). Its report lengths come from
+    /// the same bytes.</summary>
+    static void SideWinderDescriptor(HMContext ctx)
+    {
+        Console.WriteLine("\n-- The SideWinder's descriptor --");
+        var profile = ctx.GetProfile("sidewinder-force-feedback-2")!.Inner;
+        byte[] d = profile.GetDescriptorBytes()!;
+        byte[] native = Convert.FromHexString(profile.NativeDescriptor!);
+        Check("descriptor and nativeDescriptor are 1361 bytes each", d.Length == 1361 && native.Length == 1361, $"{d.Length} and {native.Length}");
+
+        // The descriptor is the device's own with 0x10 added to the ID of
+        // each output and feature report.
+        var differ = new List<int>();
+        for (int i = 0; i < Math.Min(d.Length, native.Length); i++) if (d[i] != native[i]) differ.Add(i);
+        var ids = new HashSet<int>();
+        foreach (var (at, tag, _) in Items(native)) if (tag == 0x84) ids.Add(at + 1);
+        Check("they differ in 16 report IDs, each 0x10 higher in the descriptor, and in nothing else",
+              differ.Count == 16 && differ.TrueForAll(i => ids.Contains(i) && d[i] == native[i] + 0x10), $"{differ.Count} bytes differ");
+
+        var rids = PidReportIdExtractor.Extract(d);
+        Check("it declares PID Pool on 0x13", rids.DeclaresPool && rids.PoolReportId == 0x13, rids.ToString());
+        Check("it declares PID Block Load on 0x12, with effect numbers up to 40",
+              rids.DeclaresBlockLoad && rids.BlockLoadReportId == 0x12 && rids.BlockLoadIndexMax == 40, $"up to {rids.BlockLoadIndexMax}");
+        var own = PidReportIdExtractor.Extract(native);
+        Check("the device's own copy declares them on 0x03 and 0x02",
+              own.DeclaresPool && own.PoolReportId == 0x03 && own.DeclaresBlockLoad && own.BlockLoadReportId == 0x02, own.ToString());
+
+        const string Lists = "26x12:1..12 79x3:1..3 97x6:1..6 26x12:1..12 8Cx3:1..3 ACx1:0..65535";
+        foreach (var (name, bytes) in new[] { ("descriptor", d), ("nativeDescriptor", native) })
+        {
+            string got = ListRanges(bytes);
+            Check($"{name}: each list has the device's range", got == Lists, got);
+        }
+
+        var lengths = new List<string>();
+        foreach (var r in HidReportMap.Parse(d).Reports) lengths.Add($"{r.Kind.ToString()[0]}{r.ReportId:X2}:{r.FrameBytes}");
+        lengths.Sort(StringComparer.Ordinal);
+        const string Lengths = "F11:4 F12:5 F13:5 I01:13 I02:3 O11:16 O12:8 O13:9 O14:7 O15:4 O16:4 O17:16 O18:3 O1A:4 O1B:2 O1C:2 O1D:2 O1E:5";
+        Check("each report has the device's length, input report 1 its 13 bytes", string.Join(" ", lengths) == Lengths, string.Join(" ", lengths));
+    }
+
+    /// <summary>Each array item that carries data: its first usage, the
+    /// count of its usages and its logical range.</summary>
+    static string ListRanges(byte[] descriptor)
+    {
+        var lists = new List<string>();
+        var usages = new List<int>();
+        int min = 0, max = 0;
+        foreach (var (_, tag, data) in Items(descriptor))
+        {
+            if (tag == 0x14) min = Signed(data);
+            else if (tag == 0x24) max = Signed(data);
+            else if (tag == 0x08) usages.Add(data[0]);
+            else if (tag is 0x80 or 0x90 or 0xB0)
+            {
+                if ((data[0] & 0x03) == 0) lists.Add($"{usages[0]:X2}x{usages.Count}:{min}..{max}");
+                usages.Clear();
+            }
+            else if (tag is 0xA0 or 0xC0) usages.Clear();
+        }
+        return string.Join(" ", lists);
+    }
+
+    /// <summary>The numbers a game's effects get from the SideWinder, with
+    /// no PublishPid* call of the program: Windows sets Create New Effect,
+    /// reads Block Load, and sends every later report with WriteFile, which
+    /// HidUsb puts on the interrupt OUT endpoint. The descriptor's effect
+    /// numbers end at 40, and that one is the answer to a full pool, so the
+    /// pool holds 39.</summary>
+    static void SideWinderEffects(HMContext ctx)
+    {
+        Console.WriteLine("\n-- The SideWinder numbers a game's effects --");
+        const int index = Index + 9;
+        UsbipServer.AdmitImportsFromThisProcess = true;
+        var profile = ctx.GetProfile("sidewinder-force-feedback-2")!.Inner;
+        var server = UsbipServer.GetOrStart();
+        var device = new UsbipEmulatedDevice(profile, index);
+        server.Register(device);
+        try
+        {
+            using var cl = new Client(server.Port, index);
+            cl.SendImport(device.BusId);
+            var op = cl.ReadExactly(8);
+            cl.ReadExactly(312);
+            byte outEp = 0;
+            foreach (var kv in device.Descriptors.Endpoints)
+                if (kv.Value.TransferType == 3 && !kv.Value.IsIn) outEp = kv.Value.Address;
+            Check("the import is accepted, and the device has an interrupt OUT endpoint",
+                  BinaryPrimitives.ReadUInt32BigEndian(op.AsSpan(4)) == 0 && outEp != 0, $"0x{outEp:X2}");
+            IntPtr view = SharedMemoryIO.EnsurePidStateMapping(index);
+            Client.Ret Create()
+            {
+                var set = cl.ControlOut(0x21, 0x09, 0x0311, 0, new byte[] { 0x11, 0x01, 0x00, 0x00 });
+                return set.Status == 0 ? cl.GetFeature(0x12, 5) : set;
+            }
+
+            var g = cl.GetFeature(0x13, 5);
+            Check("GET Pool from the start: RAM 32767, 39 effects, both flags", Hex(g) == "13FF7F2703", Ret(g));
+            g = Create();
+            Check("a new effect gets number 1, Success, RAM (32767 / 39) * 38", Hex(g) == "120101B07C", Ret(g));
+            g = cl.InterruptOut(outEp, new byte[] { 0x1B, 0x01 });
+            Check("Block Free on the interrupt OUT endpoint frees it", g.Status == 0 && Bitmap(view) == (0u, 0u), Show(view));
+
+            var wrong = new List<string>();
+            for (int n = 1; n <= 39; n++)
+            {
+                g = Create();
+                if (g.Status != 0 || g.Data.Length != 5 || g.Data[1] != n || g.Data[2] != 1) wrong.Add($"{n}: {Ret(g)}");
+            }
+            Check("39 effects get the numbers 1 to 39", wrong.Count == 0 && Bitmap(view).Count == 39, string.Join(", ", wrong));
+            g = Create();
+            Check("the next one finds the pool full: number 40, status 2", Hex(g) == "1228020000", Ret(g));
+            cl.InterruptOut(outEp, new byte[] { 0x1B, 0x28 });
+            Check("a Block Free of number 40 frees nothing", Bitmap(view).Count == 39, Show(view));
+            cl.InterruptOut(outEp, new byte[] { 0x1B, 0x11 });
+            g = Create();
+            Check("after a Block Free of number 17 the next effect gets 17", g.Status == 0 && g.Data[1] == 17 && g.Data[2] == 1, Ret(g));
+            cl.InterruptOut(outEp, new byte[] { 0x1C, 0x04 });
+            Check("Device Reset on the interrupt OUT endpoint frees them all", Bitmap(view) == (0u, 0u), Show(view));
+            g = Create();
+            Check("and the next effect gets number 1", Hex(g) == "120101B07C", Ret(g));
+        }
+        finally
+        {
+            server.Unregister(device);
+            device.Dispose();
+            SharedMemoryIO.DestroyController(index);
+        }
+    }
+
+    // ── A descriptor without Pool and Block Load ────────────────────────
+
+    /// <summary>A device whose descriptor names the PID page and declares
+    /// neither report has no PID section until the program publishes one,
+    /// and its reads fail as the driver's do.</summary>
+    static void NoPoolDeclared()
+    {
+        Console.WriteLine("\n-- A descriptor that declares neither Pool nor Block Load --");
+        const int index = Index + 10;
+        UsbipServer.AdmitImportsFromThisProcess = true;
+        var profile = RumblePad();
+        var server = UsbipServer.GetOrStart();
+        var device = new UsbipEmulatedDevice(profile, index);
+        server.Register(device);
+        try
+        {
+            using var cl = new Client(server.Port, index);
+            cl.SendImport(device.BusId);
+            var op = cl.ReadExactly(8);
+            cl.ReadExactly(312);
+            Check("the import is accepted", BinaryPrimitives.ReadUInt32BigEndian(op.AsSpan(4)) == 0);
+            // Before the program makes the section: the driver's
+            // EnsurePidStateMapping fails.
+            var g = cl.GetFeature(0x13, 5);
+            Check("no section: GET Pool stalls (driver: STATUS_NO_SUCH_DEVICE)", g.Status == -UsbipProtocol.EPipe, Ret(g));
+            Check("and counts as a refused Pool read", device.PidPoolRefusals == 1, $"{device.PidPoolRefusals}");
+            g = cl.GetFeature(0x12, 5);
+            Check("no section: GET Block Load stalls (driver: STATUS_NOT_SUPPORTED)", g.Status == -UsbipProtocol.EPipe, Ret(g));
+            Check("and is no refused Pool read", device.PidPoolRefusals == 1, $"{device.PidPoolRefusals}");
+            g = cl.GetFeature(0x11, 5);
+            Check("no section: GET Create New Effect succeeds with nothing written", g.Status == 0 && g.ActualLength == 0, Ret(g));
+            g = cl.ControlOut(0x21, 0x09, 0x0311, 0, new byte[] { 0x11, 0x01, 0x00, 0x00 });
+            Check("no section: SET Create New Effect is taken", g.Status == 0, Ret(g));
+
+            // The section as the controller makes it on the first PublishPid*
+            // call (HMController.EnsurePidStateViewLocked), PidEnabled 0.
+            IntPtr view = SharedMemoryIO.EnsurePidStateMapping(index, profile.GetDescriptorBytes());
+            uint seq = 0;
+            g = cl.GetFeature(0x13, 5);
+            Check("section, no Pool published: GET Pool stalls", g.Status == -UsbipProtocol.EPipe, Ret(g));
+            Check("the second refused Pool read", device.PidPoolRefusals == 2, $"{device.PidPoolRefusals}");
+            SharedMemoryIO.WritePidPool(view, ref seq, 0x0400, 2, deviceManagedPool: true, sharedParameterBlocks: false);
+            g = cl.GetFeature(0x13, 5);
+            Check("positive control: with a Pool published, GET Pool: 13 00 04 02 01", Hex(g) == "1300040201", Ret(g));
+            Check("and the refused reads stay at 2", device.PidPoolRefusals == 2, $"{device.PidPoolRefusals}");
+        }
+        finally
+        {
+            server.Unregister(device);
+            device.Dispose();
+            SharedMemoryIO.DestroyController(index);
+        }
     }
 
     // ── The wire ────────────────────────────────────────────────────────
@@ -103,30 +317,13 @@ internal static class Offline
                 if (kv.Value.TransferType == 3 && !kv.Value.IsIn) outEp = kv.Value.Address;
             Check("the derived device has an interrupt OUT endpoint", outEp != 0, $"0x{outEp:X2}");
 
-            // Before the program makes the section: the driver's
-            // EnsurePidStateMapping fails.
-            var g = cl.GetFeature(0x13, 5);
-            Check("no section: GET Pool stalls (driver: STATUS_NO_SUCH_DEVICE)", g.Status == -UsbipProtocol.EPipe, Ret(g));
-            Check("and counts as a refused Pool read", device.PidPoolRefusals == 1, $"{device.PidPoolRefusals}");
-            g = cl.GetFeature(0x12, 5);
-            Check("no section: GET Block Load stalls (driver: STATUS_NOT_SUPPORTED)", g.Status == -UsbipProtocol.EPipe, Ret(g));
-            Check("and is no refused Pool read", device.PidPoolRefusals == 1, $"{device.PidPoolRefusals}");
-            g = cl.GetFeature(0x11, 5);
-            Check("no section: GET Create New Effect succeeds with nothing written", g.Status == 0 && g.ActualLength == 0, Ret(g));
-            g = cl.ControlOut(0x21, 0x09, 0x0311, 0, new byte[] { 0x11, 0x01, 0x00, 0x00 });
-            Check("no section: SET Create New Effect is taken", g.Status == 0, Ret(g));
-
-            // The section as the controller makes it on the first PublishPid*
-            // call (HMController.EnsurePidStateViewLocked), PidEnabled 0.
+            // The device made the section with a pool of its own, the 40
+            // effects the block's reports number (SharedMemoryIO.PreparePidState).
             IntPtr view = SharedMemoryIO.EnsurePidStateMapping(Index);
             var rids = PidReportIdExtractor.Extract(profile.GetDescriptorBytes());
-            SharedMemoryIO.WritePidReportIds(view, rids.PoolReportId, rids.StateReportId, rids.BlockLoadReportId,
-                rids.CreateNewEffectReportId, rids.BlockFreeReportId, rids.DeviceControlReportId);
+            var g = cl.GetFeature(0x13, 5);
+            Check("GET Pool before any PublishPidPool: RAM 32767, 40 effects, both flags", Hex(g) == "13FF7F2803", Ret(g));
             uint seq = 0;
-            g = cl.GetFeature(0x13, 5);
-            Check("section, no Pool published: GET Pool stalls", g.Status == -UsbipProtocol.EPipe, Ret(g));
-            Check("the second refused Pool read", device.PidPoolRefusals == 2, $"{device.PidPoolRefusals}");
-
             SharedMemoryIO.WritePidPool(view, ref seq, 0x0400, 2, deviceManagedPool: true, sharedParameterBlocks: false);
             g = cl.GetFeature(0x13, 5);
             Check("GET Pool: 13 00 04 02 01", Hex(g) == "1300040201", Ret(g));
@@ -144,7 +341,7 @@ internal static class Offline
             Check("a second: EBI 2, Success, RAM 0", Hex(g) == "1202010000", Ret(g));
             cl.ControlOut(0x21, 0x09, 0x0311, 0, new byte[] { 0x11, 0x01, 0x00, 0x00 });
             g = cl.GetFeature(0x12, 5);
-            Check("a third past the two simultaneous effects: EBI 0, Full", Hex(g) == "1200020000", Ret(g));
+            Check("a third past the two simultaneous effects: EBI 3, the number past the last, Full", Hex(g) == "1203020000", Ret(g));
             Check("bitmap 0x3, count 2", Bitmap(view) == (3u, 2u), Show(view));
 
             // Create New Effect's ID on the output path is Set Effect, which
@@ -157,12 +354,14 @@ internal static class Offline
             cl.ControlOut(0x21, 0x09, 0x021B, 0, new byte[] { 0x1B, 0x01 });
             Check("a second free of EBI 1 changes nothing", Bitmap(view) == (2u, 1u), Show(view));
 
-            // WriteFile is IOCTL_HID_WRITE_REPORT, which the driver publishes
-            // without the PID block, and HidUsb sends it on the OUT endpoint.
+            // WriteFile is IOCTL_HID_WRITE_REPORT, on which the driver acts as
+            // on HidD_SetOutputReport, and HidUsb sends it on the OUT endpoint.
             g = cl.InterruptOut(outEp, new byte[] { 0x1B, 0x02 });
-            Check("interrupt OUT Block Free, EBI 2 (WriteFile), frees nothing", g.Status == 0 && Bitmap(view) == (2u, 1u), Show(view));
-            g = cl.ControlOut(0x21, 0x09, 0x031B, 0, new byte[] { 0x1B, 0x02 });
-            Check("SET_REPORT(Feature Block Free, EBI 2) frees it", Bitmap(view) == (0u, 0u), Show(view));
+            Check("interrupt OUT Block Free, EBI 2 (WriteFile), frees it", g.Status == 0 && Bitmap(view) == (0u, 0u), Show(view));
+            cl.ControlOut(0x21, 0x09, 0x0311, 0, new byte[] { 0x11, 0x01, 0x00, 0x00 });
+            Check("a new effect takes EBI 1 again", Bitmap(view) == (1u, 1u), Show(view));
+            g = cl.ControlOut(0x21, 0x09, 0x031B, 0, new byte[] { 0x1B, 0x01 });
+            Check("SET_REPORT(Feature Block Free, EBI 1) frees it", Bitmap(view) == (0u, 0u), Show(view));
 
             // Requests HID class never sends, answered as the driver answers
             // them: an empty SET_FEATURE is report 0 there, and a GET for no
@@ -190,7 +389,7 @@ internal static class Offline
             g = cl.GetFeature(0x15, 8);
             Check("GET on an ID no PID report arrives on stalls", g.Status == -UsbipProtocol.EPipe, Ret(g));
 
-            Check("Pool reads refused stay at 2 once a Pool is published", device.PidPoolRefusals == 2, $"{device.PidPoolRefusals}");
+            Check("the device refused no Pool read", device.PidPoolRefusals == 0, $"{device.PidPoolRefusals}");
 
             // Both remake the section: the view above is gone after them.
             SeqLock(cl, rids);
@@ -376,8 +575,8 @@ internal static class Offline
     /// Safety Switch, Actuator Override Switch and Actuator Power from bit 0
     /// of the first byte, Effect Playing in bit 0 of the second and the
     /// effect block index above it. The published state in that layout,
-    /// zeros before a program publishes one, and the report the program sent
-    /// itself once it has.</summary>
+    /// power on and actuators enabled before a program publishes one, and the
+    /// report the program sent itself once it has.</summary>
     static void StateInput(HMContext ctx)
     {
         Console.WriteLine("\n-- GET_REPORT(Input) of the SideWinder's PID State report --");
@@ -398,11 +597,8 @@ internal static class Offline
                 if (kv.Value.TransferType == 3 && kv.Value.IsIn) inEp = kv.Value.Address;
 
             var g = cl.ControlIn(0xA1, 0x01, 0x0102, 0, 8);
-            Check("no section: its ID and zeros at the declared three bytes", Hex(g) == "020000", Ret(g));
+            Check("before the program publishes one, actuators enabled and powered: 02 12 00", Hex(g) == "021200", Ret(g));
             IntPtr view = SharedMemoryIO.EnsurePidStateMapping(index);
-            var rids = PidReportIdExtractor.Extract(profile.GetDescriptorBytes());
-            SharedMemoryIO.WritePidReportIds(view, rids.PoolReportId, rids.StateReportId, rids.BlockLoadReportId,
-                rids.CreateNewEffectReportId, rids.BlockFreeReportId, rids.DeviceControlReportId);
             uint pidSeq = 0;
             void Publish(byte block, PidStateFlags flags) => SharedMemoryIO.WritePidState(view, ref pidSeq, block, (byte)flags);
             Publish(5, PidStateFlags.DeviceIsPaused | PidStateFlags.ActuatorsEnabled | PidStateFlags.ActuatorPower);

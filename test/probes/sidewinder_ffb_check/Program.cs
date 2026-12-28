@@ -1,36 +1,25 @@
-﻿// SideWinder FF2 PID FFB end-to-end check (v1.3.12).
+﻿// SideWinder Force Feedback 2: DirectInput force feedback end to end.
 //
-// Microsoft SideWinder Force Feedback 2 native firmware used non-canonical
-// PID Report IDs (Create New Effect 0x01, Set Effect Output 0x01, …, Set
-// Custom Force Output 0x0E). Two layered consequences for HIDMaestro:
-//   1. pid.dll's CreateEffect AVs on TLCs with multiple Feature reports.
-//      The native descriptor declared three (Create New Effect, Block
-//      Load, Pool); real Microsoft hardware survives via a different
-//      dinput path, but HIDMaestro's UMDF2 emulation routes through
-//      pid.dll. v1.3.11 stripped Block Load and Pool to fix the AV.
-//   2. HMController.OutputReceived passes the wire RID through verbatim;
-//      consumers (PadForge etc.) keyed on canonical RIDs (Set Effect 0x11
-//      etc.) couldn't decode the SideWinder's 0x01-0x0E range. v1.3.12
-//      renumbered every FFB Output + Feature RID to canonical so the
-//      shipping descriptor's PID layout matches AddPidFfbBlock structurally.
+// The real stick numbers its force feedback reports 0x01 to 0x0E: Set Effect
+// and Create New Effect are 0x01, PID Block Load is feature report 0x02 and
+// PID Pool feature report 0x03. The profile's nativeDescriptor keeps those
+// IDs. Its descriptor adds 0x10 to each, so a program decodes the IDs of
+// HidDescriptorBuilder.AddPidFfbBlock on this stick too, and declares
+// everything else as the stick does. Both are 1361 bytes.
 //
-// Original 1355-byte capture preserved verbatim in the profile JSON's
-// nativeDescriptor field per the record-keeping rule. Shipping descriptor
-// is 1221 bytes with all FFB RIDs in the canonical 0x11-0x1E range.
-//
-// This probe loads the embedded SideWinder profile, creates a real
-// virtual, publishes Pool, and runs the SetFeature(Create New Effect) +
-// GetCurrentPidBlockLoad handshake to confirm the SDK allocates an EBI
-// for CreateEffect via canonical RID 0x11. Combined with the manual
-// FfbTest verification (Device.CreateEffect → SUCCESS for ConstantForce
-// + Sine), this covers the dinput-pid.dll-driver-SDK round trip.
+// Windows sets Create New Effect and reads the effect's number from Block
+// Load, and then writes that number into every report of the effect. This
+// probe loads the embedded profile, creates a real virtual controller,
+// publishes a Pool, sets Create New Effect and reads Block Load and Pool
+// through hid.dll as DirectInput does, and frees the effect.
 //
 // The checks run on the controller's backend, UMDF2 or USB/IP, and expect
 // the same allocation and free on both: on USB/IP the device plays the
 // driver's PID block (UsbipEmulatedDevice.Pid.cs).
 //
-// "offline" runs Offline.cs instead: a USB/IP device's PID block over the
-// USB/IP wire, with no kernel and no device.
+// "offline" runs Offline.cs instead: the profile's descriptor against the
+// real stick's, and a USB/IP device's PID block over the USB/IP wire, with
+// no kernel and no device.
 //
 // Requires admin (driver install + virtual creation). Exit 0 on PASS, 1 on FAIL.
 
@@ -64,28 +53,19 @@ internal static class Program
         Check("SideWinder profile loaded from embedded catalog", profile != null);
         if (profile == null) return 1;
 
-        // Verify the descriptor is the v1.3.12 shipping shape: 1221 bytes,
-        // Block Load + Pool Feature collections stripped, all FFB RIDs
-        // canonical (Set Effect / Effect Operation / Block Free / Device
-        // Control / Create New Effect 0x11-0x1E).
         var desc = profile.GetDescriptorBytes();
-        Check("Descriptor is the v1.3.12 shipping shape (~1221 bytes, fully canonical FFB RIDs)",
-              desc != null && desc.Length > 1100 && desc.Length < 1300,
+        Check("Descriptor is 1361 bytes", desc != null && desc.Length == 1361,
               desc == null ? "(null)" : $"{desc.Length} bytes");
 
-        // PidReportIdExtractor on the shipping descriptor: every PID RID is
-        // canonical now. Pool/BlockLoad fall back to defaults because their
-        // Feature collections are stripped (the SDK serves those bytes via
-        // shared-memory state at canonical RIDs). Set Effect / Block Free /
-        // Device Control / Create New Effect are at canonical 0x11/0x1B/
-        // 0x1C/0x11 directly in the descriptor.
+        // Every report ID a PID report has is the one AddPidFfbBlock gives
+        // it, and the descriptor declares Pool and Block Load itself.
         var rids = PidReportIdExtractor.Extract(desc);
         Console.WriteLine($"  Descriptor PID RIDs: {rids}");
         Check("Create New Effect RID = canonical 0x11", rids.CreateNewEffectReportId == 0x11,
               $"got 0x{rids.CreateNewEffectReportId:X2}");
-        Check("Pool RID = canonical 0x13", rids.PoolReportId == 0x13,
+        Check("Pool declared, on canonical 0x13", rids.DeclaresPool && rids.PoolReportId == 0x13,
               $"got 0x{rids.PoolReportId:X2}");
-        Check("Block Load RID = canonical 0x12", rids.BlockLoadReportId == 0x12,
+        Check("Block Load declared, on canonical 0x12", rids.DeclaresBlockLoad && rids.BlockLoadReportId == 0x12,
               $"got 0x{rids.BlockLoadReportId:X2}");
         Check("Block Free RID = canonical 0x1B", rids.BlockFreeReportId == 0x1B,
               $"got 0x{rids.BlockFreeReportId:X2}");
@@ -107,11 +87,8 @@ internal static class Program
         // Settle for HID interface to come fully online.
         Thread.Sleep(800);
 
-        // Trigger PID state-section creation (lazy) by reading once. This
-        // also fires HMController's RID-publish path so the driver's next
-        // IOCTL dispatches against the SideWinder's non-canonical IDs.
-        _ = ctrl.GetCurrentPidBlockLoad();
-
+        // The create made the PID state section, because the descriptor
+        // declares Pool and Block Load (SharedMemoryIO.PreparePidState).
         // Diagnostic: read the shared section directly and verify the RID
         // bytes landed at the offsets the driver reads.
         // The controller's section and serial carry its transport index,
@@ -146,10 +123,16 @@ internal static class Program
         Check("HID handle opened", hidOpen, $"serial {serial}");
         if (!hidOpen) return s_failures > 0 ? 1 : 0;
 
-        // SetFeature(CreateNewEffect at canonical RID 0x11): driver must
-        // allocate EBI synchronously, identical to AddPidFfbBlock-built
-        // profiles. Payload: effectType (Constant Force = 0x01) +
-        // byteCount(LE) = 0.
+        // The Pool as the game's CreateEffect meets it: the RAM size, which
+        // stops at 32767, the four effects and both flags.
+        byte[]? pool = GetFeature(hid!, rids.PoolReportId);
+        Check($"HidD_GetFeature(0x{rids.PoolReportId:X2} Pool): 13 FF 7F 04 03",
+              pool != null && pool.AsSpan(0, 5).SequenceEqual(new byte[] { 0x13, 0xFF, 0x7F, kSimMax, 0x03 }),
+              pool == null ? $"Win32={Marshal.GetLastWin32Error()}" : Convert.ToHexString(pool));
+
+        // SetFeature(Create New Effect): the driver numbers the effect
+        // before the call returns. Payload: effect type (Constant Force =
+        // 0x01) + byte count (LE) = 0.
         bool sf = SendSetFeature(hid!, rids.CreateNewEffectReportId,
             new byte[] { 0x01, 0x00, 0x00 });
         Check($"HidD_SetFeature(0x{rids.CreateNewEffectReportId:X2} Create New Effect) accepted",
@@ -162,22 +145,12 @@ internal static class Program
                   bl.EffectBlockIndex == 1 && bl.LoadStatus == PidLoadStatus.Success);
         }
 
-        // The v1.3.11 stripped descriptor does NOT declare Pool/BlockLoad as
-        // Feature reports (they were removed to avoid pid.dll's multi-Feature
-        // CreateEffect AV). HidD_GetFeature(0x13) would fail with
-        // ERROR_INVALID_PARAMETER because HID class validates the report ID
-        // against preparsed data BEFORE the IRP reaches the driver.
-        //
-        // The pool/block-load values still travel through the SDK's
-        // PublishPidPool / GetCurrentPidBlockLoad API and the driver's
-        // shared-memory state path; pid.dll itself does not need to query
-        // them via wire (FfbTest with AddPidFfbBlock-built profiles is
-        // proof-positive). Verify the published Pool round-trips through
-        // the SDK API rather than via HID wire.
-        var blPublished = ctrl.GetCurrentPidBlockLoad();
-        Check($"Pool round-trip via SDK API: RAMPoolAvailable={blPublished.RAMPoolAvailable}",
-              blPublished.RAMPoolAvailable > 0,
-              $"got 0x{blPublished.RAMPoolAvailable:X4}");
+        // The number as Windows reads it for the game, with the RAM of the
+        // three effects still free: (32767 / 4) * 3 = 0x5FFD.
+        byte[]? load = GetFeature(hid!, rids.BlockLoadReportId);
+        Check($"HidD_GetFeature(0x{rids.BlockLoadReportId:X2} Block Load): 12 01 01 FD 5F",
+              load != null && load.AsSpan(0, 5).SequenceEqual(new byte[] { 0x12, 0x01, 0x01, 0xFD, 0x5F }),
+              load == null ? $"Win32={Marshal.GetLastWin32Error()}" : Convert.ToHexString(load));
 
         // Free EBI=1 via Block Free RID so we leave the device in a clean
         // state. Block Free is an output report in this descriptor, which
@@ -223,9 +196,32 @@ internal static class Program
         return h;
     }
 
+    /// <summary>One of the collection's report lengths, at its place in
+    /// HIDP_CAPS: 6 for output reports, 8 for feature reports.</summary>
+    static int ReportLength(SafeFileHandle h, int at)
+    {
+        int length = 0;
+        if (HidD_GetPreparsedData(h, out IntPtr pp))
+        {
+            var caps = new byte[64];
+            if (HidP_GetCaps(pp, caps) == 0x00110000) length = BitConverter.ToUInt16(caps, at);
+            HidD_FreePreparsedData(pp);
+        }
+        return length;
+    }
+
+    /// <summary>A feature report read into a buffer of the collection's
+    /// feature report length, or null when the read fails.</summary>
+    static byte[]? GetFeature(SafeFileHandle h, byte reportId)
+    {
+        byte[] buf = new byte[Math.Max(5, ReportLength(h, 8))];
+        buf[0] = reportId;
+        return HidD_GetFeature(h, buf, (uint)buf.Length) ? buf : null;
+    }
+
     static bool SendSetFeature(SafeFileHandle h, byte reportId, byte[] payload)
     {
-        byte[] buf = new byte[1 + payload.Length];
+        byte[] buf = new byte[Math.Max(1 + payload.Length, ReportLength(h, 8))];
         buf[0] = reportId;
         Buffer.BlockCopy(payload, 0, buf, 1, payload.Length);
         return HidD_SetFeature(h, buf, (uint)buf.Length);
@@ -235,14 +231,7 @@ internal static class Program
     /// report length, which HID class takes for HidD_SetOutputReport.</summary>
     static bool SendSetOutputReport(SafeFileHandle h, byte reportId, byte[] payload)
     {
-        int length = 1 + payload.Length;
-        if (HidD_GetPreparsedData(h, out IntPtr pp))
-        {
-            var caps = new byte[64];
-            if (HidP_GetCaps(pp, caps) == 0x00110000) length = Math.Max(length, BitConverter.ToUInt16(caps, 6));
-            HidD_FreePreparsedData(pp);
-        }
-        byte[] buf = new byte[length];
+        byte[] buf = new byte[Math.Max(1 + payload.Length, ReportLength(h, 6))];
         buf[0] = reportId;
         Buffer.BlockCopy(payload, 0, buf, 1, payload.Length);
         return HidD_SetOutputReport(h, buf, (uint)buf.Length);

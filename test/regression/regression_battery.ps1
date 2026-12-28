@@ -2315,29 +2315,27 @@ function Scenario-Trigger-Live-Check {
 
 # S35: SideWinder Force Feedback 2 PID FFB end-to-end (v1.3.7).
 #
-# Microsoft SideWinder Force Feedback 2 firmware uses non-canonical PID
-# Report IDs (Pool=0x03, Block Load=0x02, Create New Effect=0x01,
-# Block Free=0x0B, Device Control=0x0C) instead of HM's traditional
-# canonical 0x13/0x12/0x11/0x1B/0x1C. v1.3.7 makes the driver
-# descriptor-aware: SDK runs PidReportIdExtractor on the profile
-# descriptor at controller create, writes the discovered RIDs into the
-# per-controller shared section, and the driver IOCTL handlers route by
-# those RIDs instead of canonical constants.
+# The real stick has its own report IDs for its force feedback reports
+# (Create New Effect 0x01, Block Load 0x02, Pool 0x03, Block Free 0x0B,
+# Device Control 0x0C). The profile keeps them in nativeDescriptor and adds
+# 0x10 to each in the descriptor it presents, the IDs of AddPidFfbBlock.
+# The SDK reads the IDs from the descriptor at the create
+# (PidReportIdExtractor) and the driver goes by those.
 #
-# This scenario exercises the full path: load embedded SideWinder profile
-# (with original 1355-byte HMDeviceExtractor descriptor verbatim), create
-# real virtual, publish PidPool, run SetFeature(0x01 Create New Effect)
-# and GetFeature(0x03 Pool) handshake. Both must succeed for dinput8/
-# pid.dll to enumerate FFB on a SideWinder virtual end-to-end.
+# This scenario loads the embedded profile, creates a real virtual
+# controller, publishes a Pool, sets Create New Effect and reads Block Load
+# and Pool as DirectInput does on the way to a game's first effect.
 #
-# The offline run plays the host over the USB/IP wire against the SDK's own
-# server and checks each answer to a PID request against the UMDF2
-# driver's. It creates no device.
+# The offline run holds the descriptor's lists and report lengths against
+# the real stick's and checks the numbers a game's effects get. Then it
+# plays the host over the USB/IP wire against the SDK's own server and
+# checks each answer to a PID request against the UMDF2 driver's. It
+# creates no device.
 function Scenario-Sidewinder-Ffb-Check {
     Invoke-Probe -Dir 'sidewinder_ffb_check' -Exe 'SideWinderFfbCheck.exe' `
                  -Message 'SideWinder PID FFB end-to-end regressed (see probe stdout)'
     Invoke-Probe -Dir 'sidewinder_ffb_check' -Exe 'SideWinderFfbCheck.exe' -Arguments 'offline' -Tag 'offline' `
-                 -Message 'the USB/IP device answered a PID request otherwise than the UMDF2 driver does (see probe stdout)'
+                 -Message 'the SideWinder descriptor differs from the real stick, or the USB/IP device answered a PID request otherwise than the UMDF2 driver does (see probe stdout)'
 }
 
 # S36: arbitrary-axis addressing: HMAxis enum / ExtraAxes / AvailableAxes /
