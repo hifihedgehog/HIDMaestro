@@ -19,10 +19,12 @@ namespace HIDMaestro.Internal;
 /// a stick stays one.</para>
 ///
 /// <para>Windows makes the same table of the rebuilt descriptor as of the
-/// device's own, with two exceptions. Items the parser does not know are left
+/// device's own, with three exceptions. Items the parser does not know are left
 /// out, and only <c>HidP_GetExtendedAttributes</c> returns those. A kind of
 /// report that holds constant bits alone has no entry, so on a device with
-/// report IDs its ID is not known and it is left out as well.</para>
+/// report IDs its ID is not known and it is left out as well. And a field
+/// whose entry another kind of report has overwritten (<c>Items</c>) is
+/// constant bits here.</para>
 ///
 /// <para>The bytes can differ from the device's. Constant bits show only as a
 /// gap between two fields, and constant bytes at the end of a report only in
@@ -66,7 +68,14 @@ internal static class HidDescriptorReconstructor
         var collections = ReadArray<HidPpLinkCollectionNode>(preparsedData,
             HidPreparsedLayout.OffsetCapsArrayStart + (ushort)Marshal.ReadInt16(preparsedData, HidPreparsedLayout.OffsetFirstByteOfLinkCollectionArray),
             (ushort)Marshal.ReadInt16(preparsedData, HidPreparsedLayout.OffsetNumberLinkCollectionNodes));
-        return new Writer(kinds, table, collections).Write();
+        try
+        {
+            return new Writer(kinds, table, collections).Write();
+        }
+        catch (Exception e) when (e is IndexOutOfRangeException or ArgumentException or KeyNotFoundException or OverflowException)
+        {
+            throw new InvalidOperationException("The preparsed data names a collection or an entry it does not have.", e);
+        }
     }
 
     /// <summary>A rebuilt descriptor with the unused bits Windows' table does
@@ -141,16 +150,12 @@ internal static class HidDescriptorReconstructor
     private static List<Item> Items(HidPpCap[] table, HidPpCapsInfo[] kinds, int kind)
     {
         var items = new List<Item>();
-        // The parser leaves out constant fields that name a usage and keeps
-        // the usage for the item after them, whose entries can then run into
-        // those of the next kind. That kind's own begin behind them.
-        int first = kinds[kind].FirstCap;
-        for (int k = 0; k < kind; k++) first = Math.Max(first, kinds[k].LastCap);
-        for (int from = first, last = kinds[kind].LastCap, to; from < last; from = to)
+        int bits = (kinds[kind].ReportByteLength - 1) * 8;
+        for (int from = kinds[kind].FirstCap, last = kinds[kind].LastCap, to; from < last; from = to)
         {
-            int fields = (short)table[from].ReportCount;
-            for (to = from + 1; to < last && SameItem(table[to - 1], table[to]); to++)
-                if (!SharesItsBits(table[to - 1])) fields += (short)table[to].ReportCount;
+            int fields = Fields(table[from], bits);
+            for (to = from + 1; to < last && SameItem(table[to - 1], table[to], bits); to++)
+                if (!SharesItsBits(table[to - 1])) fields += Fields(table[to], bits);
             int firstBit = table[to - 1].FirstBit;
             // Windows gives alternative usages one field more than they have,
             // the one before them (hidparse.sys 10.0.26200).
@@ -163,16 +168,54 @@ internal static class HidDescriptorReconstructor
             // left for. Alone it is nothing.
             if (fields > 0) items.Add(new Item(kind, from, to, firstBit, fields));
         }
-        return items;
+
+        // The parser leaves out constant fields that name a usage and keeps
+        // the usage for the item after them, whose entries can then run into
+        // those of the next kind of report. The item that came last wrote the
+        // entry both have, and the other kind's is lost. Windows shows the one
+        // there to a program as a field of both. It is one here too where it
+        // has room beside the kind's own.
+        bool Shared(int entry)
+        {
+            for (int k = 0; k < kinds.Length; k++)
+                if (k != kind && entry >= kinds[k].FirstCap && entry < kinds[k].LastCap) return true;
+            return false;
+        }
+        if (!Enumerable.Range(kinds[kind].FirstCap, Math.Max(0, kinds[kind].LastCap - kinds[kind].FirstCap)).Any(Shared)) return items;
+        var own = items.FindAll(i => !Enumerable.Range(i.From, i.To - i.From).All(Shared));
+        int End(Item i) => i.FirstBit + i.Fields * table[i.From].ReportSize;
+        foreach (var item in items)
+            if (!own.Contains(item) && End(item) <= bits
+                && own.All(o => table[o.From].ReportID != table[item.From].ReportID || End(o) <= item.FirstBit || End(item) <= o.FirstBit))
+                own.Add(item);
+        own.Sort((a, b) => a.From.CompareTo(b.From));
+        // The lost entry can part an item in two, of which the table has the
+        // end first.
+        foreach (var report in own.GroupBy(i => table[i.From].ReportID).ToList())
+        {
+            var inOrder = report.OrderBy(i => i.FirstBit).ToList();
+            for (int i = 0, n = 0; n < inOrder.Count; i++)
+                if (table[own[i].From].ReportID == report.Key) own[i] = inOrder[n++];
+        }
+        return own;
     }
 
     /// <summary>Whether two entries that follow each other in the table are
     /// usages of one item, whose usages the table has from the last to the
     /// first.</summary>
-    private static bool SameItem(in HidPpCap later, in HidPpCap earlier) =>
-        later.ReportID == earlier.ReportID && later.LinkCollection == earlier.LinkCollection
+    private static bool SameItem(in HidPpCap later, in HidPpCap earlier, int bits) =>
+        // Fields of 0 bits all stand in one place, each an item's.
+        (later.ReportSize != 0 || SharesItsBits(later))
+        && later.ReportID == earlier.ReportID && later.LinkCollection == earlier.LinkCollection
         && later.BitField == earlier.BitField && later.ReportSize == earlier.ReportSize
-        && later.FirstBit == earlier.FirstBit + (SharesItsBits(later) ? 0 : earlier.ReportSize * (short)earlier.ReportCount);
+        && later.FirstBit == earlier.FirstBit + (SharesItsBits(later) ? 0 : earlier.ReportSize * Fields(earlier, bits));
+
+    /// <summary>An entry's number of fields. A usage range its item had no
+    /// field left for has a number of 0 or below, and the table keeps the
+    /// lower 16 bits of it. A range's number from 32,768 up is one only in a
+    /// report of <paramref name="bits"/> bits that has room for it.</summary>
+    private static int Fields(in HidPpCap c, int bits) =>
+        c.ReportCount < 0x8000 || !c.IsRange || c.FirstBit + c.ReportCount * c.ReportSize <= bits ? c.ReportCount : (short)c.ReportCount;
 
     /// <summary>The usages of an array, and alternative usages, stand for the
     /// same fields.</summary>
@@ -201,14 +244,19 @@ internal static class HidDescriptorReconstructor
             {
                 _items[k] = Items(table, kinds, k);
                 // Windows counts the ID's byte in every length, for a report
-                // without an ID as well.
+                // without an ID as well. It counts the bits in 16 bits, so the
+                // length of one of 8,191 bytes or more begins at 0 again, and 0
+                // stands for 8,191 bytes and for 8,192.
                 int longest = (kinds[k].ReportByteLength - 1) * 8;
                 foreach (var item in _items[k])
                 {
                     byte id = table[item.From].ReportID;
                     ids |= id != 0;
                     int length = _length[(k, id)] = (item.FirstBit + item.Fields * table[item.From].ReportSize + 7) / 8 * 8;
-                    if (length > longest) throw new InvalidOperationException("The preparsed data has a field behind the end of its report.");
+                    while (length > longest && length >= 0xFFF8)
+                        longest += kinds[k].ReportByteLength != 0 ? 0x10000 : (longest & 8) != 0 ? 8 : 0xFFF8;
+                    if (length > Math.Max(0, longest))
+                        throw new InvalidOperationException("The preparsed data has a field behind the end of its report.");
                 }
                 (int Kind, byte Id)? at = null;
                 foreach (var (report, length) in _length)

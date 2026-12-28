@@ -279,6 +279,18 @@ internal static partial class Program
                 .AddStick("Left").AddTrigger("Left", 16).AddTrigger("Right", 16).AddButtons(8).AddPidFfbBlock()),
             ("two sticks of one size side by side", new HidDescriptorBuilder().Gamepad()
                 .AddStick("Left", 8).AddStick("Right", 8).AddButtons(16)),
+            ("a stick, a report of the program's own and the force feedback block", new HidDescriptorBuilder().Gamepad()
+                .AddStick("Left").AddRaw(Convert.FromHexString("0600FF85010901150026FF00750895048102")).AddPidFfbBlock()),
+            ("the force feedback block and a report of the program's own with a stick", new HidDescriptorBuilder().Gamepad()
+                .AddButtons(8).AddPidFfbBlock().AddRaw(Convert.FromHexString("0600FF85020901150026FF00750895048102")).AddStick("Left")),
+            // Windows counts a report's bits in 16 bits: the last length it
+            // keeps, the two it states as 0, and more than 32,767 fields,
+            // which a signed 16-bit count does not hold.
+            ("a report of 8,191 bytes", new HidDescriptorBuilder().Gamepad().AddRaw(Convert.FromHexString("0600FF0901150026FF007508" + "96FF1F8102"))),
+            ("a report of 8,192 bytes", new HidDescriptorBuilder().Gamepad().AddRaw(Convert.FromHexString("0600FF0901150026FF007508" + "9600208102"))),
+            ("a report of 16,384 bytes", new HidDescriptorBuilder().Gamepad().AddRaw(Convert.FromHexString("0600FF0901150026FF007508" + "9600408102"))),
+            ("a report of 40,000 one-bit fields", new HidDescriptorBuilder().Gamepad().AddRaw(Convert.FromHexString("0600FF0901150025017501" + "96409C8102"))),
+            ("a report of 40,000 bytes", new HidDescriptorBuilder().Gamepad().AddRaw(Convert.FromHexString("0600FF0901150026FF007508" + "96409C8102"))),
         })
         {
             byte[] descriptor = made.Build();
@@ -287,6 +299,38 @@ internal static partial class Program
                 : ReadOtherwise(descriptor, Rebuild(WindowsParser.Tables(descriptor)![0]), whole: true, known: true);
             Check($"built: {name} comes back as it was", collections == 1 && fault == null, fault ?? "");
         }
+
+        // Constant fields that name a usage leave it to the next item, whose
+        // entry can stand in the place of another kind of report's. That
+        // field is lost, and the others have to stay where they are.
+        foreach (var (what, hex, want) in new[]
+        {
+            ("the feature's", "0600FF0901A101150026FF00750809109504810209109504910209109504B10295018101950109308101950209409102C0",
+             "0600FF0901A1010910150026FF007508950481027508950281030910150026FF0075089504910209300940150026FF0075089502910275089504B103C0"),
+            ("the input's buttons", "05010904A1010509150025017501950819012908910105091500250175019508190D2914810205011500256475089501193029309102C0",
+             "05010904A1017508950191031930293015002564750895019102750895018103C0"),
+            ("one button in the middle of a list", "05010904A10105091500250175019508090B090C090D090E090F09109101050915002501750195081902290981020501150025647504950609358102050115002564750495040935910205091500250175019508191129188102C0",
+             "05010904A1010509090B090C090D15002501750195038102750195018103090F091019022903150025017501950481020501093515002564750495068102050919112918150025017501950881027508950191030501093515002564750495049102C0"),
+        })
+        {
+            byte[] back = Rebuild(WindowsParser.Tables(Convert.FromHexString(hex))![0]);
+            Check($"an entry in the place of {what}: that field is constant bits, and the others keep their places",
+                  Convert.ToHexString(back) == want && WindowsParser.Tables(back)?.Count == 1, Convert.ToHexString(back));
+        }
+        var none = Faults(Convert.FromHexString("0904A101150025FF750095010901810209118102C0"), out _);
+        Check("two items of no bits side by side stay two", none is { Count: 0 }, none == null ? "Windows refuses it" : string.Join(" | ", none));
+        byte[] astray = WindowsParser.Tables(new HidDescriptorBuilder().Gamepad().AddStick("Left").Build())![0];
+        int other = 0;
+        for (int i = HidPreparsedLayout.OffsetCapsArrayStart; i < astray.Length; i++)
+        {
+            byte kept = astray[i];
+            astray[i] ^= 0xFF;
+            try { Rebuild(astray); }
+            catch (InvalidOperationException) { }
+            catch (Exception) { other++; }
+            astray[i] = kept;
+        }
+        Check("a damaged table gives a descriptor or an InvalidOperationException", other == 0, $"{other} of {astray.Length} bytes");
 
         const int Seeds = 4000;
         int same = 0;
