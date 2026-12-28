@@ -776,7 +776,7 @@ internal static class Deploy
                 ?? throw new MissingMemberException("DeployMachine", "Held");
             var m = new System.Threading.Mutex(false);
             m.WaitOne();
-            var hold = (IDisposable)Activator.CreateInstance(held, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public, null, new object[] { m }, null)!;
+            var hold = (IDisposable)Activator.CreateInstance(held, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public, null, new object[] { new DriverDeploy.DeployLock(m) }, null)!;
             hold.Dispose();
             return (m.SafeWaitHandle.IsClosed, m.SafeWaitHandle.IsClosed ? "" : "the handle is still open");
         });
