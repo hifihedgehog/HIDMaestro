@@ -1,21 +1,18 @@
 ﻿#nullable enable
 // HIDMaestro PID HidP_SetUsages roundtrip probe (S26).
 //
-// Issue #16 dynamic test: pid.dll's PID_DownloadEffect calls HidP_SetUsages
-// three times to compose the Set Effect Output report. If any returns
-// HIDP_STATUS_USAGE_NOT_FOUND, dispatch fails before the kernel IOCTL is
-// ever issued, and pid.dll AVs in cleanup. v1.1.39's driver instrumentation
-// proved the kernel never sees IOCTL_HID_WRITE_REPORT for Set Effect: so
-// the failure is in pid.dll's user-mode HidP_SetUsages call, NOT in the
-// driver / kernel HID stack.
+// Runs FfbTest, a DirectInput program, against a controller built with
+// HidDescriptorBuilder.AddPidFfbBlock, and checks that the force it plays
+// arrives in OutputReceived (issue #16): Set Effect, Set Constant Force with
+// its strength and Effect Operation Start come within 1 to 3 ms, all of them
+// arrive, and every report names an effect by its number.
 //
-// This probe deploys a virtual using PadForge's Custom profile descriptor
-// (transcribed from PadForge's HMaestroFfbDescriptor.Build(): Joystick TLC
-// variant since vJoy uses Joystick and we want to A/B against PadForge's
-// Gamepad TLC if needed) and exercises HidP_SetUsages for every PID Output
-// usage pid.dll would set. Any failure prints the specific usage that
-// HidClass's preparsed data couldn't resolve: the same one pid.dll
-// silently fails on.
+// After it, HidP_SetUsages and HidP_SetUsageValue set every usage of the Set
+// Effect report that DirectInput sets. A failure there prints the usage that
+// Windows did not find in the descriptor.
+//
+// ffb_game_check plays the whole of DirectInput's force feedback, with
+// games of 32 and 64 bits.
 
 using System;
 using System.IO;
@@ -70,31 +67,24 @@ internal static class Program
         // behavior. The probe-creates-virtual-then-spawns-FfbTest test is
         // otherwise identical to a PadForge run except for this pump.
         bool pumpInput = args.Any(a => a.Equals("--pump-input", StringComparison.OrdinalIgnoreCase));
-        // --no-pool: publish no Pool, run FfbTest, and report what
-        // DirectInput concluded and, on USB/IP, how many Pool reads the
-        // device refused. The UMDF2 driver fails such a read with
-        // STATUS_NO_SUCH_DEVICE and a USB device can only stall it, so the
-        // two backends' runs side by side show whether DirectInput reaches
-        // the same "no force feedback" result without asking again.
+        // --no-pool: publish nothing and run FfbTest. The controller has a
+        // pool and a state of its own from its creation, so FfbTest's force
+        // plays, and the USB/IP device refuses no Pool read.
         bool noPool = args.Any(a => a.Equals("--no-pool", StringComparison.OrdinalIgnoreCase));
 
-        // ── v1.1.41 builder-API preflight ──
-        // Verify the three ergonomic absorptions (Gamepad guard, auto-inject,
-        // FromDescriptorBuilder size derivation) work before we commit to a
-        // descriptor. Any failure here is a regression in the public builder
-        // surface and the probe should bail rather than ship a bad descriptor
-        // to the kernel.
-        try
+        // ── Builder check ──
+        // A gamepad takes the block as a joystick does. The two descriptors
+        // differ in the byte that names the collection and in nothing else.
+        byte[] asJoystick = new HidDescriptorBuilder().Joystick().AddButtons(4).AddPidFfbBlock().Build();
+        byte[] asGamepad = new HidDescriptorBuilder().Gamepad().AddButtons(4).AddPidFfbBlock().Build();
+        int[] different = asJoystick.Length == asGamepad.Length
+            ? Enumerable.Range(0, asJoystick.Length).Where(i => asJoystick[i] != asGamepad[i]).ToArray() : Array.Empty<int>();
+        if (different.Length != 1 || different[0] != 3 || asJoystick[3] != 0x04 || asGamepad[3] != 0x05)
         {
-            new HidDescriptorBuilder().Gamepad().AddButtons(4).AddPidFfbBlock();
-            Console.Error.WriteLine("FAIL: Gamepad TLC + AddPidFfbBlock did not throw");
+            Console.Error.WriteLine($"FAIL: AddPidFfbBlock on a gamepad gives {asGamepad.Length} bytes and on a joystick {asJoystick.Length}, different at [{string.Join(", ", different)}]");
             return 90;
         }
-        catch (InvalidOperationException ex) when (ex.Message.Contains("Joystick"))
-        {
-            // Expected.
-        }
-        Console.WriteLine("  Builder preflight: Gamepad TLC guard OK; auto-inject + FromDescriptorBuilder used below");
+        Console.WriteLine("  Builder check: a gamepad takes the force feedback block, and only its collection's usage differs from a joystick's");
 
         HMProfileBuilder profileBuilder = new HMProfileBuilder()
             .Id("pid-setusages-probe")
@@ -109,14 +99,11 @@ internal static class Program
         if (padForgeProfile)
         {
             // Mirror PadForge's HMaestroProfileCatalog.BuildCustomProfile,
-            // but using the v1.1.41 one-liner: AddPidFfbBlock() auto-injects
-            // the Report ID 0x01 prefix on the input items, and
-            // FromDescriptorBuilder() derives the wire input size as
-            // InputReportByteSize + 1 (with the +1 for the Report ID byte).
-            // The pre-1.1.41 invocation needed two manual workarounds
-            // (descBuilder.AddRaw({0x85,0x01}) + descBuilder.InputReportByteSize+1)
-            // that PadForge tracked down across several iterations of #16.
-            var dB = new HidDescriptorBuilder().Joystick()
+            // with AddPidFfbBlock() and FromDescriptorBuilder(): the first writes
+            // the Report ID 0x01 ahead of the input items, and the second takes
+            // the report's size from the builder, with a byte for the ID.
+            var start = new HidDescriptorBuilder();
+            var dB = (joystickTlc ? start.Joystick() : start.Gamepad())
                 .AddStick("Left", 16)
                 .AddStick("Right", 16)
                 .AddTrigger("Left", 16)
@@ -126,7 +113,7 @@ internal static class Program
                 .AddPidFfbBlock();
             profileBuilder.FromDescriptorBuilder(dB);
             byte[] descBytes = dB.Build();
-            Console.WriteLine($"  Descriptor size: {descBytes.Length} bytes (PadForge profile shape, v1.1.41 one-liner, Joystick TLC, input={dB.InputReportByteSize + 1}B)");
+            Console.WriteLine($"  Descriptor size: {descBytes.Length} bytes (PadForge profile shape, {(joystickTlc ? "Joystick" : "Gamepad")} TLC, input={dB.InputReportByteSize + 1}B)");
         }
         else
         {
@@ -154,8 +141,10 @@ internal static class Program
             int code = RunFfbTest();
             long ms = noPoolWatch.ElapsedMilliseconds;
             string refused = dev == null ? "not counted on UMDF2" : $"{dev.PidPoolRefusals - refusedBefore}";
-            Console.WriteLine($"  [no Pool] backend {ctrl.Backend}: FfbTest exit {code} after {ms} ms, Pool reads refused: {refused}");
-            return 0;
+            bool plays = code == 0 && (dev == null || dev.PidPoolRefusals == refusedBefore);
+            Console.WriteLine($"  [no Pool published] backend {ctrl.Backend}: FfbTest exit {code} after {ms} ms, Pool reads refused: {refused}");
+            Console.WriteLine(plays ? "=== PASS: the controller's own pool answers ===" : "=== FAIL: FfbTest did not play on the controller's own pool ===");
+            return plays ? 0 : 1;
         }
 
         // ── --keep-alive mode ──
@@ -165,10 +154,8 @@ internal static class Program
         // etc.) against this virtual and exit when done.
         if (keepAlive)
         {
-            // Publish minimal Pool + State so the device announces FFB
-            // capability to the host. Without these, dinput's discovery
-            // GetFeature(Pool) returns STATUS_NO_SUCH_DEVICE and dinput
-            // concludes "device exists, no FFB" per the vJoy convention.
+            // A pool of 16 in place of the 40 the controller has from its
+            // creation.
             ctrl.PublishPidPool(ramPoolSize: 0xFFFF, simultaneousEffectsMax: 16,
                                 deviceManagedPool: true, sharedParameterBlocks: sharedParam);
             ctrl.PublishPidState(effectBlockIndex: 0,
@@ -193,14 +180,9 @@ internal static class Program
             return 0;
         }
 
-        // Publish basic Pool + State so the device announces FFB capability
-        // to the host. Required before any DInput consumer (FfbTest) tries
-        // to enumerate effects. Done HERE, before any other HID I/O, to
-        // mirror what the working --keep-alive path does. The HidP probe
-        // phase (the many SetUsages/SetUsageValue calls + WriteFile Set
-        // Effect) is deferred to AFTER the FfbTest run, because that pre-
-        // FfbTest HID activity proved to corrupt device state in some
-        // environments (FfbTest CreateEffect AVs in pid.dll cleanup).
+        // A pool of 16 and a state, as a program publishes them for a device
+        // of its own. The HidP phase and its writes come after FfbTest, so
+        // that FfbTest is the first to talk to the controller.
         ctrl.PublishPidPool(ramPoolSize: 0xFFFF, simultaneousEffectsMax: 16,
                             deviceManagedPool: true, sharedParameterBlocks: sharedParam);
         ctrl.PublishPidState(effectBlockIndex: 0,
@@ -229,6 +211,11 @@ internal static class Program
         // Track 0x1A Effect Operation packets so we can correlate the burst
         // (Set Effect → Set Constant Force → Effect Operation Start in 1-3 ms).
         int effectOpStartPackets = 0;
+        // The effect numbers in Set Effect, and those in the other effect
+        // reports by report ID.
+        var setEffectNumbers = new System.Collections.Concurrent.ConcurrentDictionary<byte, int>();
+        var otherNumbers = new System.Collections.Concurrent.ConcurrentDictionary<(byte Report, byte Number), int>();
+        string[] Strays() => otherNumbers.Keys.Where(k => !setEffectNumbers.ContainsKey(k.Number)).Select(k => $"0x{k.Report:X2} names {k.Number}").ToArray();
 
         ctrl.OutputReceived += (_, pkt) =>
         {
@@ -236,6 +223,11 @@ internal static class Program
             System.Threading.Interlocked.Increment(ref totalOutputPackets);
 
             var data = pkt.Data.Span;
+            if (pkt.Source == HMOutputSource.HidOutput && data.Length >= 1)
+            {
+                if (pkt.ReportId == 0x11) setEffectNumbers.AddOrUpdate(data[0], 1, (_, n) => n + 1);
+                else if (pkt.ReportId is >= 0x12 and <= 0x16 or 0x1A or 0x1B) otherNumbers.AddOrUpdate((pkt.ReportId, data[0]), 1, (_, n) => n + 1);
+            }
             if (pkt.ReportId == 0x15 && data.Length >= 3)
             {
                 // Set Constant Force: [EBI, MagLo, MagHi]
@@ -292,8 +284,8 @@ internal static class Program
         // ── FfbTest first: clean device, no prior HID I/O ──
         // The canonical regression test for issue #16. FfbTest --probes-only
         // creates a Constant Force effect, calls Start (with magnitude=5000),
-        // sleeps 200 ms, calls Stop. pid.dll writes Set Effect (0x11) → Set
-        // Constant Force (0x15, magnitude 5000) → Effect Operation Start
+        // sleeps 200 ms, calls Stop. DirectInput writes Set Constant Force
+        // (0x15, magnitude 5000), Set Effect (0x11) and Effect Operation Start
         // (0x1A) within a 1-3 ms burst. Our OutputReceived hook above
         // captures every payload. After FfbTest exits, give the SDK poll
         // loop one more drain cycle, then assert the round-trip.
@@ -308,7 +300,7 @@ internal static class Program
             while (roundTripWatch.ElapsedMilliseconds < 10000
                    && ((System.Threading.Volatile.Read(ref constForceMaxMag) == 0
                         && System.Threading.Volatile.Read(ref periodicMaxMag) == 0)
-                       || System.Threading.Volatile.Read(ref effectOpStartPackets) == 0))
+                       || System.Threading.Volatile.Read(ref effectOpStartPackets) == 0 || Strays().Length > 0))
                 System.Threading.Thread.Sleep(20);
         }
         pumpCts.Cancel();
@@ -320,7 +312,7 @@ internal static class Program
         // delivers every slot. Assertion: at least one Set Constant Force
         // packet with magnitude > 0 reached the consumer's handler during
         // the FfbTest Start call. Threshold is intentionally permissive
-        // (>= 1): pid.dll may scale the 5000 we sent down through gain
+        // (>= 1): DirectInput may scale the 5000 we sent down through gain
         // / direction transforms; the load-bearing question is "did ANY
         // magnitude bytes reach the handler at all," not "was it exactly
         // 5000."
@@ -340,6 +332,15 @@ internal static class Program
             if (effectOpStartPackets == 0)
             {
                 Console.WriteLine("  [Round-trip] FAIL: no Effect Operation Start (0x1A op=Start) reached the consumer");
+                roundTripFailures++;
+            }
+            // Which force a report is about is in its first byte: a number
+            // from 1 to the pool's 16, the same in each report of an effect.
+            string[] strays = Strays();
+            Console.WriteLine($"  [Round-trip] effect numbers in Set Effect: {string.Join(", ", setEffectNumbers.Keys.OrderBy(n => n))}");
+            if (setEffectNumbers.IsEmpty || setEffectNumbers.Keys.Any(n => n is < 1 or > 16) || strays.Length > 0)
+            {
+                Console.WriteLine($"  [Round-trip] FAIL: every report names an effect from 1 to 16 that a Set Effect set{(strays.Length > 0 ? ": " + string.Join(", ", strays) : "")}");
                 roundTripFailures++;
             }
         }
@@ -394,7 +395,7 @@ internal static class Program
             byte[] report = new byte[reportLen];
             int failures = 0;
 
-            // ── Test each PID Output usage pid.dll would exercise ──
+            // ── Test each PID Output usage DirectInput sets ──
             // Format: TestSetUsages("name", reportType, usagePage, linkCollection, usages[])
             // Initialize report for ID 0x11 (Set Effect) before each test.
 
@@ -424,7 +425,7 @@ internal static class Program
                     HidP_Output, UP_PID, 0, u, ref n, pp, report, reportLen);
             }
 
-            // Test 3, Direction Enable (0x56): the disassembly's "call #1" candidate
+            // Test 3, Direction Enable (0x56)
             Init();
             ushort[] u56 = { 0x56 };
             uint n56 = 1;
@@ -432,7 +433,7 @@ internal static class Program
                 HidP_Output, UP_PID, 0, u56, ref n56, pp, report, reportLen);
 
             // Test 4: Axes Enable: Usage X (0x01:0x30) and Y (0x01:0x31).
-            // disassembly's "call #2" candidate (per-axis loop).
+            // DirectInput sets them one axis at a time.
             Init();
             ushort[] u30 = { 0x30 };
             uint n30 = 1;
@@ -503,8 +504,8 @@ internal static class Program
 
             // ── v1.1.40 ring-buffer roundtrip test ──
             // Issue #16 ask 3: verify back-to-back Output reports all reach
-            // the consumer's OutputReceived. pid.dll writes Set Effect →
-            // Set Constant Force → Effect Operation Start within 1-3 ms;
+            // the consumer's OutputReceived. DirectInput writes Set Effect,
+            // Set Constant Force and Effect Operation Start within 1-3 ms;
             // the pre-1.1.40 single-slot channel coalesced these to one
             // packet per ~8 ms poll cycle. v1.1.40 ring should preserve
             // every write up to RING_SLOTS (64) per drain.
@@ -593,7 +594,7 @@ internal static class Program
             }
             if (roundTripFailures > 0)
             {
-                Console.WriteLine($"=== FAIL: round-trip dropped Set Constant Force / Set Periodic magnitude or Effect Op Start (issue #16 lossy-channel regression) ===");
+                Console.WriteLine($"=== FAIL: the round trip lost a strength, a Start or an effect's number (issue #16) ===");
                 return 1;
             }
             Console.WriteLine($"=== FAIL: FfbTest failed (exit code from --probes-only != 0); HidP probe failures: {failures} ===");
@@ -699,11 +700,8 @@ internal static class Program
         return 1;
     }
 
-    // PadForge's HMaestroFfbDescriptor.Build() output, transcribed verbatim
-    // (Set Effect, Set Envelope, Set Condition, Set Periodic, Set Constant,
-    //  Set Ramp, Custom Force, Download Sample, Effect Operation, Block Free,
-    //  Device Control, Device Gain + 4 Feature reports). With either Joystick
-    //  or Gamepad TLC.
+    // Two axes, eight buttons and the library's force feedback block, in a
+    // joystick's collection or a gamepad's.
     static byte[] BuildPidDescriptor(bool joystickTlc)
     {
         var d = new System.Collections.Generic.List<byte>(640);
@@ -734,20 +732,16 @@ internal static class Program
         d.AddRange(new byte[] { 0x75, 0x01, 0x95, 0x08 });
         d.AddRange(new byte[] { 0x81, 0x02 });
 
-        // Inline PadForge HMaestroFfbDescriptor.Build(): FFB block
+        // The force feedback block
         d.AddRange(BuildFfbBlock());
 
         d.Add(0xC0); // End Application Collection
         return d.ToArray();
     }
 
-    /// <summary>The PID FFB descriptor block (Set Effect, Set Envelope, ...,
-    /// Create New Effect Feature, etc.). Transcribed verbatim from
-    /// PadForge's HMaestroFfbDescriptor.Build(). Used both standalone
-    /// inside the simple BuildPidDescriptor and as AddRaw input when
-    /// running --padforge-profile mode through HidDescriptorBuilder.
-    /// Returns the same bytes as HidDescriptorBuilder.MinimumViablePidFfbBlock
-    /// (the canonical block exposed by the SDK's public API).</summary>
+    /// <summary>The block HidDescriptorBuilder.AddPidFfbBlock appends: the
+    /// output reports 0x11 to 0x1E, and the feature reports Create New Effect,
+    /// Block Load, PID Pool and PID State.</summary>
     static byte[] BuildFfbBlock() => HidDescriptorBuilder.MinimumViablePidFfbBlock;
 
 

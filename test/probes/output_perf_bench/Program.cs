@@ -265,7 +265,7 @@ internal static class Program
         // scenario is reachable only through the custom-profile surface.
         // Build exactly that: an 045E custom wheel (id/name carry "xbox",
         // so the identity default gives it the XUSB companion) whose descriptor
-        // carries a PID FFB block (feature 0x11 + output set) so the MAIN
+        // carries a PID FFB block (features 0x11 to 0x14 + output set) so the MAIN
         // driver publishes feature/output packets while the XUSB
         // companion publishes XInput rumble into the same ring.
         var descBuilder = new HidDescriptorBuilder()
@@ -297,9 +297,10 @@ internal static class Program
             else Interlocked.Increment(ref gotFeature);   // HidFeature or HidOutput lane
         };
 
-        // Publish the PID pool so the feature lane mirrors a real
-        // DirectInput FFB session (the driver publishes packets either way).
-        ctrl.PublishPidPool(0xFFFF, 16, true, false);
+        // A pool of 16 effects in place of the 40 the controller has from
+        // its creation, as a program publishes for a device of its own (the
+        // driver publishes packets either way).
+        ctrl.PublishPidPool(0x7FFF, 16, true, false);
 
         uint slot = 0xFFFFFFFF;
         var slotWait = Stopwatch.StartNew();

@@ -276,7 +276,7 @@ class Program
         int currentDirection = 0; // default: pushes stick south (force from north)
 
         // --probes-only: drive the round-trip: CreateEffect, SetParameters
-        // with a known magnitude, Start. pid.dll writes Set Effect (0x11),
+        // with a known magnitude, Start. DirectInput writes Set Effect (0x11),
         // Set Constant Force (0x15, magnitude=5000) / Set Periodic (0x14),
         // and Effect Operation Start (0x1A) within a 1-3 ms burst. The
         // HIDMaestro probe asserts those packets all surfaced at the
@@ -289,7 +289,7 @@ class Program
             int constSuccess = constantEffect != null ? 1 : 0;
             int sineSuccess  = sineEffect != null ? 1 : 0;
 
-            // Drive Start with magnitude 5000 so pid.dll writes Set
+            // Drive Start with magnitude 5000 so DirectInput writes Set
             // Constant Force 0x15 with payload [EBI, 0x88, 0x13] (5000
             // = 0x1388 little-endian). Sleep 200 ms to let the magnitude
             // packet land at the consumer's OutputReceived. Stop.

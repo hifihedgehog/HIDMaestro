@@ -1,18 +1,23 @@
 ﻿#nullable enable
 // HIDMaestro PID FFB shared-section + driver-side allocation probe.
 //
-// v1.1.37 expansion: covers issue #16's architectural fix where the driver
-// allocates EBIs synchronously inside its IOCTL_UMDF_HID_SET_FEATURE(0x11)
-// handler (mirroring vJoy's Ffb_GetNextFreeEffect) instead of the consumer
-// calling PublishPidBlockLoad after-the-fact.
+// The driver numbers a game's effects inside its handler for Create New
+// Effect (HidD_SetFeature on report 0x11), so the number is there when the
+// game's next call reads it.
+//
+// The descriptor's feature reports have the PID report IDs and no PID
+// usages, so the library finds no Block Load and no Pool in it. Such a
+// controller has no pool until its program publishes one, which steps 1 and
+// 8 need. A controller whose descriptor declares them has a pool from its
+// creation, which report_length_check and ffb_game_check cover.
 //
 // Verifies, top to bottom:
 //
-//   1. Section is lazy-created: does NOT exist before any PublishPid* call.
-//      vJoy "FFB not enabled" gate.
+//   1. The section does not exist before the program's first PID call.
 //
-//   2. PublishPidPool flips PidEnabled=1, populates Pool fields exactly,
-//      and leaves the v1.1.37 EbiAllocBitmap=0 / EbiAllocatedCount=0.
+//   2. PublishPidPool sets PidEnabled=1 and the Pool fields, publishes a RAM
+//      size above 32767 as 32767, the most a game reads, and leaves both
+//      bitmaps and the count at 0.
 //
 //   3. GetCurrentPidBlockLoad() returns default (LoadStatus=0) before any
 //      Create New Effect: the driver hasn't allocated yet.
@@ -29,6 +34,9 @@
 //      (lowest free slot policy).
 //
 //   7. PublishPidState: State fields match.
+//
+//   6b. A pool of 4 that is full: the fifth Create New Effect answers with
+//      number 5, status Full and no RAM, and the bitmap keeps its 4 bits.
 //
 //   8. What a program reads back through HidD_GetFeature: before any Pool
 //      is published the Pool and Block Load reads fail and a Create New
@@ -53,9 +61,8 @@ internal static class Program
     const ushort ProbePid = 0xF001;
 
     // Layout matches HIDMAESTRO_SHARED_PID_STATE in driver/driver.h and
-    // SharedMemoryIO.cs offsets. 32 bytes total in v1.1.37 (was 24 in
-    // v1.1.36; grew by 8 for EbiAllocBitmap + EbiAllocatedCount).
-    const int SECTION_SIZE   = 32;
+    // SharedMemoryIO.cs offsets.
+    const int SECTION_SIZE   = 40;
     const int OFF_SEQNO      = 0;   // ULONG
     const int OFF_ENABLED    = 4;   // UCHAR (+ 3 pad)
     const int OFF_BL_EBI     = 8;
@@ -66,14 +73,15 @@ internal static class Program
     const int OFF_POOL_MM    = 15;
     const int OFF_STATE_EBI  = 16;
     const int OFF_STATE_FL   = 17;
-    const int OFF_EBI_BITMAP = 20;  // ULONG (v1.1.37)
-    const int OFF_EBI_COUNT  = 24;  // ULONG (v1.1.37)
+    const int OFF_EBI_BITMAP = 20;  // ULONG, numbers 1 to 32
+    const int OFF_EBI_COUNT  = 24;  // ULONG
+    const int OFF_EBI_BITMAP_HIGH = 36;  // ULONG, numbers 33 to 40
 
     // Descriptor: gamepad + 1 input button + Feature reports for the PID
     // handshake. They are on the PID usage page, since a descriptor that does
     // not name it has no force feedback reports. Their usages are ones that
-    // page reserves, because we're testing the IOCTL handler, not dinput8's
-    // PID parser.
+    // page reserves: this probe tests the report handlers, and
+    // ffb_game_check plays DirectInput.
     //
     // 0x11 = Create New Effect: Feature, Var, Output direction (host writes
     //        type+byteCount, optionally reads back EBI). 3 bytes of payload.
@@ -109,7 +117,7 @@ internal static class Program
 
     static int Main()
     {
-        Console.WriteLine("=== HIDMaestro PID FFB driver-side allocation probe (v1.1.37) ===");
+        Console.WriteLine("=== HIDMaestro PID FFB driver-side allocation probe ===");
 
         var profile = new HMProfileBuilder()
             .Id("pid-ffb-probe")
@@ -153,13 +161,9 @@ internal static class Program
         if (h0 != IntPtr.Zero) { CloseHandle(h0); Console.WriteLine("FAIL: section exists"); failures++; }
         else Console.WriteLine($"OK (Win32={Marshal.GetLastWin32Error()})");
 
-        // Step 1b: v1.1.38: trigger section creation via GetCurrentPidBlockLoad
-        // (EnsurePidStateMapping fires inside the SDK), then verify Pool fields
-        // come up with vJoy-compatible defaults (RAMPoolSize=200, MaxSim=10,
-        // MemMgmt=0) rather than zeros. Audit finding #4: zero-init was
-        // a real bug because dinput8 may read Pool during enumeration before
-        // any PublishPidPool, and zero RAMPoolSize / MaxSim lead to degenerate
-        // dinput branches.
+        // Step 1b: GetCurrentPidBlockLoad makes the section. Its Pool fields
+        // start at vJoy's values (RAM 200, 10 effects) and not at zero, and
+        // the pool stays unpublished.
         _ = ctrl.GetCurrentPidBlockLoad();
         Console.Write("  [section defaults] Pool=200/MaxSim=10/MemMgmt=0 ... ");
         if (!ReadSectionBytes(sectionName, out byte[] sec0)) { Console.WriteLine("FAIL: section not created"); failures++; }
@@ -196,8 +200,11 @@ internal static class Program
             else Console.WriteLine($"OK (pool Win32={poolErr}, block load Win32={loadErr})");
         }
 
-        // Step 2: PublishPidPool, verify Pool + v1.1.37 EBI bitmap.
+        // Step 2: PublishPidPool, verify Pool + EBI bitmaps. A game reads
+        // the RAM size as a signed 16-bit number, so the library publishes
+        // no more than 0x7FFF.
         const ushort kRamPoolSize = 0xFFFF;
+        const ushort kRamPublished = 0x7FFF;
         const byte   kSimMax       = 4;   // small so step 5 can hit Full
         const bool   kDevManaged   = true;
         const bool   kSharedParam  = true;
@@ -213,13 +220,14 @@ internal static class Program
             byte simMax = section[OFF_POOL_MAX];
             byte memMgmt = section[OFF_POOL_MM];
             uint bitmap = BitConverter.ToUInt32(section, OFF_EBI_BITMAP);
+            uint bitmapHigh = BitConverter.ToUInt32(section, OFF_EBI_BITMAP_HIGH);
             uint count = BitConverter.ToUInt32(section, OFF_EBI_COUNT);
-            bool ok = enabled == 1 && ramSize == kRamPoolSize && simMax == kSimMax
-                   && memMgmt == expectedFlags && bitmap == 0 && count == 0;
+            bool ok = enabled == 1 && ramSize == kRamPublished && simMax == kSimMax
+                   && memMgmt == expectedFlags && bitmap == 0 && bitmapHigh == 0 && count == 0;
             if (!ok)
             {
                 Console.WriteLine($"FAIL: enabled={enabled} ram=0x{ramSize:X4} simMax={simMax} " +
-                    $"memMgmt=0x{memMgmt:X2} bitmap=0x{bitmap:X8} count={count}");
+                    $"memMgmt=0x{memMgmt:X2} bitmap=0x{bitmapHigh:X2}{bitmap:X8} count={count} (expected ram=0x{kRamPublished:X4})");
                 failures++;
             }
             else
@@ -242,10 +250,10 @@ internal static class Program
         // Step 8b: the Pool a program reads back once it is published.
         if (hidOpen)
         {
-            Console.Write("  [GetFeature 0x13] Pool reads 13 FF FF 04 03 ... ");
+            Console.Write("  [GetFeature 0x13] Pool reads 13 FF 7F 04 03 ... ");
             bool ok = GetFeature(hid!, 0x13, 5, out byte[] pool, out int err);
             string got = ok ? Convert.ToHexString(pool, 0, 5) : $"failed Win32={err}";
-            if (got != "13FFFF0403") { Console.WriteLine($"FAIL: {got}"); failures++; }
+            if (got != "13FF7F0403") { Console.WriteLine($"FAIL: {got}"); failures++; }
             else Console.WriteLine("OK");
         }
 
@@ -276,11 +284,11 @@ internal static class Program
                 else Console.WriteLine($"OK (ebi=1, status=Success, bitmap=0x{bitmap:X8}, count={count})");
 
                 // Step 8c: the Block Load a program reads back: EBI 1,
-                // Success, and the RAM left, (0xFFFF / 4) * 3 = 0xBFFD.
-                Console.Write("  [GetFeature 0x12] Block Load reads 12 01 01 FD BF ... ");
+                // Success, and the RAM left, (0x7FFF / 4) * 3 = 0x5FFD.
+                Console.Write("  [GetFeature 0x12] Block Load reads 12 01 01 FD 5F ... ");
                 bool read = GetFeature(hid!, 0x12, 5, out byte[] load, out int loadErr);
                 string loaded = read ? Convert.ToHexString(load, 0, 5) : $"failed Win32={loadErr}";
-                if (loaded != "120101FDBF") { Console.WriteLine($"FAIL: {loaded}"); failures++; }
+                if (loaded != "120101FD5F") { Console.WriteLine($"FAIL: {loaded}"); failures++; }
                 else Console.WriteLine("OK");
 
                 // Step 5: second SetFeature(0x11): EBI=2.
@@ -323,22 +331,33 @@ internal static class Program
                 }
                 else Console.WriteLine($"OK (ebi=1, bitmap=0x{bitmap:X8})");
 
-                // Pool exhaustion: with simMax=4, alloc 2 more then 5th fails.
-                Console.Write("  [pool exhaustion] 5th SetFeature(0x11) returns Full ... ");
+                // Step 6b: with simMax=4, two more fill the pool and the 5th
+                // gets the number past the last one.
+                Console.Write("  [pool exhaustion] 5th SetFeature(0x11) answers 5, Full, no RAM ... ");
                 SendSetFeature(hid!, 0x11, new byte[] { 0x01, 0x00, 0x00 }); // EBI=3
                 SendSetFeature(hid!, 0x11, new byte[] { 0x01, 0x00, 0x00 }); // EBI=4
                 SendSetFeature(hid!, 0x11, new byte[] { 0x01, 0x00, 0x00 }); // Full
                 bl = ctrl.GetCurrentPidBlockLoad();
-                if (bl.LoadStatus != PidLoadStatus.Full || bl.EffectBlockIndex != 0)
+                if (!ReadSectionBytes(sectionName, out section)) section = Unreadable(sectionName, ref failures);
+                bitmap = BitConverter.ToUInt32(section, OFF_EBI_BITMAP);
+                count = BitConverter.ToUInt32(section, OFF_EBI_COUNT);
+                if (bl.LoadStatus != PidLoadStatus.Full || bl.EffectBlockIndex != 5 || bl.RAMPoolAvailable != 0
+                    || bitmap != 0x0F || count != 4)
                 {
-                    Console.WriteLine($"FAIL: ebi={bl.EffectBlockIndex} status={bl.LoadStatus}");
+                    Console.WriteLine($"FAIL: ebi={bl.EffectBlockIndex} status={bl.LoadStatus} ram={bl.RAMPoolAvailable} bitmap=0x{bitmap:X8} count={count}");
                     failures++;
                 }
-                else Console.WriteLine($"OK (ebi=0, status=Full)");
+                else Console.WriteLine("OK (ebi=5, status=Full, ram=0, bitmap=0x0000000F, count=4)");
+
+                Console.Write("  [GetFeature 0x12] a full pool reads 12 05 02 00 00 ... ");
+                read = GetFeature(hid!, 0x12, 5, out load, out loadErr);
+                loaded = read ? Convert.ToHexString(load, 0, 5) : $"failed Win32={loadErr}";
+                if (loaded != "1205020000") { Console.WriteLine($"FAIL: {loaded}"); failures++; }
+                else Console.WriteLine("OK");
             }
         }
 
-        // Step 7: PublishPidState verification (regression guard, unchanged from v1.1.36).
+        // Step 7: PublishPidState verification.
         const byte kStateEbi = 0;
         const PidStateFlags kStateFlags = PidStateFlags.ActuatorsEnabled | PidStateFlags.ActuatorPower;
         ctrl.PublishPidState(kStateEbi, kStateFlags);

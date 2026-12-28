@@ -2078,16 +2078,15 @@ function Scenario-Multi-CustomInMix {
 }
 
 # S24: PID Force Feedback shared-section round-trip. Verifies that
-# HMController.PublishPidPool / PublishPidBlockLoad / PublishPidState
-# write the bytes the driver's IOCTL_UMDF_HID_GET_FEATURE handler reads.
-# The probe creates its own controller, opens the named section
-# (Global\HIDMaestroPidState{N}) directly, and asserts every published
-# field is exactly what's in the section. Also asserts the lazy section
-# is NOT created until first PublishPid* (vJoy-style "FFB not enabled"
-# gate) and that BL_LoadStatus stays 0 between PublishPidPool and the
-# first PublishPidBlockLoad (the v1.1.36 spec gate).
-#
-# Closes the v1.1.35 test blindspot that issue #16 surfaced.
+# HMController.PublishPidPool and PublishPidState write the bytes the
+# driver answers a program's feature reads with. The probe creates its own
+# controller, opens the named section (Global\HIDMaestroPidState{N})
+# directly, and asserts every published field, a RAM size above 32767
+# published as 32767. Its descriptor declares no PID Block Load and no PID
+# Pool, so it has no section until the program's first PID call and its
+# Pool read fails until a pool is published. The driver numbers effects 1
+# to 4, takes a freed number back and gives it out again, and answers a
+# full pool of 4 with number 5 (issue #16).
 function Scenario-PidFfb-RoundTrip {
     $probe = Join-Path $PSScriptRoot '..\probes\pid_ffb_roundtrip\bin\Release\net10.0-windows10.0.26100.0\PidFfbRoundtrip.exe'
     $probe = [System.IO.Path]::GetFullPath($probe)
@@ -2103,22 +2102,19 @@ function Scenario-PidFfb-RoundTrip {
 }
 
 # S25: PID FFB alloc/free + pool exhaustion + multi-controller independence.
-# Companion to S24. Where S24 covers the static SDK->shared-section
-# contract (lazy section creation, Pool/State/BL field round-trip),
-# S25 covers the dynamic v1.1.37 invariants:
-#   - Legacy PublishPidBlockLoad override path: alloc EBI, alloc again,
-#     free, exhaust pool. Verifies the consumer-publish surface still
-#     works (driver bitmap stays untouched -- that path is for the
-#     driver-side allocator).
-#   - Multi-controller: two virtuals get independent
-#     Global\HIDMaestroPidState{N} sections; PublishPidPool on A doesn't
-#     leak into B.
-#   - File trace directory at %PROGRAMDATA%\HIDMaestro is creatable so
-#     the v1.1.37 HMAESTRO_TRACE=1 file fallback has a target.
-#   - Best-effort dynamic SetFeature(0x11) / SetOutputReport(0x11) -- if
-#     HidClass accepts either, verifies driver allocated EBI synchronously.
-#     If both rejected (descriptor parse), SKIPs -- PadForge's FfbTest run
-#     remains the dynamic arbiter.
+# Where S24 goes through the reports one at a time, S25 covers:
+#   - PublishPidBlockLoad, which replaces the Block Load report and hands
+#     out no number.
+#   - Two controllers with a Global\HIDMaestroPidState{N} section, a pool
+#     and effect numbers each.
+#   - The folder %PROGRAMDATA%\HIDMaestro for the driver's file trace
+#     (HMAESTRO_TRACE=1).
+#   - The numbers 1 to 40 of a pool of 40, the 41st effect answered with 41
+#     and Full, and a number given back through HidD_SetFeature,
+#     HidD_SetOutputReport and WriteFile, which is DirectInput's way.
+#   - Device Control's Device Reset by WriteFile: every number free, the
+#     state naming no effect with actuators enabled, power and switches as
+#     published.
 function Scenario-PidFfb-AllocFree {
     $probe = Join-Path $PSScriptRoot '..\probes\pid_ffb_alloc_free\bin\Release\net10.0-windows10.0.26100.0\PidFfbAllocFree.exe'
     $probe = [System.IO.Path]::GetFullPath($probe)
@@ -2133,20 +2129,16 @@ function Scenario-PidFfb-AllocFree {
     }
 }
 
-# S26: PID FFB end-to-end via FfbTest (the SharpDX/DirectInput8 PID
-# harness from the vJoy-Brunner clone, copied into our repo at
-# test/probes/pid_setusages_probe/FfbTest/FfbTest.exe).
+# S26: PID FFB end-to-end via FfbTest, a SharpDX DirectInput program from
+# the vJoy-Brunner clone, in test/probes/pid_setusages_probe/FfbTest.
 #
-# This scenario was added after the v1.1.35-v1.1.39 PID FFB
-# investigation (issue #16) to close the "best-effort SKIP" trap that
-# made S24/S25 pass while the underlying feature was broken. S26
-# deploys a virtual with the full PadForge HMaestroFfbDescriptor
-# (transcribed) and runs FfbTest against it. FfbTest's auto-probe
-# phase calls CreateEffect(GUID_ConstantForce) and prints `SUCCESS:`
-# per variant on success or `Fatal error 0xC0000005` on a pid.dll AV.
-# The probe parses that output and exits 0 only if a Constant Force
-# CreateEffect succeeded with no AV -- which is exactly the regression
-# bar for issue #16.
+# The probe creates a controller with HidDescriptorBuilder.AddPidFfbBlock's
+# block and runs FfbTest against it (issue #16). It passes when FfbTest
+# makes and starts a constant force, the force's strength and its start
+# reach OutputReceived, and every report names an effect that a Set Effect
+# set, by its number. Before any of it the probe checks that a gamepad
+# takes the block as a joystick does. S117 plays the rest of DirectInput's
+# force feedback, in 32-bit and 64-bit games.
 function Scenario-PidFfb-FfbTest {
     $probe = Join-Path $PSScriptRoot '..\probes\pid_setusages_probe\bin\Release\net10.0-windows10.0.26100.0\PidSetUsagesProbe.exe'
     $probe = [System.IO.Path]::GetFullPath($probe)
