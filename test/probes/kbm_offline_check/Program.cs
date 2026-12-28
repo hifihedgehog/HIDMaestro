@@ -5,6 +5,8 @@
 //      feedback block adds Block Load, PID Pool and PID State, gives the
 //      X/Y stick an Input item for each axis, and moves no other axis. A stick
 //      after buttons or a Simulation axis now gets its Generic Desktop page.
+//      A descriptor saved with the block of 2.4.4 or older gets the three
+//      reports and the two Input items with its profile (1b).
 //   2. The Mouse, Keyboard, KeyboardNkro, ConsumerControl and VendorButtons
 //      starters, and the guards on combining them.
 //   3. The packers against bytes worked out by hand from each descriptor:
@@ -77,7 +79,7 @@ internal static class Program
          "05010904A101050209BB150026FF009501750881020501A10009300931150027FFFF0000950275108102C005091901290815002501950875018102C0"),
     };
 
-    static void Builder()
+    static void Builder(HMContext ctx)
     {
         Console.WriteLine("\n== 1. HidDescriptorBuilder output ==");
         foreach (var (name, build, hex) in BuilderPins)
@@ -101,6 +103,7 @@ internal static class Program
         Check("the rest of PadForge's custom recipe with the PID block is v1.11.0's 1,154 bytes",
               before.Length == 1154 && pfHash == "B6EBFF1CCE866CBABAC561B6103378181A7EF5403737EC99FA06985B557D3812",
               $"{before.Length} bytes, SHA-256 {pfHash[..16]}");
+        EarlierBlock(ctx, before, pf);
 
         // The same pad with the block, called at each place in the recipe. An
         // input added after the block goes in front of it, so the place
@@ -160,6 +163,75 @@ internal static class Program
         Check("raw bytes that end the block's collection and begin another send later inputs to the end",
               mixed == open + "8501" + XyItemEach + block + Hex(next) + buttons + "C0", mixed);
     }
+
+    /// <summary>A descriptor that a program saved while the block had no
+    /// Block Load, PID Pool or PID State (2.4.4 and older) gets them with its
+    /// profile.</summary>
+    static void EarlierBlock(HMContext ctx, byte[] before, byte[] now)
+    {
+        Console.WriteLine("\n== 1b. A force feedback block of an earlier release ==");
+        static HMProfile Of(byte[] d) => new HMProfileBuilder().Id("earlier-block").Name("Earlier block").Vid(0xBEEF).Pid(0xF0B1).Descriptor(d).Build();
+        // The reports as a host sees them: each field's place, size, range
+        // and usages. X and Y may share an Input item or have one each, so a
+        // field of several values is listed value by value.
+        static string Reports(byte[] d)
+        {
+            var lines = new List<string>();
+            foreach (var r in HidReportMap.Parse(d).Reports)
+                foreach (var f in r.Fields)
+                    for (int i = 0; i < f.Count; i++)
+                        lines.Add($"{f.Kind} 0x{f.ReportId:X2} {f.BitOffset + i * f.BitSize}+{f.BitSize} [{f.LogicalMin},{f.LogicalMax}] c{f.Constant} v{f.Variable} "
+                            + (f.Variable ? $"{f.UsageAt(i):X8}" : string.Join(",", f.Usages.Select(u => $"{u.Min:X8}-{u.Max:X8}"))));
+            lines.Sort(StringComparer.Ordinal);
+            return string.Join("\n", lines);
+        }
+        static string Differs(string a, string b)
+        {
+            var x = a.Split('\n'); var y = b.Split('\n');
+            return "missing: " + string.Join(" | ", y.Except(x).Take(3)) + "; extra: " + string.Join(" | ", x.Except(y).Take(3));
+        }
+
+        var profile = Of(before);
+        byte[] got = profile.GetDescriptorBytes()!;
+        string a = Reports(got), b = Reports(now);
+        Check("a saved descriptor with the block of 2.4.4 has every report of today's when its profile is built", a == b, Differs(a, b));
+        Check("X stands before Y in it, an Input item each", XAndYItems(got) == "30 | 31", XAndYItems(got));
+        Check("the profile's descriptor text is what its device gets", profile.DescriptorHex == Convert.ToHexString(got));
+        var ids = PidReportIdExtractor.Extract(got);
+        Check("it declares Block Load and PID Pool, for 40 effects", ids.DeclaresBlockLoad && ids.DeclaresPool && ids.EffectNumbers == 40, ids.ToString());
+        Check("today's descriptor stays byte for byte", Of(now).GetDescriptorBytes()!.AsSpan().SequenceEqual(now));
+        Check("and so does the completed one", Of(got).GetDescriptorBytes()!.AsSpan().SequenceEqual(got));
+
+        // A copy that is given the same saved bytes keeps the keys that go
+        // with them, as any copy given its own descriptor does.
+        var copy = new HMProfileBuilder().FromProfile(new HMProfileBuilder().FromProfile(profile).Id("with-map").ButtonMap(new[] { 1, 0, 2 }).Build())
+            .Id("same-bytes").DescriptorHex(Convert.ToHexString(before)).Build();
+        Check("the saved bytes set again on a copy drop none of its keys", copy.Inner.ButtonMap is { Length: 3 });
+
+        // Whatever a program put behind the block, in the same collection.
+        byte[] vendor = Convert.FromHexString("0600FF851E0901150026FF006614005500750895048102");
+        byte[] tail = Of(before[..^1].Concat(vendor).Append((byte)0xC0).ToArray()).GetDescriptorBytes()!;
+        string want = Reports(now[..^1].Concat(vendor).Append((byte)0xC0).ToArray());
+        Check("with a report of the program's own behind the block, that one stays and the three follow it", Reports(tail) == want, Differs(Reports(tail), want));
+        Check("a Unit that is in effect there is set back for the three", Hex(tail).Contains("A46500050F0989"), Hex(tail[^260..]));
+
+        // Blocks that are not ours: another report ID, a report of another
+        // length, and one of the three IDs in use.
+        byte[] otherId = Convert.FromHexString(Hex(before).Replace("851A", "853A"));
+        byte[] taken = before[..^1].Concat(Convert.FromHexString("0600FF85130901150026FF0075089504B102")).Append((byte)0xC0).ToArray();
+        Check("a block with another report ID stays as it is", !otherId.AsSpan().SequenceEqual(before) && Of(otherId).GetDescriptorBytes()!.AsSpan().SequenceEqual(otherId));
+        Check("a block beside a feature report 0x13 of the program's own stays as it is", Of(taken).GetDescriptorBytes()!.AsSpan().SequenceEqual(taken));
+        // The SideWinder Force Feedback 2 has the block's report IDs in the
+        // catalog, and reports of its own lengths.
+        byte[] stick = ctx.GetProfile("sidewinder-force-feedback-2")!.GetDescriptorBytes()!;
+        byte[] cut = Convert.FromHexString(Hex(stick).Replace("8512", "8532").Replace("8513", "8533"));
+        Check("a real stick's own force feedback reports stay as they are", !cut.AsSpan().SequenceEqual(stick) && Of(cut).GetDescriptorBytes()!.AsSpan().SequenceEqual(cut));
+    }
+
+    /// <summary>The Input items that hold X or Y, each as its usages.</summary>
+    static string XAndYItems(byte[] d) => string.Join(" | ", HidReportMap.Parse(d).Reports.Where(r => r.Kind == HidReportKind.Input)
+        .SelectMany(r => r.Fields).Where(f => f.Usages.Any(u => u.Min is 0x00010030 or 0x00010031))
+        .Select(f => string.Join(" ", f.Usages.Select(u => $"{u.Min & 0xFFFF:X2}"))));
 
     // One 16-bit stick on X and Y: both axes in one Input item, and an item
     // each.
@@ -560,7 +632,7 @@ internal static class Program
         Console.WriteLine("=== Keyboards and mice, offline (issue #67) ===");
         using var ctx = new HMContext();
         ctx.LoadDefaultProfiles();
-        Builder();
+        Builder(ctx);
         Starters();
         Packers(ctx);
         Catalog(ctx);

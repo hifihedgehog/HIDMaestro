@@ -257,11 +257,13 @@ public sealed class HMProfileBuilder
 
     /// <summary>Two hex strings that give the same bytes, read as
     /// ControllerProfile.GetDescriptorBytes reads them: spaces and dashes
-    /// between digits ignored, either case.</summary>
+    /// between digits ignored, either case, an earlier release's force
+    /// feedback block completed.</summary>
     private static bool SameBytes(string a, string b)
     {
         static string Bare(string h) => h.Replace(" ", "").Replace("-", "");
-        try { return Convert.FromHexString(Bare(a)).AsSpan().SequenceEqual(Convert.FromHexString(Bare(b))); }
+        static byte[] Bytes(string h) => EarlierPidBlock.Complete(Convert.FromHexString(Bare(h)));
+        try { return Bytes(a).AsSpan().SequenceEqual(Bytes(b)); }
         catch (FormatException) { return string.Equals(Bare(a), Bare(b), StringComparison.OrdinalIgnoreCase); }
     }
 

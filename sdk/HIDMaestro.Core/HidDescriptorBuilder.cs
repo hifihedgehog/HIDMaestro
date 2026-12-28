@@ -890,6 +890,13 @@ public sealed class HidDescriptorBuilder
     /// report ID, and with other controls in front of the block it never
     /// moved.</para>
     ///
+    /// <para><b>A descriptor from an earlier release.</b> One that a program
+    /// saved with 2.4.4 or older, or read with
+    /// <see cref="HMDeviceExtractor"/> from a controller of such a release,
+    /// lacks Block Load, PID Pool and PID State. A profile gets them, and an
+    /// Input item each for X and Y, when it is loaded or built. The bytes of
+    /// the reports it had stay as they were.</para>
+    ///
     /// <para><b>Report ID prefix on input is required and auto-injected.</b>
     /// HID validation rejects a descriptor that mixes untagged input
     /// items with the FFB block's tagged Output reports (0x11, 0x14,
@@ -1178,10 +1185,22 @@ public sealed class HidDescriptorBuilder
         d.AddRange(new byte[] { 0x75, 0x06, 0xB1, 0x01 });
         d.Add(0xC0);
 
-        // The three reports the driver answers. Push and Pop leave the
-        // global items as Create New Effect does, for whatever a program
-        // appends after the block.
-        d.Add(0xA4);
+        d.AddRange(PidAnswerReports);
+
+        return d.ToArray();
+    }
+
+    /// <summary>The end of the block: the three feature reports the driver
+    /// answers. Through 2.4.4 the block ended before them, and
+    /// <see cref="EarlierPidBlock"/> gives them to a descriptor of that
+    /// time.</summary>
+    internal static byte[] PidAnswerReports => BuildPidAnswerReports();
+
+    private static byte[] BuildPidAnswerReports()
+    {
+        // Push and Pop leave the global items as Create New Effect does, for
+        // whatever a program appends after the block.
+        var d = new List<byte>(160) { 0xA4 };
         d.AddRange(new byte[] { 0x05, 0x0F });
 
         // PID Block Load (Feature, ID 0x12). Its Effect Block Index goes to

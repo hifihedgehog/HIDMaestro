@@ -1619,7 +1619,10 @@ public sealed class ControllerProfile
 
     /// <summary>Parses the hex descriptor string into raw bytes. Result is
     /// cached on the instance after the first call, so it is safe to call
-    /// repeatedly. Spaces and dashes between digits are ignored.</summary>
+    /// repeatedly. Spaces and dashes between digits are ignored. A force
+    /// feedback block of 2.4.4 or older is completed
+    /// (<see cref="EarlierPidBlock"/>), and <see cref="Descriptor"/> then
+    /// holds the bytes this returns.</summary>
     /// <exception cref="FormatException">The string holds a character that
     /// is not a hex digit, or an odd number of digits, whose last byte would
     /// be incomplete. The message names the profile and its descriptor
@@ -1649,7 +1652,9 @@ public sealed class ControllerProfile
         {
             throw new FormatException($"Profile '{Id}': descriptor holds a character that is not a hex digit.");
         }
-        _cachedDescriptor = bytes;
+        byte[] whole = EarlierPidBlock.Complete(bytes);
+        if (!ReferenceEquals(whole, bytes)) Descriptor = Convert.ToHexString(whole);
+        _cachedDescriptor = bytes = whole;
         System.Threading.Volatile.Write(ref _descriptorCached, true);
         return bytes;
     }
