@@ -13,8 +13,9 @@
 // On the USB/IP backend the pad is the XUSB function, a USB device Windows'
 // own xusb22 binds, and the same XInputGetState call reads the report the
 // device sends. The expected bits are the same on both backends.
-// Argument: [--backend umdf2|usbip]. With none, the backend Auto resolves
-// to, as the battery runs it.
+// Arguments: [--backend umdf2|usbip]. With none, the backend Auto resolves
+// to, as the battery runs it. --beside creates another Xbox 360 pad first,
+// so the pad under test is not the only one XInput lists.
 //
 // Exit code 0 on all PASS, 1 if any direction fails.
 
@@ -74,20 +75,24 @@ internal sealed class Program
         var profile = ctx.GetProfile("xbox-360-wired")
                       ?? throw new Exception("missing xbox-360-wired");
 
+        using var other = Array.IndexOf(args, "--beside") >= 0 ? ctx.CreateController(profile, "dpad-check-beside") : null;
+        if (other != null) Console.WriteLine($"  Another pad is there first, on slot {OwnSlot(other, 30_000)}");
+
         Console.Write("  Creating xbox-360-wired controller... ");
         var ctrl = ctx.CreateController(profile);
         Console.WriteLine($"  on {ctrl.Backend}");
         Console.WriteLine("OK");
 
-        // Find the slot the new virtual claimed. SetupController has its own
-        // 500 ms slot-claim wait but it's non-fatal; if the slot didn't
-        // appear inside the SDK we poll once more here for safety. 30 s is a
-        // hang bound: the companion's start waits for its driver host, which
-        // other work on the machine slows.
-        int slot = WaitForSlot(timeoutMs: 30_000);
+        // Find the slot the new virtual claimed, which need not be the first
+        // one: another pad on the PC has a slot of its own. SetupController
+        // has its own 500 ms slot-claim wait but it's non-fatal; if the slot
+        // didn't appear inside the SDK we poll once more here for safety.
+        // 30 s is a hang bound: the companion's start waits for its driver
+        // host, which other work on the machine slows.
+        int slot = OwnSlot(ctrl, timeoutMs: 30_000);
         if (slot < 0)
         {
-            Console.WriteLine("  FAIL: no XInput slot claimed for the virtual within 30 s: cannot exercise XUSB companion path.");
+            Console.WriteLine("  FAIL: no XInput slot follows the virtual's buttons within 30 s: cannot exercise XUSB companion path.");
             try { ctrl.Dispose(); } catch { }
             return 1;
         }
@@ -147,21 +152,35 @@ internal sealed class Program
         return 1;
     }
 
-    /// <summary>Poll XInputGetState across slots 0..3 until one returns
-    /// SUCCESS, indicating xinputhid (or our companion's HMXInput.dll)
-    /// has bound a slot to the new virtual. Returns -1 on timeout.</summary>
-    private static int WaitForSlot(int timeoutMs)
+    /// <summary>The slot that shows what <paramref name="pad"/> sends: A and
+    /// Y, then B and X. Every slot is read, since other pads can have any of
+    /// them. The pad is left at rest. Returns -1 on timeout.</summary>
+    private static int OwnSlot(HMController pad, int timeoutMs)
     {
+        const ushort AandY = 0x9000, BandX = 0x6000, Face = 0xF000;
+        int own = -1;
         var sw = Stopwatch.StartNew();
-        while (sw.ElapsedMilliseconds < timeoutMs)
+        while (own < 0 && sw.ElapsedMilliseconds < timeoutMs)
         {
-            for (uint i = 0; i < 4; i++)
-            {
-                if (XInputGetState(i, out _) == ERROR_SUCCESS)
-                    return (int)i;
-            }
-            Thread.Sleep(10);
+            int first = Showing(HMButton.A | HMButton.Y, AandY), second = Showing(HMButton.B | HMButton.X, BandX);
+            for (int i = 0; i < 4; i++)
+                if ((first & second & (1 << i)) != 0) own = i;
         }
-        return -1;
+        pad.SubmitState(new HMGamepadState());
+        return own;
+
+        int Showing(HMButton buttons, ushort mask)
+        {
+            var state = new HMGamepadState { Buttons = buttons };
+            pad.SubmitState(in state);
+            int slots = 0;
+            for (var wait = Stopwatch.StartNew(); slots == 0 && wait.ElapsedMilliseconds < 1_000;)
+            {
+                Thread.Sleep(10);
+                for (int i = 0; i < 4; i++)
+                    if (XInputGetState((uint)i, out var xs) == ERROR_SUCCESS && (xs.Gamepad.wButtons & Face) == mask) slots |= 1 << i;
+            }
+            return slots;
+        }
     }
 }

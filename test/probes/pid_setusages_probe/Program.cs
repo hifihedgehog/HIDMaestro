@@ -349,19 +349,23 @@ internal static class Program
         // WriteFile(Set Effect) directly. These are useful for debugging
         // the descriptor's preparsed-data shape but are NOT a regression
         // signal. If the FfbTest above succeeded, the HidP probe results
-        // are informational.
-        SafeFileHandle? hid = OpenHmHid(ctrl);
-        if (hid == null || hid.IsInvalid)
+        // are informational. The pad itself is not: FfbTest has just driven
+        // it, so it opens and has its preparsed data on every PC, and one
+        // that does not is a failure.
+        SafeFileHandle? hid = null;
+        for (var open = System.Diagnostics.Stopwatch.StartNew(); (hid = OpenHmHid(ctrl)) == null && open.ElapsedMilliseconds < 10_000;)
+            System.Threading.Thread.Sleep(50);
+        if (hid == null)
         {
-            Console.Error.WriteLine("HidP probe: could not open HID handle (skipping)");
-            return failuresFromFfbTest > 0 ? 1 : 0;
+            Console.WriteLine($"=== FAIL: the pad's HID interface did not open within 10 s. FfbTest exit code {failuresFromFfbTest}, round-trip failures: {roundTripFailures} ===");
+            return 1;
         }
 
         if (!HidD_GetPreparsedData(hid, out IntPtr pp))
         {
-            Console.Error.WriteLine($"HidP probe: HidD_GetPreparsedData failed (Win32={Marshal.GetLastWin32Error()}), skipping");
+            Console.WriteLine($"=== FAIL: HidD_GetPreparsedData failed (Win32={Marshal.GetLastWin32Error()}). FfbTest exit code {failuresFromFfbTest}, round-trip failures: {roundTripFailures} ===");
             hid.Dispose();
-            return failuresFromFfbTest > 0 ? 1 : 0;
+            return 1;
         }
         Console.WriteLine($"  PreparsedData: 0x{pp.ToInt64():X16}");
 

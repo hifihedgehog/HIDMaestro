@@ -246,6 +246,12 @@ internal sealed class Program
         var rb = profile.Inner.GetOrBuildReportBuilder();
         int reportLen = profile.InputReportSize;
 
+        // What the layout declares has to be in its report, or the sweeps
+        // below would have nothing to read.
+        if (triggers > 0 && rb.LeftTrigger == null) Check($"{label} the report has a left trigger", false);
+        if (triggers > 1 && rb.RightTrigger == null) Check($"{label} the report has a right trigger", false);
+        if (sticks > 0 && rb.LeftStickX == null) Check($"{label} the report has a left stick", false);
+
         // Sweep LT.
         if (rb.LeftTrigger != null)
         {
@@ -301,12 +307,11 @@ internal sealed class Program
             });
             var (read, got) = ReadUntil(path, reportLen, rb.LeftStickX, rb.InputReportId,
                                         v => v == rb.LeftStickX.LogicalMax);
-            if (read)
-            {
+            if (!read) Check($"{label} LSX=1.0: GetInputReport", false);
+            else
                 Check($"{label} LSX=1.0 → wire {got} = {rb.LeftStickX.LogicalMax}",
                       got == rb.LeftStickX.LogicalMax,
                       $"got {got}, expected {rb.LeftStickX.LogicalMax}");
-            }
         }
     }
 
