@@ -79,21 +79,32 @@
 //               host controller of an older usbip-win2 that has carried no
 //               device since Windows started, a fresh sandbox for each case.
 //               One program on 0.9.8.0 and one on 0.9.7.5: the create moves
-//               the host controller to the pinned release, a second create
-//               works too, and a HID read of each controller returns the
-//               submitted state. Two programs whose creates come at the same
-//               moment move it once. While another program holds the host
-//               controller open, as usbip-win2's own window does as long as
-//               it runs, every create works through the older driver, which
-//               stays whole. On a host controller whose move Windows refused
+//               the host controller to the pinned release, whose root hub
+//               then runs HIDMaestro's filter, a second create works too,
+//               and a HID read of each controller returns the submitted
+//               state. Two programs whose creates come at the same moment
+//               move it once. While another program holds the host controller
+//               open, as usbip-win2's own window does as long as it runs,
+//               every create works through the older driver, which stays
+//               whole. On a host controller whose move Windows refused
 //               before, a create fails and names the program that holds it
 //               open, and once that one has ended the next create finishes
-//               the move. The releases are fetched by the build and checked
-//               against ForeignUsbipPackage.json and LegacyUsbipPackage.json.
+//               the move. The programs that create run under an
+//               administrator's account made in the sandbox, with its
+//               elevated token, and the one that holds the host controller
+//               open runs as SYSTEM, whose processes Windows does not open
+//               for them (Accounts.cs). The releases are fetched by the
+//               build and checked against ForeignUsbipPackage.json and
+//               LegacyUsbipPackage.json.
 //               One case runs alone by its name, such as move:0.9.8.0:held.
 //               These run only by name: "hub", with the root hub held open,
-//               and "brief", "late" and "unfinished-late", with a program
-//               that lets go while the create runs (Moved).
+//               "other", "own" and "unfinished-other", with the host
+//               controller held open by a plain account's program and by one
+//               of the same account, "unfinished-two", with a second program
+//               that finishes the move, "brief", "late" and
+//               "unfinished-late", with a program that lets go while the
+//               create runs, and "install", with InstallUsbipBackend called
+//               on a window's thread (Moved).
 //   N. nostream A, with the composite's profile loaded from a file without
 //               its idle stream ("stream"), the one change in what the
 //               device sends between v1.12.0 and 2.0.0. Runs only when named.
@@ -192,10 +203,9 @@ internal static partial class Program
             return CreateComposite(args[1], args[2], args[3]);
         }
         if (args.Length >= 4 && args[0] == "--move-create")
-        {
-            if (args.Length >= 5 && args[4] == "diag") DiagLog.Start(Path.Combine(args[1], $"move-{args[2]}-diag.log"));
             return MoveCreate(args[1], args[2], args[3].Split(','));
-        }
+        if (args.Length >= 3 && args[0] == "--move-install")
+            return MoveInstall(args[1], args[2]);
         if (args.Length >= 4 && args[0] == "--hold-open")
             return HoldOpen(args[2], args[3]);
         if (args.Length > 0 && args[0] == "--offline")
@@ -642,7 +652,6 @@ internal static partial class Program
 
         // HIDMaestro runs the same filter as a service of its own on this
         // host controller's root hub, and on no other hub (issue #76).
-        string? hub = Pnp.RootHubs().FirstOrDefault(id => Pnp.Present(id) && string.Equals(Pnp.Parent(id), hc.Id, StringComparison.OrdinalIgnoreCase));
         using (var svc = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\{OwnFilter}"))
         {
             string? image = svc?.GetValue("ImagePath", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
@@ -656,13 +665,7 @@ internal static partial class Program
                    $"{image ?? "no service"}, {got}");
         }
         Record($"{p} no driver package for {OwnFilter} in the driver store", !DriverPackagePresent(OwnFilter));
-        Record($"{p} the host controller's root hub lists {OwnFilter} and runs it",
-               hub != null && Pnp.UpperFilters(hub).Contains(OwnFilter, StringComparer.OrdinalIgnoreCase)
-               && Pnp.Stack(hub).Contains(@"\Driver\" + OwnFilter, StringComparer.OrdinalIgnoreCase),
-               hub == null ? "no root hub" : $"{hub}: UpperFilters {string.Join(";", Pnp.UpperFilters(hub))}, stack {string.Join(" <- ", Pnp.Stack(hub))}");
-        var others = Pnp.RootHubs().Where(id => !id.Equals(hub, StringComparison.OrdinalIgnoreCase)
-                                               && Pnp.UpperFilters(id).Contains(OwnFilter, StringComparer.OrdinalIgnoreCase)).ToList();
-        Record($"{p} no other root hub lists {OwnFilter}", others.Count == 0, string.Join(", ", others));
+        HubFilterChecks(p, hc.Id);
 
         // What usbip-win2's installer adds and this install does not.
         Record($"{p} no usbip-win2 Apps entry", UninstallerPath() == null && !KeyExists(UninstallKey));
@@ -681,6 +684,21 @@ internal static partial class Program
         Record($"{p} no desktop shortcut", !shortcuts.Any(File.Exists), string.Join(", ", shortcuts.Where(File.Exists)));
         Record($"{p} no detach task", Run(Path.Combine(Environment.SystemDirectory, "schtasks.exe"), 30_000, "/query", "/tn", DetachTask).Exit != 0);
         Record($"{p} no KMDF debug values for usbip2_ude", WdfDebugValues().Count == 0, string.Join(", ", WdfDebugValues()));
+    }
+
+    /// <summary>HIDMaestro's filter on the root hub of the host controller
+    /// <paramref name="hc"/>, in its record and in the stack Windows runs,
+    /// and on no other hub.</summary>
+    static void HubFilterChecks(string p, string hc)
+    {
+        string? hub = Pnp.RootHubs().FirstOrDefault(id => Pnp.Present(id) && string.Equals(Pnp.Parent(id), hc, StringComparison.OrdinalIgnoreCase));
+        Record($"{p} the host controller's root hub lists {OwnFilter} and runs it",
+               hub != null && Pnp.UpperFilters(hub).Contains(OwnFilter, StringComparer.OrdinalIgnoreCase)
+               && Pnp.Stack(hub).Contains(@"\Driver\" + OwnFilter, StringComparer.OrdinalIgnoreCase),
+               hub == null ? "no root hub" : $"{hub}: UpperFilters {string.Join(";", Pnp.UpperFilters(hub))}, stack {string.Join(" <- ", Pnp.Stack(hub))}");
+        var others = Pnp.RootHubs().Where(id => !id.Equals(hub, StringComparison.OrdinalIgnoreCase)
+                                               && Pnp.UpperFilters(id).Contains(OwnFilter, StringComparer.OrdinalIgnoreCase)).ToList();
+        Record($"{p} no other root hub lists {OwnFilter}", others.Count == 0, string.Join(", ", others));
     }
 
     static void CleanChecks(string scenario, HMController? c, Exception? error, DateTime createdFrom)

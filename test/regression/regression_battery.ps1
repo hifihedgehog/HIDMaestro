@@ -2965,12 +2965,15 @@ function Scenario-Protected-Staging {
 # stays as it is. One sandbox runs the usbip-win2 part of a full removal, an
 # install cut short among its cases. Five more each start on a host controller
 # of an older usbip-win2 with no device since Windows started, which a
-# program's first create moves to the pinned release: one program on 0.9.8.0
-# and one on 0.9.7.5, two at once, one beside a program that holds the host
-# controller open, whose creates go through the older driver, and one after a
-# move Windows refused, which the create finishes. Exit 2 when Windows Sandbox
-# is not available. The sandboxes are machines of their own, so the battery
-# starts this probe before S01 and the slot collects its result.
+# program's first create moves to the pinned release, whose root hub then runs
+# HIDMaestro's filter: one program on 0.9.8.0 and one on 0.9.7.5, two at once,
+# one beside a program that holds the host controller open, whose creates go
+# through the older driver, and one after a move Windows refused, which the
+# create finishes. The programs that create run under an administrator's
+# account, as a user's do, and the one that holds the host controller open
+# runs as SYSTEM. Exit 2 when Windows Sandbox is not available. The sandboxes
+# are machines of their own, so the battery starts this probe before S01 and
+# the slot collects its result.
 function Scenario-Usbip-Clean-Install {
     $message = 'the usbip-win2 host controller install left a filter, Apps entry, folder, task or shortcut, broke a composite, ran a planted uninstaller, installed twice for two programs at once, a controller that was its Windows'' first game controller went away, restarted or lost its XInput slot after its create returned, a first create on an older usbip-win2 host controller failed or left it half moved, or the usbip-win2 removal took the wrong thing (see probe stdout)'
     # About four minutes, so a deadline of 45 minutes is far past

@@ -7,7 +7,10 @@
 // first, once nothing holds the host controller open. Each case runs in a
 // sandbox of its own, since a host controller that carried a device is not
 // moved until Windows restarts, and each program is a process of its own, so
-// its create is its first use of HIDMaestro. Every verdict reads the machine
+// its create is its first use of HIDMaestro. The programs that create run as
+// a user's do, under an administrator's account with its elevated token
+// (Accounts.cs), and the program that holds the host controller open runs as
+// SYSTEM or under another account. Every verdict reads the machine
 // directly: the request layout the driver answers, the image the kernel
 // holds, the package on the devnode and the reports a HID read returns.
 using System;
@@ -38,6 +41,10 @@ internal static partial class Program
     // usbiodef.h: GUID_DEVINTERFACE_USB_HUB.
     static readonly Guid HubInterface = new("F18A0E88-C30C-11D0-8815-00A0C906BED8");
 
+    // Where M's programs leave their answers and logs. They run under other
+    // accounts than this program, so every account may write there.
+    const string MoveDir = @"C:\HIDMaestroMove";
+
     // hmswd's driver install is ended after 90 s, and the wait for the moved
     // host controller is 60 s. A create that has not returned by then hangs.
     const int CreateLimitMs = 420_000;
@@ -53,7 +60,13 @@ internal static partial class Program
     /// <param name="Moves">How often it moved the host controller.</param>
     /// <param name="Speaks">The release whose layout the host controller
     /// answers once the create has returned.</param>
-    readonly record struct MoveAnswer(string? Ms, string Error, string Fault, int Moves, string Speaks)
+    /// <param name="Runs">How it ran right before the create: its account,
+    /// whether with an elevated token, SeDebugPrivilege in that token, and
+    /// what Windows said when it opened the program that holds the host
+    /// controller open. Then SeDebugPrivilege after the create.</param>
+    /// <param name="Later">What the SDK would say about the move if the
+    /// program's next create failed, empty when nothing.</param>
+    readonly record struct MoveAnswer(string? Ms, string Error, string Fault, int Moves, string Speaks, string Runs, string Later)
     {
         internal bool Created => Ms != null && Error.Length == 0;
         internal bool Works => Created && Fault.Length == 0;
@@ -68,15 +81,21 @@ internal static partial class Program
     /// <item>"one": one program, two creates.</item>
     /// <item>"two": two programs whose creates begin at the same
     /// moment.</item>
-    /// <item>"held": two programs one after the other while a third holds the
-    /// host controller open, and one more once it has ended. "hub" is the
-    /// same with the root hub held open.</item>
+    /// <item>"held": two programs one after the other while a third, which
+    /// runs as SYSTEM, holds the host controller open, and one more once it
+    /// has ended. "hub" is the same with the root hub held open, "other" with
+    /// the third under a plain account, and "own" with it under the account
+    /// of the programs that create, not elevated.</item>
     /// <item>"unfinished": a host controller whose move Windows refused. One
     /// program's create beside the program that holds it open, and its next
-    /// one once that program has ended.</item>
+    /// one once that program has ended. "unfinished-other" is the same with
+    /// the holder under a plain account. In "unfinished-two" another program
+    /// creates before that next one.</item>
     /// <item>"brief" and "late": a program lets go of the host controller 0.3
     /// and 2 s after the create began. "unfinished-late": the same 2 s after
     /// a move Windows refused.</item>
+    /// <item>"install": HMContext.InstallUsbipBackend, called on a thread
+    /// that owns a window.</item>
     /// </list></summary>
     static void Moved(string results, string release, string which)
     {
@@ -86,10 +105,15 @@ internal static partial class Program
             "two" => "two programs at once:",
             "held" => "held open by another program:",
             "hub" => "root hub held open by another program:",
+            "other" => "held open by another account's program:",
+            "own" => "held open by the same account's program:",
             "brief" => "held open 0.3 s into the create:",
             "late" => "held open 2 s into the create:",
             "unfinished" => "after a move Windows refused:",
+            "unfinished-other" => "after a move Windows refused, held open by another account's program:",
+            "unfinished-two" => "after a move Windows refused, two programs:",
             "unfinished-late" => "after a move Windows refused, held open 2 s into the create:",
+            "install" => "InstallUsbipBackend on a window's thread:",
             _ => throw new ArgumentException($"M has no case '{which}'"),
         };
         string inf = Path.Combine(ForeignDir, "usbip2_ude.inf");
@@ -118,20 +142,22 @@ internal static partial class Program
         var pipe = new System.IO.Pipes.AnonymousPipeServerStream(System.IO.Pipes.PipeDirection.In);
         new Thread(() => { try { pipe.ReadByte(); } catch { } }) { IsBackground = true }.Start();
 
+        SharedFolder(MoveDir);
+        int updates = UpdatesAsked();
         DateTime began = DateTime.UtcNow;
-        using var first = new EventWaitHandle(false, EventResetMode.ManualReset, MoveGoEvent + "1");
-        using var second = new EventWaitHandle(which != "unfinished", EventResetMode.ManualReset, MoveGoEvent + "2");
-        using var done = new EventWaitHandle(false, EventResetMode.ManualReset, MoveDoneEvent);
-        using var letGo = new EventWaitHandle(false, EventResetMode.ManualReset, MoveLetGoEvent);
+        using var first = SharedEvent(MoveGoEvent + "1", false);
+        using var second = SharedEvent(MoveGoEvent + "2", !which.StartsWith("unfinished", StringComparison.Ordinal));
+        using var done = SharedEvent(MoveDoneEvent, false);
+        using var letGo = SharedEvent(MoveLetGoEvent, false);
         try
         {
             switch (which)
             {
                 case "one":
                 {
-                    StartCreator(results, "a", "dualsense-composite", "dualshock-4-v2-composite");
+                    StartCreator("a", "dualsense-composite", "dualshock-4-v2-composite");
                     first.Set();
-                    var (a1, a2) = (Answer(results, "a", 1), Answer(results, "a", 2));
+                    var (a1, a2) = (Answer("a", 1), Answer("a", 2));
                     Judge(p, "the first create", a1);
                     Judge(p, "the second create", a2);
                     JudgeMove(p, hc, oldOem!, a1, a2);
@@ -139,10 +165,10 @@ internal static partial class Program
                 }
                 case "two":
                 {
-                    StartCreator(results, "a", "dualsense-composite");
-                    StartCreator(results, "b", "dualshock-4-v2-composite");
+                    StartCreator("a", "dualsense-composite");
+                    StartCreator("b", "dualshock-4-v2-composite");
                     first.Set();
-                    var (a, b) = (Answer(results, "a", 1), Answer(results, "b", 1));
+                    var (a, b) = (Answer("a", 1), Answer("b", 1));
                     Judge(p, "one program's create", a);
                     Judge(p, "the other program's create", b);
                     JudgeMove(p, hc, oldOem!, a, b);
@@ -150,50 +176,70 @@ internal static partial class Program
                 }
                 case "held":
                 case "hub":
+                case "other":
+                case "own":
                 {
-                    var holder = StartHolder(p, results, which == "hub" ? HubPath() : InterfacePath(VhciInterface, null));
+                    var holder = StartHolder(p, which == "hub" ? HubPath() : InterfacePath(VhciInterface, null),
+                                             which switch { "other" => PlainAccount, "own" => AdminAccount, _ => null });
                     first.Set();
-                    StartCreator(results, "a", "dualsense-composite", "dualshock-4-v2-composite");
-                    var (a1, a2) = (Answer(results, "a", 1), Answer(results, "a", 2));
-                    StartCreator(results, "b", "dualsense-edge-composite");
-                    var b = Answer(results, "b", 1);
+                    StartCreator("a", "dualsense-composite", "dualshock-4-v2-composite");
+                    var (a1, a2) = (Answer("a", 1), Answer("a", 2));
+                    StartCreator("b", "dualsense-edge-composite");
+                    var b = Answer("b", 1);
                     Judge(p, "the first create", a1);
                     Judge(p, "the second create", a2);
                     Judge(p, "another program's create", b);
-                    JudgeLeft(p, hc, layout, oldOem!, a1, a2, b);
+                    JudgeLeft(p, hc, layout, oldOem!, updates, a1, a2, b);
+                    // Windows lets a program open one of its own account.
+                    JudgeRuns(p, which == "own" ? "0" : "5", a1, b);
                     Record($"{p} that program held it open all along", !holder.HasExited);
                     done.Set();
                     EndHolder(letGo, holder);
                     foreach (var (program, _) in s_movers.Values) program.WaitForExit(60_000);
                     done.Reset();
-                    StartCreator(results, "c", "dualsense-composite");
-                    Judge(p, "a create once it has ended", Answer(results, "c", 1));
+                    StartCreator("c", "dualsense-composite");
+                    Judge(p, "a create once it has ended", Answer("c", 1));
+                    break;
+                }
+                case "install":
+                {
+                    StartMover("a", AdminAccount, elevated: true, "--move-install", MoveDir, "a");
+                    first.Set();
+                    var a = Answer("a", 1);
+                    Record($"{p} it succeeds", a.Created, a.Said);
+                    JudgeMove(p, hc, oldOem!, a);
+                    string[] seen = File.Exists(WindowFile(MoveDir)) ? File.ReadAllLines(WindowFile(MoveDir)) : new[] { "0", "0", "0", "0", "" };
+                    Record($"{p} the window answers while the host controller moves", int.Parse(seen[0]) >= 10 && 2 * long.Parse(seen[1]) < long.Parse(a.Ms ?? "0"),
+                           $"{seen[0]} messages answered, the slowest after {seen[1]} ms of {a.Ms ?? "0"} ms");
+                    Record($"{p} its progress comes on the thread that called", int.Parse(seen[2]) > 0 && seen[3] == "0", $"{seen[2]} message(s), {seen[3]} on another thread: {seen[4]}");
                     break;
                 }
                 case "brief":
                 case "late":
                 {
-                    var holder = StartHolder(p, results, InterfacePath(VhciInterface, null));
-                    StartCreator(results, "a", "dualsense-composite");
+                    var holder = StartHolder(p, InterfacePath(VhciInterface, null));
+                    StartCreator("a", "dualsense-composite");
                     first.Set();
                     Thread.Sleep(which == "brief" ? 300 : 2000);
                     EndHolder(letGo, holder);
-                    var a = Answer(results, "a", 1);
+                    var a = Answer("a", 1);
                     Judge(p, "the first create", a);
                     // A create waits a second for the program that holds a
                     // working host controller open.
                     if (which == "brief") JudgeMove(p, hc, oldOem!, a);
-                    else JudgeLeft(p, hc, layout, oldOem!, a);
+                    else JudgeLeft(p, hc, layout, oldOem!, updates, a);
                     break;
                 }
                 case "unfinished":
+                case "unfinished-other":
+                case "unfinished-two":
                 case "unfinished-late":
                 {
                     // What a program that asks for the move while the host
                     // controller is open leaves: the pinned package on the
                     // devnode, the older driver in the kernel, and the older
                     // package deleted.
-                    var holder = StartHolder(p, results, InterfacePath(VhciInterface, null));
+                    var holder = StartHolder(p, InterfacePath(VhciInterface, null), which == "unfinished-other" ? PlainAccount : null);
                     int asked = Pnp.ForceDriver(StagedPinnedInf(), UdeHardwareId);
                     var (deleted, _) = Run("pnputil.exe", 60_000, "/delete-driver", oldOem!);
                     Record($"{p} Windows kept the older driver and asks for a restart",
@@ -202,30 +248,42 @@ internal static partial class Program
                            $"force {asked}, delete {deleted}, {HostController(hc)}");
                     if (which == "unfinished-late")
                     {
-                        StartCreator(results, "a", "dualsense-composite");
+                        StartCreator("a", "dualsense-composite");
                         first.Set();
                         Thread.Sleep(2000);
                         EndHolder(letGo, holder);
-                        var a = Answer(results, "a", 1);
+                        var a = Answer("a", 1);
                         Judge(p, "the create", a);
                         JudgeMove(p, hc, oldOem!, a);
                         break;
                     }
                     first.Set();
-                    StartCreator(results, "a", "dualsense-composite", "dualsense-composite");
-                    var a1 = Answer(results, "a", 1);
+                    StartCreator("a", "dualsense-composite", "dualsense-composite");
+                    var a1 = Answer("a", 1);
                     Record($"{p} a create fails and names the program that holds the host controller open",
                            !a1.Created && a1.Error.StartsWith(nameof(HMResourceInUseException), StringComparison.Ordinal)
                            && a1.Error.Contains($"process {holder.Id}", StringComparison.Ordinal), a1.Said);
+                    JudgeRuns(p, "5", a1);
                     EndHolder(letGo, holder);
+                    var between = new List<MoveAnswer>();
+                    if (which == "unfinished-two")
+                    {
+                        StartCreator("b", "dualshock-4-v2-composite");
+                        between.Add(Answer("b", 1));
+                        Judge(p, "another program's create, once the holder has ended,", between[0]);
+                    }
                     second.Set();
-                    var a2 = Answer(results, "a", 2);
-                    Judge(p, "that program's next create, once the other has ended,", a2);
-                    JudgeMove(p, hc, oldOem!, a1, a2);
+                    var a2 = Answer("a", 2);
+                    Judge(p, "that program's next create, once the holder has ended,", a2);
+                    Record($"{p} a later failure of that program is not put down to the move", a2.Created && a2.Later.Length == 0, a2.Created ? a2.Later : "no controller");
+                    JudgeMove(p, hc, oldOem!, between.Prepend(a1).Append(a2).ToArray());
                     break;
                 }
             }
             Note($"{p} at the end {HostController(hc)}");
+            foreach (var (program, line) in SdkLog().Where(l => l.Line.Contains("handles were not read", StringComparison.Ordinal) || l.Line.Contains("left alone", StringComparison.Ordinal)
+                                                               || l.Line.Contains("still runs after an update", StringComparison.Ordinal)))
+                Note($"{p} program {program}: {line}");
             foreach (string e in Pnp.Events(began, new[] { hc }, Run)) Note($"{p} event {e}");
         }
         finally
@@ -240,6 +298,7 @@ internal static partial class Program
                 program.Dispose();
                 ready2.Dispose();
             }
+            foreach (string log in Directory.GetFiles(MoveDir, "*.log")) File.Copy(log, Path.Combine(results, Path.GetFileName(log)), true);
         }
     }
 
@@ -251,9 +310,22 @@ internal static partial class Program
         Record($"{p} a HID read of that controller returns the state it submits", a.Works, a.Created ? a.Fault : "no controller");
     }
 
+    /// <summary>The programs that create beside one that holds the host
+    /// controller open: each has an administrator's elevated token with
+    /// SeDebugPrivilege switched off right before its create and still off
+    /// after it, and <paramref name="opens"/> is what Windows says when it
+    /// opens the other one. Error 5 is a refusal.</summary>
+    static void JudgeRuns(string p, string opens, params MoveAnswer[] creates) =>
+        Record($"{p} the programs that create are elevated, {(opens == "0" ? "may" : "may not")} open that program, and keep the privileges they had",
+               creates.All(a => a.Runs == $"{AdminAccount}, elevated, SeDebugPrivilege off, opens the other with {opens}, then SeDebugPrivilege off"),
+               string.Join(" / ", creates.Select(a => a.Runs)));
+
     /// <summary>The move: one create made it, the driver that answers and
     /// the image the kernel holds are the pinned release's, Windows asks for
-    /// no restart, and the older package is out of the driver store.</summary>
+    /// no restart, the root hub has HIDMaestro's filter, which went on before
+    /// the move ended, and the older package is out of the driver store. An
+    /// attach of another program waits for the move's end, so it finds the
+    /// filter there.</summary>
     static void JudgeMove(string p, string hc, string oldOem, params MoveAnswer[] creates)
     {
         int moves = creates.Sum(a => a.Moves);
@@ -262,39 +334,58 @@ internal static partial class Program
                moves == 1 && SpokenLayout() == "0.9.8.1" && loaded.Count == 1 && loaded[0].StartsWith("0.9.8.1 ", StringComparison.Ordinal)
                && (Pnp.Read(hc).Status & DN_NEED_RESTART) == 0,
                $"{moves} move(s), {HostController(hc)}");
+        HubFilterChecks(p, hc);
+        // The SDK's own log, in which each program's lines are in order.
+        var said = SdkLog();
+        string? mover = said.Where(l => l.Line.Contains("host controller is 0.9.8.1 after ", StringComparison.Ordinal)).Select(l => l.Program).FirstOrDefault();
+        var steps = said.Where(l => l.Program == mover).Select(l => l.Line).ToList();
+        int end = steps.FindIndex(l => l.Contains("host controller is 0.9.8.1 after ", StringComparison.Ordinal));
+        int start = end < 0 ? -1 : steps.FindLastIndex(end, l => l.Contains("replacing the usbip-win2 ", StringComparison.Ordinal));
+        int filter = start < 0 ? -1 : steps.FindIndex(start, l => l.Contains("root hub filter pass: 1 hub(s), 1 filtered", StringComparison.Ordinal));
+        Record($"{p} the filter is on the root hub before the move ends", filter > start && filter < end && start >= 0,
+               mover == null ? "no program's log has a finished move" : $"program {mover}, lines {start}, {filter} and {end} of its log");
         Record($"{p} the older package is out of the driver store", !UdePackages().Contains(oldOem, StringComparer.OrdinalIgnoreCase),
                $"{oldOem}, store {string.Join(",", UdePackages())}");
     }
 
     /// <summary>No move: the older driver answers, its image is the one the
-    /// kernel holds and its service names, its package is on the devnode, and
-    /// Windows asks for no restart.</summary>
-    static void JudgeLeft(string p, string hc, string layout, string oldOem, params MoveAnswer[] creates)
+    /// kernel holds and its service names, its package is on the devnode and
+    /// alone in the driver store, Windows asks for no restart, and it was
+    /// asked for no driver update since the <paramref name="updates"/> that
+    /// came before.</summary>
+    static void JudgeLeft(string p, string hc, string layout, string oldOem, int updates, params MoveAnswer[] creates)
     {
+        int asked = UpdatesAsked() - updates;
         int moves = creates.Sum(a => a.Moves);
         var loaded = LoadedUde();
         string? service = ServiceImage();
-        Record($"{p} the older driver stays whole, with its own image, service and package",
-               moves == 0 && SpokenLayout() == layout && loaded.Count == 1 && service != null && loaded[0] == ReleaseOf(service)
+        Record($"{p} Windows is not asked for the pinned release's driver, and the older one stays whole",
+               moves == 0 && asked == 0 && updates > 0 && UdePackages().Count == 1 && SpokenLayout() == layout && loaded.Count == 1 && service != null && loaded[0] == ReleaseOf(service)
                && loaded[0].StartsWith("the older release ", StringComparison.Ordinal)
                && oldOem.Equals(Pnp.DriverInf(hc), StringComparison.OrdinalIgnoreCase) && (Pnp.Read(hc).Status & DN_NEED_RESTART) == 0,
-               $"{moves} move(s), {HostController(hc)}");
+               $"{moves} move(s), {asked} driver update(s) asked for, {HostController(hc)}");
     }
 
     // Each program M started, with the event it sets once it is ready.
     static readonly Dictionary<string, (Process Program, EventWaitHandle Ready)> s_movers = new(StringComparer.Ordinal);
 
-    static Process StartMover(string results, string name, params string[] args)
+    /// <summary>Starts this program with <paramref name="args"/> as SYSTEM,
+    /// or under an account.</summary>
+    static Process StartMover(string name, string? account, bool elevated, params string[] args)
     {
-        var ready = new EventWaitHandle(false, EventResetMode.ManualReset, MoveReadyEvent + name);
-        var psi = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true };
-        foreach (string a in args) psi.ArgumentList.Add(a);
-        if (DiagLog.On)
+        var ready = SharedEvent(MoveReadyEvent + name, false);
+        string exe = Environment.ProcessPath!;
+        if (account == PlainAccount)
         {
-            psi.ArgumentList.Add("diag");
-            psi.Environment["HIDMAESTRO_DIAG"] = "1";
+            // The folder this program runs from may be closed to it.
+            string own = Path.Combine(MoveDir, "probe");
+            Directory.CreateDirectory(own);
+            foreach (string f in Directory.GetFiles(AppContext.BaseDirectory)) File.Copy(f, Path.Combine(own, Path.GetFileName(f)), true);
+            exe = Path.Combine(own, Path.GetFileName(exe));
         }
-        var program = Process.Start(psi)!;
+        var program = account == null
+            ? Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true })!
+            : StartAs(account, elevated, exe, args);
         s_movers[name] = (program, ready);
         var sw = Stopwatch.StartNew();
         while (!ready.WaitOne(100))
@@ -305,15 +396,16 @@ internal static partial class Program
     /// <summary>A program that creates one controller of each profile, the
     /// first at "Go1" and the second at "Go2". It has loaded the catalog when
     /// this returns.</summary>
-    static void StartCreator(string results, string name, params string[] profiles) =>
-        StartMover(results, name, "--move-create", results, name, string.Join(',', profiles));
+    static void StartCreator(string name, params string[] profiles) =>
+        StartMover(name, AdminAccount, elevated: true, "--move-create", MoveDir, name, string.Join(',', profiles));
 
     /// <summary>The program that holds the device at <paramref name="path"/>
     /// open (<see cref="HoldOpen"/>).</summary>
-    static Process StartHolder(string p, string results, string? path)
+    static Process StartHolder(string p, string? path, string? account = null)
     {
-        var holder = StartMover(results, "holder", "--hold-open", results, "holder", path ?? "none");
-        Record($"{p} another program holds it open", !holder.HasExited, $"process {holder.Id}, {path ?? "no interface"}");
+        var holder = StartMover("holder", account, elevated: false, "--hold-open", MoveDir, "holder", path ?? "none");
+        File.WriteAllText(HolderFile(MoveDir), $"{holder.Id}");
+        Record($"{p} another program holds it open", !holder.HasExited, $"process {holder.Id}, {account ?? "SYSTEM"}, {path ?? "no interface"}");
         return holder;
     }
 
@@ -323,30 +415,48 @@ internal static partial class Program
         holder.WaitForExit(60_000);
     }
 
-    static string AnswerFile(string results, string name, int create) => Path.Combine(results, $"move-{name}-{create}.txt");
+    static string AnswerFile(string dir, string name, int create) => Path.Combine(dir, $"move-{name}-{create}.txt");
+    static string HolderFile(string dir) => Path.Combine(dir, "holder.txt");
+    static string WindowFile(string dir) => Path.Combine(dir, "window.txt");
+    static string LogFile(string dir, string name) => Path.Combine(dir, $"move-{name}-diag.log");
+
+    /// <summary>The SDK's diagnostic lines of every program M started that
+    /// uses it, by program.</summary>
+    static List<(string Program, string Line)> SdkLog()
+    {
+        var lines = new List<(string, string)>();
+        foreach (string name in s_movers.Keys)
+        {
+            if (!File.Exists(LogFile(MoveDir, name))) continue;
+            using var reader = new StreamReader(new FileStream(LogFile(MoveDir, name), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+            while (reader.ReadLine() is { } line) lines.Add((name, line));
+        }
+        return lines;
+    }
 
     /// <summary>What program <paramref name="name"/> reports about its create
     /// <paramref name="create"/>, once it has. No answer when the program
     /// ended before it, or when the create took longer than any wait in
     /// it.</summary>
-    static MoveAnswer Answer(string results, string name, int create)
+    static MoveAnswer Answer(string name, int create)
     {
-        string file = AnswerFile(results, name, create);
+        string file = AnswerFile(MoveDir, name, create);
         var sw = Stopwatch.StartNew();
         while (!File.Exists(file))
         {
             if (s_movers[name].Program.HasExited && !File.Exists(file) || sw.ElapsedMilliseconds >= CreateLimitMs)
-                return new MoveAnswer(null, "", "", 0, "");
+                return new MoveAnswer(null, "", "", 0, "", "no answer", "");
             Thread.Sleep(50);
         }
         string[] said = File.ReadAllLines(file);
-        return new MoveAnswer(said[0], said[1], said[2], int.Parse(said[3]), said[4]);
+        return new MoveAnswer(said[0], said[1], said[2], int.Parse(said[3]), said[4], said[5], said[6]);
     }
 
     /// <summary>One program of M (<see cref="StartCreator"/>). It keeps its
     /// controllers until the done event.</summary>
-    static int MoveCreate(string results, string name, string[] profiles)
+    static int MoveCreate(string dir, string name, string[] profiles)
     {
+        DiagLog.Start(LogFile(dir, name));
         using var ctx = new HMContext();
         ctx.LoadDefaultProfiles();
         using var done = EventWaitHandle.OpenExisting(MoveDoneEvent);
@@ -357,26 +467,87 @@ internal static partial class Program
             using (var go = EventWaitHandle.OpenExisting(MoveGoEvent + n)) go.WaitOne(CreateLimitMs);
             var profile = ctx.GetProfile(profiles[n - 1])!;
             int moves = LegacyMoves();
-            string error = "", fault = "";
-            DiagLog.Note($"probe: {name} creates {profile.Id}");
+            DebugPrivilegeOff();
+            string error = "", fault = "", runs = Runs(dir);
+            DiagLog.Note($"probe: {name} creates {profile.Id}, {runs}");
             var took = Stopwatch.StartNew();
             try { controllers.Add(ctx.CreateController(profile, $"{name}-{n}")); }
             catch (Exception ex) { error = $"{ex.GetType().Name}: {ex.Message}".Replace('\r', ' ').Replace('\n', ' '); }
             took.Stop();
-            DiagLog.Note($"probe: {name}'s create of {profile.Id} returned after {took.ElapsedMilliseconds} ms {error}");
+            DiagLog.Note($"probe: {name}'s create of {profile.Id} returned after {took.ElapsedMilliseconds} ms {error}, SeDebugPrivilege {DebugPrivilege()}");
             moves = LegacyMoves() - moves;
             string speaks = SpokenLayout() ?? "none";
             if (error.Length == 0)
                 try { fault = Fault(controllers[^1], profile) ?? ""; }
                 catch (Exception ex) { fault = $"{ex.GetType().Name}: {ex.Message}".Replace('\r', ' ').Replace('\n', ' '); }
-            // Written beside its name and renamed, so a reader finds it whole.
-            string file = AnswerFile(results, name, n);
-            File.WriteAllLines(file + ".part", new[] { $"{took.ElapsedMilliseconds}", error, fault, $"{moves}", speaks });
-            File.Move(file + ".part", file);
+            WriteAnswer(dir, name, n, took.ElapsedMilliseconds, error, fault, moves, speaks, $"{runs}, then SeDebugPrivilege {DebugPrivilege()}", Later());
         }
         done.WaitOne(900_000);
         foreach (var c in controllers) c.Dispose();
         return 0;
+    }
+
+    /// <summary>How this program runs (<see cref="MoveAnswer"/>).</summary>
+    static string Runs(string dir) =>
+        $"{Environment.UserName}, {(Environment.IsPrivilegedProcess ? "elevated" : "not elevated")}, SeDebugPrivilege {DebugPrivilege()}" +
+        (File.Exists(HolderFile(dir)) ? $", opens the other with {OpenForHandles(int.Parse(File.ReadAllText(HolderFile(dir))))}" : "");
+
+    /// <summary>Writes an answer beside its name and renames it, so a reader
+    /// finds it whole.</summary>
+    static void WriteAnswer(string dir, string name, int create, long ms, string error, string fault, int moves, string speaks, string runs, string later)
+    {
+        string file = AnswerFile(dir, name, create);
+        File.WriteAllLines(file + ".part", new[] { $"{ms}", error, fault, $"{moves}", speaks, runs, later });
+        File.Move(file + ".part", file);
+    }
+
+    /// <summary>The program of "install": it calls InstallUsbipBackend on a
+    /// thread that owns a message-only window, while another thread sends
+    /// that window one message after the other.</summary>
+    static int MoveInstall(string dir, string name)
+    {
+        DiagLog.Start(LogFile(dir, name));
+        using (var ready = EventWaitHandle.OpenExisting(MoveReadyEvent + name)) ready.Set();
+        using (var go = EventWaitHandle.OpenExisting(MoveGoEvent + "1")) go.WaitOne(CreateLimitMs);
+        IntPtr window = CreateWindowExW(0, "Static", "", 0, 0, 0, 0, 0, -3 /* HWND_MESSAGE */, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        if (window == IntPtr.Zero) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "CreateWindowEx failed.");
+        int caller = Environment.CurrentManagedThreadId, answered = 0;
+        long slowest = 0;
+        bool over = false;
+        var sender = new Thread(() =>
+        {
+            while (!Volatile.Read(ref over))
+            {
+                var wait = Stopwatch.StartNew();
+                if (SendMessageTimeoutW(window, 0 /* WM_NULL */, IntPtr.Zero, IntPtr.Zero, 0 /* SMTO_NORMAL */, 60_000, out _) == IntPtr.Zero) break;
+                answered++;
+                slowest = Math.Max(slowest, wait.ElapsedMilliseconds);
+                Thread.Sleep(5);
+            }
+        }) { IsBackground = true };
+        var progress = new List<(int Thread, string Text)>();
+        string error = "", runs = Runs(dir);
+        int moves = LegacyMoves();
+        sender.Start();
+        var took = Stopwatch.StartNew();
+        try { HMContext.InstallUsbipBackend(text => { lock (progress) progress.Add((Environment.CurrentManagedThreadId, text)); }); }
+        catch (Exception ex) { error = $"{ex.GetType().Name}: {ex.Message}".Replace('\r', ' ').Replace('\n', ' '); }
+        took.Stop();
+        Volatile.Write(ref over, true);
+        // The last message can be on its way to this thread.
+        while (!sender.Join(20)) PeekMessageW(out _, IntPtr.Zero, 0, 0, 0);
+        File.WriteAllLines(WindowFile(dir), new[] { $"{answered}", $"{slowest}", $"{progress.Count}", $"{progress.Count(m => m.Thread != caller)}", string.Join(" / ", progress.Select(m => m.Text)) });
+        WriteAnswer(dir, name, 1, took.ElapsedMilliseconds, error, "", LegacyMoves() - moves, SpokenLayout() ?? "none", runs, Later());
+        return 0;
+    }
+
+    /// <summary>What the SDK says about the move when a create fails for
+    /// another reason, empty when nothing (AfterFailedMove).</summary>
+    static string Later()
+    {
+        var method = Installer.GetMethod("AfterFailedMove", BindingFlags.NonPublic | BindingFlags.Static);
+        if (method == null) return "UsbipDriverInstaller.AfterFailedMove is not in this SDK";
+        return method.Invoke(null, new object[] { new TimeoutException("the create failed for another reason") }) is Exception said ? $"{said.GetType().Name}: {said.Message}" : "";
     }
 
     /// <summary>Null when a read of the controller's HID interface returns
@@ -449,12 +620,34 @@ internal static partial class Program
     /// child.</summary>
     static string? HubPath() => Installed().Hub is { } hub ? InterfacePath(HubInterface, hub) : null;
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr CreateWindowExW(uint exStyle, string className, string title, uint style, int x, int y, int width, int height,
+        IntPtr parent, IntPtr menu, IntPtr instance, IntPtr parameter);
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern IntPtr SendMessageTimeoutW(IntPtr window, uint message, IntPtr wParam, IntPtr lParam, uint flags, uint timeoutMs, out IntPtr result);
+    /// <param name="message">MSG, 48 bytes on a 64-bit Windows.</param>
+    [DllImport("user32.dll")]
+    static extern bool PeekMessageW(out Message message, IntPtr window, uint first, uint last, uint remove);
+    [StructLayout(LayoutKind.Sequential, Size = 48)]
+    struct Message { public IntPtr Window; }
     [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
     static extern uint CM_Get_Device_Interface_List_SizeW(out uint len, ref Guid g, string? deviceId, uint flags);
     [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
     static extern uint CM_Get_Device_Interface_ListW(ref Guid g, string? deviceId, char[] buffer, uint len, uint flags);
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool ReadFile(SafeFileHandle file, byte[] buffer, int length, out int read, IntPtr overlapped);
+
+    /// <summary>How many driver updates of the host controller Windows was
+    /// asked for, from its device installation log.</summary>
+    static int UpdatesAsked()
+    {
+        string log = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "INF", "setupapi.dev.log");
+        using var reader = new StreamReader(new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+        int asked = 0;
+        while (reader.ReadLine() is { } line)
+            if (line.StartsWith(">>>", StringComparison.Ordinal) && line.Contains($"(UpdateDriverForPlugAndPlayDevices) - {UdeHardwareId}]", StringComparison.OrdinalIgnoreCase)) asked++;
+        return asked;
+    }
 
     /// <summary>The image the usbip2_ude service names, or null.</summary>
     static string? ServiceImage() =>
