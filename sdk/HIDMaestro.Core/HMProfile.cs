@@ -106,9 +106,10 @@ public sealed class HMProfile
     public bool HasDeviceModel => !Inner.Resolved.Model.IsEmpty;
 
     /// <summary>The device builds each input report itself, from the state
-    /// a program submits, so <see cref="HMController.SubmitRawReport(byte[])"/>
-    /// and the other raw submits are refused for it and
-    /// <see cref="HMController.SubmitState"/> is the way in. A consumer that
+    /// a program submits. <see cref="HMController.SubmitRawReport"/> and
+    /// <see cref="HMController.SubmitRawExtendedReport"/> take its state
+    /// block, byte for byte and of the state block's size, and throw
+    /// <see cref="ArgumentException"/> for any other length. A consumer that
     /// mirrors the SDK's rule reads this rather than an identity.</summary>
     public bool BuildsItsOwnReports => Inner.BuildsItsOwnReports;
 

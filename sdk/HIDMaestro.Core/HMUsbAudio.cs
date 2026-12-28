@@ -131,11 +131,12 @@ public sealed class HMAudioOutput
 
     /// <summary>True while the host has the stream open: from its
     /// SET_INTERFACE to a streaming alternate setting until the one that
-    /// parks it. On a transport that never forwards SET_INTERFACE
-    /// (usbip-win2 0.9.8.1 beside an older filter driver), true from the
-    /// first isochronous transfer until the transfers stop. It reads the
-    /// device's state, so it changes the moment the host's request does,
-    /// before <see cref="StreamingChanged"/> reports the change if an
+    /// parks it. Where SET_INTERFACE does not arrive, as on a root hub that
+    /// has not loaded HIDMaestro's filter yet, true from the first
+    /// isochronous transfer until the transfers stop. The same holds for a
+    /// device Windows restarted, once it has carried sound for 200 ms. It
+    /// reads the device's state, so it changes the moment the host's request
+    /// does, before <see cref="StreamingChanged"/> reports the change if an
     /// earlier audio handler is still running.</summary>
     public bool IsStreaming => _engine.GetAltSetting(_interfaceNumber) != 0;
 

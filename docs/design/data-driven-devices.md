@@ -391,15 +391,15 @@ A profile keeps every behavior today's code gives it, however it was made. Today
 
 | Identity | Model |
 |---|---|
-| VID 054C, PID 05C4, 09CC or 0BA0 | the DualShock 4 Sony answers, the Bluetooth variant for `connection: "bluetooth"` |
+| VID 054C, PID 05C4, 09CC or 0BA0 | the DualShock 4 Sony answers, the Bluetooth variant for `connection: "bluetooth"`. Since 2.4.4 09CC has its own pair, with that pad's firmware report 0xA3 |
 | VID 054C, PID 0DF2 | the Edge Sony answers, likewise |
-| VID 054C, any other PID | the default Sony answers, likewise |
+| VID 054C, any other PID | the default Sony answers, likewise. Since 2.4.4 0268 takes `dualshock-3`'s answers and 03D5 takes `ps-move`'s |
 | VID 057E, PID 2009, Bluetooth | `switch-pro`'s model |
 | VID 057E, PID 2009, USB | `switch-pro-usb`'s model |
 | VID 045E, "xbox" in the id, name or product string, no upper filter | the companion with today's wired-gamepad answers |
 | `sixaxisCompatible: true` | `dualshock-3-full`'s model |
 
-Each entry is written from the gate it replaces, and DD-0's recordings of the gates are its test. The code that reads the table is general: it compares a profile's identity with each entry's fields and names no device.
+Each entry is written from the gate it replaces, and DD-0's recordings of the gates are its test, except for the four Sony entries 2.4.4 added, which give a real pad's answers. The code that reads the table is general: it compares a profile's identity with each entry's fields and names no device.
 
 A profile's model resolves at load, group by group, since each of today's gates is independent of the others: the answers (`featureStubs`, `valueSources`), the protocol (`protocol`, `stateBlock`, `inputReports`, `liveFeatureReports`) and the presentation (`xinput`, `driverPid`). Within a group the first of these that applies wins, no two sources merge, and loading never refuses a profile for a model it takes by name or by identity:
 
@@ -424,7 +424,7 @@ For these devices, read from real descriptors and identities on disk (Controller
 | Xbox 360 wireless pad through the receiver (045E:02A1 under xusb22) | companion | the same |
 | Xbox One or Series pad on USB under xinputhid (045E:02FF), over Bluetooth (02FD) or BLE (0B13, 0B12, 0B22) | companion, when the product string says Xbox | the same |
 | Switch Pro over Bluetooth / over USB | Switch responder | `switch-pro` / `switch-pro-usb` |
-| DualShock 3 on USB, under DsHidMini's SXS mode, or over BthPS3 | Sony answers (default branch, CRC on Bluetooth) | the default Sony answers, Bluetooth variant over BthPS3 |
+| DualShock 3 on USB, under DsHidMini's SXS mode, or over BthPS3 | Sony answers (default branch, CRC on Bluetooth) | the default Sony answers, Bluetooth variant over BthPS3. Since 2.4.4 `dualshock-3`'s own answers |
 | DualShock 4 v1, either descriptor revision, USB or Bluetooth | Sony answers (DualShock 4 branch) | the DualShock 4 Sony answers |
 | DualSense or Edge, USB or Bluetooth | Sony answers | the default or Edge Sony answers |
 
@@ -714,7 +714,7 @@ These are development measurements on the 16-core laptop, not the release build'
 ## What a program sees change
 
 - Descriptor-built axes round to nearest. An unsigned axis of 2^n - 1 counts rests one count higher (0..255 rests at 128, 0..65535 at 32768), except where a profile's `axisCenters` gives its device's center. Every raw value a program reads from a device and passes back now arrives as that value, except on a 16-bit centered axis, where a program that normalizes in float gets 64 or 65 values just above the center back one count low. XInput thumbs rest at 0 and 0, and every XInput trigger byte arrives as passed, where today 252 of 256 arrive one lower. A stick the program does not write rests at its center, and a NaN in `Axes` writes the axis's rest value on every path, never the value of a fallback key, where today it wrote what each encoding gave a NaN (XInput X full left and Y full up, the codec's sticks and the Switch 2 Pro's at 0).
-- A profile keeps the behavior today's gates give its identity, through the catalog's identity defaults, unless it carries its own model, names one, or says `"deviceModel": "none"`. The extractor names the model in the JSON it writes, `FromProfile` copies the whole profile, and `HMProfile.DeviceModelSource` and `DeviceModelProblem` say where a model came from and what went wrong.
+- A profile keeps the behavior today's gates give its identity, through the catalog's identity defaults, unless it carries its own model, names one, or says `"deviceModel": "none"`. Since 2.4.4 054C:0268, 054C:03D5 and 054C:09CC get their own pads' answers instead. The extractor names the model in the JSON it writes, `FromProfile` copies the whole profile, and `HMProfile.DeviceModelSource` and `DeviceModelProblem` say where a model came from and what went wrong.
 - `HMProfileBuilder.FromProfile` copies the whole profile, so a plain copy of a USB/IP persona is a USB/IP persona and a copy of `dualshock-3-full` keeps `sixaxisCompatible`. Replacing a descriptor the builder holds with different bytes drops every key its report format governs ("Profiles made outside the catalog"), so a program sets the layout, the input size and the rest again after the new descriptor. A builder given no VID or PID still refuses, and a copy keeps its source's, 0x0000 included.
 - A usbip answer table from v1.7 to v1.13 has no `notify` keys and keeps publishing the feature-read notification on every answered GET, since `notify` defaults to true on usbip. An entry stops it with `"notify": false`.
 - `SubmitRawReport` on a device that builds its own reports writes its state block, and throws `ArgumentException` for another length. The Switch 2 Pro composite threw `NotSupportedException`.
