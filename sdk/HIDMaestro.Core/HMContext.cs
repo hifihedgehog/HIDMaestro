@@ -841,8 +841,9 @@ public sealed class HMContext : IDisposable
     /// install HIDMaestro's driver. Nothing changes.</exception>
     /// <exception cref="HMResourceInUseException">As for
     /// <see cref="CreateController(HMProfile, string)"/>, and on the USB/IP
-    /// backend when every port of the host controller holds a
-    /// device.</exception>
+    /// backend when every port of the host controller holds a device, or
+    /// when a program keeps an older driver on it that takes no device. The
+    /// message names that program.</exception>
     /// <exception cref="HMProfileException">As for
     /// <see cref="CreateController(HMProfile)"/>, and a <c>usbConfiguration</c>
     /// pin that does not fit the profile.</exception>
