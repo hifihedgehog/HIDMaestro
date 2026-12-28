@@ -420,16 +420,28 @@ internal static partial class UsbipDriverInstaller
     /// off a device only once every handle to it is closed. Where no host
     /// controller answers there is nothing to move, and the install comes
     /// with the device (<see cref="EnsureReady"/>). A create goes on whatever
-    /// came of the move, on the driver that answers.</summary>
+    /// came of the move, on the driver that answers.
+    ///
+    /// <para>The move takes the host controller and its root hub out of the
+    /// tree and back, which Windows asks about as it does about a removal,
+    /// and it can last a minute. So a thread that owns a window lets the
+    /// window answer meanwhile, as in the session sweep
+    /// (<see cref="WindowThread.Run"/>).</para></summary>
     /// <exception cref="InvalidOperationException">This process is removing
     /// HIDMaestro.</exception>
     internal static void MoveLegacyTransport()
     {
         if (s_legacyChecked || !IsInstalled) return;
-        // The claim through the removal gate, with no lock of the SDK's
-        // held, as before every machine-wide write.
-        if (!MachineClaims.ClaimBeforeWrite()) throw new InvalidOperationException(MachineClaims.RemovingHereMessage);
-        ReplaceLegacyTransportOnce(null);
+        // This thread's own handle, which the thread that runs the move
+        // cannot close.
+        VhciClient.CloseHeld();
+        WindowThread.Run(() =>
+        {
+            // The claim through the removal gate, with no lock of the SDK's
+            // held, as before every machine-wide write.
+            if (!MachineClaims.ClaimBeforeWrite()) throw new InvalidOperationException(MachineClaims.RemovingHereMessage);
+            ReplaceLegacyTransportOnce(null);
+        });
     }
 
     internal static void ReplaceLegacyTransportOnce(Action<string>? progress)
