@@ -45,6 +45,7 @@ internal static partial class Program
     {
         Console.WriteLine($"\n-- A recording of {seconds} s --");
         bool feeding = true;
+        long longestPause = 0;
         var feeder = new Thread(() =>
         {
             var block = new byte[192 * 4];
@@ -54,7 +55,17 @@ internal static partial class Program
                 BitConverter.TryWriteBytes(block.AsSpan(i), v);
                 BitConverter.TryWriteBytes(block.AsSpan(i + 2), v);
             }
-            while (Volatile.Read(ref feeding)) { c.UsbAudio!.Microphone.Submit(block); Thread.Sleep(3); }
+            // 100 ms stay ahead of the host, so only a pause of this thread
+            // longer than that leaves a gap of the feed's own.
+            long before = Stopwatch.GetTimestamp();
+            while (Volatile.Read(ref feeding))
+            {
+                while (c.UsbAudio!.Microphone.BufferedBytes < 100 * 192 && c.UsbAudio.Microphone.Submit(block) > 0) { }
+                Thread.Sleep(3);
+                long now = Stopwatch.GetTimestamp();
+                Volatile.Write(ref longestPause, Math.Max(Volatile.Read(ref longestPause), now - before));
+                before = now;
+            }
         }) { IsBackground = true };
         feeder.Start();
         // Windows works out a packet's time in the kernel. In a virtual
@@ -97,14 +108,42 @@ internal static partial class Program
         var packets = client.AudioCaptureClient;
         long frames = 0, count = 0, badTime = 0;
         double first = 0, last = 0, youngest = double.MaxValue, oldest = double.MinValue, youngestI = double.MaxValue, oldestI = double.MinValue;
+        // Where the tone goes silent, and where Windows closes the stream.
+        var gaps = new System.Collections.Generic.List<string>();
+        var closed = new System.Collections.Generic.List<string>();
+        long at0 = -1, position = 0, silent = 0, longestGap = 0;
+        bool floats = client.MixFormat.BitsPerSample == 32;
+        int channels = client.MixFormat.Channels;
+        void EndGap()
+        {
+            if (silent >= rate / 50) { gaps.Add(FormattableString.Invariant($"{silent * 1000.0 / rate:F0} ms at {(position - silent) / (double)rate:F2} s")); longestGap = Math.Max(longestGap, silent); }
+            silent = 0;
+        }
+        float[] sound = [];
+        void Listen(IntPtr data, int n, AudioClientBufferFlags flags)
+        {
+            if (sound.Length < n * channels) sound = new float[n * channels];
+            if (floats) System.Runtime.InteropServices.Marshal.Copy(data, sound, 0, n * channels);
+            else for (int i = 0; i < n; i++) sound[i * channels] = System.Runtime.InteropServices.Marshal.ReadInt16(data, i * channels * 2);
+            for (int i = 0; i < n; i++, position++)
+            {
+                bool quiet = (flags & AudioClientBufferFlags.Silent) != 0 || Math.Abs(sound[i * channels]) < 1e-5f;
+                if (!quiet) { if (at0 < 0) at0 = position; EndGap(); }
+                else if (at0 >= 0) silent++;
+            }
+        }
+        var clock = new Stopwatch();
+        void Stream(HMMicrophoneInput _, bool open) { if (!open && clock.IsRunning) lock (closed) closed.Add(FormattableString.Invariant($"{clock.Elapsed.TotalSeconds:F2} s")); }
+        c.UsbAudio!.Microphone.StreamingChanged += Stream;
         client.Start();
-        var clock = Stopwatch.StartNew();
+        clock.Start();
         while (clock.Elapsed.TotalSeconds < seconds + 0.2)
         {
             Thread.Sleep(5);
             while (packets.GetNextPacketSize() > 0)
             {
-                packets.GetBuffer(out int n, out var flags, out _, out long at);
+                IntPtr data = packets.GetBuffer(out int n, out var flags, out _, out long at);
+                Listen(data, n, flags);
                 double age = (Now100ns() - at) / 1e4, ageI = (Interrupt100ns() - at) / 1e4;
                 packets.ReleaseBuffer(n);
                 frames += n;
@@ -117,8 +156,11 @@ internal static partial class Program
                 oldestI = Math.Max(oldestI, ageI);
             }
         }
+        clock.Stop();
+        EndGap();
         client.Stop();
         file.Join(15_000);
+        c.UsbAudio.Microphone.StreamingChanged -= Stream;
         Volatile.Write(ref feeding, false);
         feeder.Join(200);
         double heard = frames / (double)rate, span = (last - first) / 1e7;
@@ -126,6 +168,15 @@ internal static partial class Program
         // misses them by far: a file of 0.08 s, and packets from seconds to
         // days old.
         Check($"{seconds} s of recording hold {seconds} s of sound", Math.Abs(heard - seconds) < 1.5, $"{heard:F2} s");
+        lock (closed)
+            Check("Windows keeps the microphone open for the whole recording", closed.Count == 0, closed.Count == 0 ? "" : $"closed {closed.Count} times: {string.Join(", ", closed)}");
+        double pause = longestPause * 1000.0 / Stopwatch.Frequency;
+        if (at0 < 0)
+            Console.WriteLine("  [note] this machine's audio engine hands out silence, so no gap is looked for");
+        else if (gaps.Count > 0 && pause > 90)
+            Console.WriteLine($"  [note] the thread that feeds the tone stood still for {pause:F0} ms, so gaps are not judged: {string.Join(", ", gaps)}");
+        else
+            Check("and the tone has no gap", gaps.Count == 0, $"{gaps.Count} gaps of 20 ms or more, the longest {longestGap * 1000.0 / rate:F0} ms, the feed's longest pause {pause:F0} ms{(gaps.Count == 0 ? "" : ": " + string.Join(", ", gaps))}");
         string times = $"{count} packets, {youngest:F1} to {oldest:F1} ms old as they were read, {span:F2} s from the first to the last, {badTime} without a time";
         if (EarlierFilterAnswers() is { } hub)
             Console.WriteLine($"  [note] {hub} runs an earlier usbip-win2 release's filter until it next starts. Its bus time counts calls, so no packet's time is checked: {times}");
