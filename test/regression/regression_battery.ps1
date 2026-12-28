@@ -3790,6 +3790,27 @@ function Scenario-Digitizer {
     if ($failed.Count -gt 0) { throw ($failed -join ' AND ') }
 }
 
+# DirectInput force feedback as a game plays it (ffb_game_check). Offline:
+# the numbers, a full pool, a reset, the pool and the state of a USB/IP
+# device over a socket, then the live run's checks against recorded lines
+# with one fault at a time. Live, on each backend: a 64-bit and a 32-bit
+# game on a joystick and on a gamepad, every report compared.
+function Scenario-Ffb-Game {
+    $failed = @()
+    try {
+        Invoke-Probe -Dir 'ffb_game_check' -Exe 'FfbGameCheck.exe' -Arguments 'offline' -Tag 'offline' `
+                     -Message 'a USB/IP device no longer numbers effects, frees them or answers its pool and state as DirectInput needs, or a check of the live run lets a fault through (see probe stdout)'
+    } catch { $failed += $_.Exception.Message }
+    $backends = if ((Get-MachineArch) -eq 'arm64' -or $env:HIDMAESTRO_BACKEND -eq 'usbip') { @('usbip') } else { @('umdf2', 'usbip') }
+    foreach ($backend in $backends) {
+        try {
+            Invoke-Probe -Dir 'ffb_game_check' -Exe 'FfbGameCheck.exe' -Arguments "live $backend" -Tag "live-$backend" -SkipCodes @(2) `
+                         -Message "a DirectInput game's forces on $backend no longer arrive whole and under their effects' numbers (see probe stdout)"
+        } catch { $failed += $_.Exception.Message }
+    }
+    if ($failed.Count -gt 0) { throw ($failed -join ' AND ') }
+}
+
 # ====================================================================
 #  Runner
 # ====================================================================
@@ -3909,7 +3930,8 @@ $scenarios = @(
     @{ Name = 'S113_Bluetooth_Xbox_Hid';         Body = ${function:Scenario-Bluetooth-Xbox-Hid} },
     @{ Name = 'S114_Create_Stands';              Body = ${function:Scenario-Create-Stands} },
     @{ Name = 'S115_Identity_Fidelity';          Body = ${function:Scenario-Identity-Fidelity} },
-    @{ Name = 'S116_Digitizer';                  Body = ${function:Scenario-Digitizer} }
+    @{ Name = 'S116_Digitizer';                  Body = ${function:Scenario-Digitizer} },
+    @{ Name = 'S117_Ffb_Game';                   Body = ${function:Scenario-Ffb-Game} }
 )
 
 # What this machine has that a scenario part cannot be given by staging

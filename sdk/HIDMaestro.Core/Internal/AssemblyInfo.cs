@@ -85,6 +85,7 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("BluetoothHidCheck")]
 [assembly: InternalsVisibleTo("StandardAxesCheck")]
 [assembly: InternalsVisibleTo("SwitchProSdl3Check")]
+[assembly: InternalsVisibleTo("FfbGameCheck")]
 // The profile check tool in the release ZIP runs a profile's programs on the
 // interpreter to measure them (tools\HIDMaestroProfileCheck).
 [assembly: InternalsVisibleTo("HIDMaestroProfileCheck")]

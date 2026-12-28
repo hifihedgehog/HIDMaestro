@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- ffb_game_check: a DirectInput game, as a 32-bit and as a 64-bit
+       program, plays forces on a virtual controller, and the probe checks
+       every report that arrives. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <PlatformTarget>$(HMTargetArchitecture)</PlatformTarget>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>FfbGameCheck</AssemblyName>
+    <!-- game\ is a program of its own, built below. -->
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="*.cs" />
+    <!-- Another running program that holds HIDMaestro state. -->
+    <Compile Include="..\probe_common\SdkConsumers.cs" Link="SdkConsumers.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\sdk\HIDMaestro.Core\HIDMaestro.Core.csproj" />
+  </ItemGroup>
+
+  <!-- The game, once for each width, with the C# compiler that is part of
+       every Windows 10 and 11, ARM64 included. Both run on ARM64 as they are,
+       so -p:HMTargetArchitecture changes nothing here. -->
+  <PropertyGroup>
+    <_FfbCsc>$(SystemRoot)\Microsoft.NET\Framework64\v4.0.30319\csc.exe</_FfbCsc>
+    <_FfbGameSource>$(MSBuildProjectDirectory)\game\FfbGame.cs</_FfbGameSource>
+  </PropertyGroup>
+  <ItemGroup>
+    <FfbGameWidth Include="x64;x86" />
+  </ItemGroup>
+  <Target Name="BuildFfbGames" AfterTargets="Build" Inputs="$(_FfbGameSource);$(MSBuildProjectFullPath)" Outputs="$(OutDir)FfbGame-%(FfbGameWidth.Identity).exe">
+    <Error Condition="!Exists('$(_FfbCsc)')" Text="$(_FfbCsc) is not there. The game is built with the C# compiler of .NET Framework 4, which is part of Windows." />
+    <Exec Command="&quot;$(_FfbCsc)&quot; -nologo -warnaserror+ -optimize+ -target:exe -platform:%(FfbGameWidth.Identity) &quot;-out:$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(OutDir)'))FfbGame-%(FfbGameWidth.Identity).exe&quot; &quot;$(_FfbGameSource)&quot;" />
+  </Target>
+</Project>
