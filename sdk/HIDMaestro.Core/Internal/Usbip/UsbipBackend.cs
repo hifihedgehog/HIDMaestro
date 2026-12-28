@@ -1061,9 +1061,12 @@ internal sealed class UsbipBackendHandle : IDisposable
     /// <summary>Unplug the device and plug it in again on this server's
     /// location, so Windows enumerates it anew: the hub reads its
     /// descriptors again, the Microsoft OS string among them. Waits up to
-    /// <paramref name="leaveWaitMs"/> (already scaled) for the devnode
-    /// <paramref name="instanceId"/> to leave the device tree before the
-    /// attach, and runs <paramref name="whileAway"/> between the two.
+    /// <paramref name="leaveWaitMs"/> (already scaled) for the device to
+    /// leave the devnode <paramref name="instanceId"/> before the attach, and
+    /// runs <paramref name="whileAway"/> between the two. Its argument says
+    /// that another device is on the devnode by then: Windows names one
+    /// device of a serial by it, and one that arrives while this device is
+    /// plugged out gets the name.
     /// Returns the vhci port of the new import. Throws
     /// <see cref="ObjectDisposedException"/> when the controller is disposed,
     /// before or during the re-plug, and plugs nothing in from then
@@ -1071,25 +1074,36 @@ internal sealed class UsbipBackendHandle : IDisposable
     /// (<see cref="UsbipEmulatedDevice.UnlessRetired"/>). A re-plug of the
     /// device that is under way ends first
     /// (<see cref="UsbipEmulatedDevice.TakeReplugTurn"/>).</summary>
-    public int Replug(string instanceId, int leaveWaitMs, Action? whileAway = null, Action? undo = null)
+    public int Replug(string instanceId, int leaveWaitMs, Action<bool>? whileAway = null, Action? undo = null)
     {
         if (Volatile.Read(ref _disposed) != 0 || !Device.TakeReplugTurn()) throw new ObjectDisposedException(nameof(UsbipBackendHandle));
         try { return ReplugInTurn(instanceId, leaveWaitMs, whileAway, undo); }
         finally { Device.EndReplugTurn(); }
     }
 
-    private int ReplugInTurn(string instanceId, int leaveWaitMs, Action? whileAway, Action? undo)
+    private int ReplugInTurn(string instanceId, int leaveWaitMs, Action<bool>? whileAway, Action? undo)
     {
+        // The devnode is this device's until it leaves. One present after the
+        // unplug with a later arrival is another device's, and so is one the
+        // import is not on any more, after a drop since the caller looked.
+        // Windows counts an arrival in 100 ns, and between the two lie this
+        // device's whole enumeration and its unplug. A restart of the devnode
+        // moves the time too, and one between this reading and the unplug
+        // lets the attach come while the devnode is still leaving, which
+        // costs a second re-plug at most.
+        long? arrival = WinUsbBinding.ArrivalOf(instanceId);
+        bool own = WinUsbBinding.ImportIsOn(this, instanceId);
+        bool Stays() => own && UsbRecords.Present(instanceId) && (arrival == null || WinUsbBinding.ArrivalOf(instanceId) == arrival);
         if (!Device.UnlessRetired(() => UsbipBackend.PlugOut(_server, Device)))
             throw new ObjectDisposedException(nameof(UsbipBackendHandle));
         try
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            while (UsbRecords.Present(instanceId) && !Device.Retired && sw.ElapsedMilliseconds < leaveWaitMs) Thread.Sleep(20);
+            while (Stays() && !Device.Retired && sw.ElapsedMilliseconds < leaveWaitMs) Thread.Sleep(20);
             if (Device.Retired) throw new ObjectDisposedException(nameof(UsbipBackendHandle));
-            if (UsbRecords.Present(instanceId))
+            if (Stays())
                 throw new InvalidOperationException($"{instanceId} did not leave within {leaveWaitMs / 1000} s of its unplug.");
-            whileAway?.Invoke();
+            whileAway?.Invoke(UsbRecords.Present(instanceId));
             // The device's reader sees the old connection end, and the device
             // takes the next import of its bus id (UsbipEmulatedDevice.TryClaim).
             return AttachWithin(leaveWaitMs, AttachForProbe);

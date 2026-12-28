@@ -259,6 +259,15 @@ DeviceName = ""{deviceName}""
         // Set at dispose, under Gate. Read without it by the waits, which
         // give up once it is set.
         internal volatile bool Stopped;
+        // The binding goes by the device's Microsoft OS descriptors, set by
+        // each BindWinUsb call.
+        internal volatile bool ByDescriptors;
+        // The driver the device had before it asked for WinUSB with them,
+        // under Gate (HoldOn).
+        internal (string? Service, string? Inf) Before;
+        // A re-plug of the binding's own is under way. Its import is no
+        // re-import to bind again.
+        internal volatile bool Replugs;
         // Where the program's BindWinUsb call stands, under Gate.
         internal BindPhase Phase;
         // A re-import came while that call ran, under Gate.
@@ -299,30 +308,16 @@ DeviceName = ""{deviceName}""
             keeper.Phase = BindPhase.Binding;
             keeper.Missed = false;
         }
-        // A machine that refuses the package: the device asks for WinUSB
-        // itself, and keeps asking on every import after a drop, so no
-        // re-bind is kept.
-        if (BindsByOsDescriptors())
-        {
-            try
-            {
-                var bound = BindByOsDescriptors(controller, handle, keeper);
-                lock (keeper.Gate) keeper.Phase = BindPhase.Kept;
-                return bound;
-            }
-            catch
-            {
-                lock (keeper.Gate) keeper.Phase = BindPhase.Refused;
-                throw;
-            }
-        }
+        // On a machine that refuses the package the device asks for WinUSB
+        // itself.
+        keeper.ByDescriptors = BindsByOsDescriptors();
         // Set before the bind, so a drop and re-import while it runs is
         // bound once it returns. The server's port tracker reports each port
         // on a thread that holds the device's port lock, so the bind runs
         // elsewhere.
-        handle.Device.Reattached = _ => QueueRebind(controller, handle, keeper);
+        handle.Device.Reattached = _ => { if (!keeper.Replugs) QueueRebind(controller, handle, keeper); };
         HMWinUsbBinding result;
-        try { result = BindKept(controller, handle, keeper, rebind: false); }
+        try { result = BindOnce(controller, handle, keeper, rebind: false); }
         catch
         {
             handle.Device.Reattached = null;
@@ -385,7 +380,7 @@ DeviceName = ""{deviceName}""
         }
         try
         {
-            var result = BindKept(controller, handle, keeper, rebind: true);
+            var result = BindOnce(controller, handle, keeper, rebind: true);
             DeviceOrchestrator.LogDiag($"    winusb: binding after a re-import: {result}");
         }
         catch (ObjectDisposedException) { }
@@ -407,6 +402,9 @@ DeviceName = ""{deviceName}""
             catch (Exception rex) { DeviceOrchestrator.LogDiag($"    winusb: releasing {left} failed: {rex.Message}"); }
         }
     }
+
+    private static HMWinUsbBinding BindOnce(HMController controller, Usbip.UsbipBackendHandle handle, Keeper keeper, bool rebind) =>
+        keeper.ByDescriptors ? BindByOsDescriptors(controller, handle, keeper, rebind) : BindKept(controller, handle, keeper, rebind);
 
     /// <summary>Bind, then release the controller's hold on a devnode its
     /// device left, with no lock held.</summary>
@@ -609,7 +607,7 @@ DeviceName = ""{deviceName}""
 
     /// <summary>True when the controller's import is on
     /// <paramref name="instanceId"/>.</summary>
-    private static bool ImportIsOn(Usbip.UsbipBackendHandle handle, string instanceId)
+    internal static bool ImportIsOn(Usbip.UsbipBackendHandle handle, string instanceId)
     {
         int port = Usbip.VhciClient.FindLocation("127.0.0.1", handle.ServerPort, handle.Device.BusId);
         var d = handle.Device.Descriptors;
@@ -674,7 +672,7 @@ DeviceName = ""{deviceName}""
     /// <summary>When the present devnode last arrived
     /// (DEVPKEY_Device_LastArrivalDate, devpkey.h, a FILETIME), or null when
     /// it is not present or has no arrival recorded.</summary>
-    private static long? ArrivalOf(string instanceId)
+    internal static long? ArrivalOf(string instanceId)
     {
         if (CM_Locate_DevNodeW(out uint dev, instanceId, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) return null;
         var key = DEVPKEY_Device_LastArrivalDate;

@@ -105,7 +105,10 @@
 //      g, h and i. A bound adapter whose connection drops, plugged in again
 //         by the SDK itself: alone, beside another program that plugs one in
 //         at the same moment, and in a program that exits at that moment.
-//         DroppedImport.cs has the detail.
+//         DroppedImport.cs has the detail, and of part j.
+//      j. The binding by the device's own descriptors, which a machine uses
+//         where Windows refuses HIDMaestro's packages, when another adapter
+//         takes the devnode of one that is plugged out.
 //    Parts 1, 4 and 6 run while part 8 holds the deploy lock, part 2 while
 //    part 9 waits for its re-import, and parts 3 and b while part c waits
 //    for its re-import, each after that part when it ends before the wait
@@ -122,7 +125,7 @@
 //    Parts 1, 4, 5 and 6 test the SDK's pnputil runner and the transport's
 //    install and repair, which run on every machine, and run as written.
 //    "--z-parts=<characters>" after the section letters runs only those
-//    parts. Parts 8, 9 and c to i bind a real adapter and dispose it, which
+//    parts. Parts 8, 9 and c to j bind a real adapter and dispose it, which
 //    on an SDK below the departing-devnode rule they were written for
 //    (WinUsbBinding.DepartingDevnodeRule 7) can change the driver of a
 //    devnode on its way out. Each asks the program for the rule first and
@@ -159,8 +162,9 @@ internal static partial class Program
         if (ZPart('e')) PartTimed("Ze", () => { ZHeldOpenAtTeardown(); Clean(); });
         if (ZPart('f')) PartTimed("Zf", () => { ZSingleInfInstall(); Clean(); });
         if (ZPart('g')) PartTimed("Zg", () => { ZComesBackBound(); Clean(); });
-        if (ZPart('h')) PartTimed("Zh", () => { ZOtherArrivesAtTheDrop(); Clean(); });
+        if (ZPart('h')) PartTimed("Zh", () => { ZOtherArrivesAtTheDrop("Zh", new int?[] { null, 40, 4, 0, -3 }); Clean(); });
         if (ZPart('i')) PartTimed("Zi", () => { ZExitAfterDrop(); Clean(); });
+        if (ZPart('j')) PartTimed("Zj", () => { ZByDescriptors(); Clean(); });
     }
 
     /// <summary>Parts that run inside another part's wait. They run once,
@@ -1325,6 +1329,9 @@ internal static partial class Program
 ///                         restore. same: the entry already has this
 ///                         program's holder when queued
 ///   zcert &lt;name&gt;          DriverBuilder.EnsureTestCertificate(name)
+///   zdescriptors          bind WinUSB by the device's own descriptors from
+///                         here on, as where Windows refuses HIDMaestro's
+///                         packages (WinUsbBinding.OsDescriptorsForProbe)
 ///   zleavetohost          leave a device whose connection drops to the host
 ///                         controller's own attempt 30 s later, as the SDK
 ///                         does once it has plugged one in again five times
@@ -1465,6 +1472,9 @@ internal static class PeerZ
                 s_bind.Start();
                 return "OK zbindasync";
             }
+            case "zdescriptors":
+                Sdk.GetType("HIDMaestro.Internal.WinUsbBinding")!.GetField("OsDescriptorsForProbe", Any)!.SetValue(null, true);
+                return "OK zdescriptors";
             case "zleavetohost":
             {
                 var hook = Sdk.GetType("HIDMaestro.Internal.Usbip.UsbipServer")?.GetField("PlugInAgainForProbe", Any)
