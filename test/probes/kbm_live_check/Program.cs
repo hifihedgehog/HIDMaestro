@@ -39,13 +39,17 @@
 //      TypingGuard.cs): the mouse is in a container of its own. A mouse in
 //      the computer's own container is the control. It runs before J,
 //      whose cleanup removes the control keyboard.
+//   L. A key or button held as a USB/IP connection drops goes up once the
+//      program lets go of it, and one pressed while the device is away
+//      arrives (DropHeld.cs). It runs alone, with --drop-held.
 //
 // The burst moves the cursor 300 counts and back, and D puts it at the
 // center of the screen. The probe puts the cursor back at the end. K alone
 // clicks and types, the left button, K and Space, and holds each one in a
-// low-level hook, so no program gets it. Every other section leaves mouse
-// buttons 1 to 5 alone, and its only keys are F24 and Scroll Lock, pressed
-// twice so its state ends where it began.
+// low-level hook, so no program gets it. L holds mouse button 5 the same
+// way. Every other section leaves mouse buttons 1 to 5 alone, and its only
+// keys are F24 and Scroll Lock, pressed twice so its state ends where it
+// began.
 // Requires elevation. Exit 0 PASS / 1 FAIL / 2 when another SDK
 // consumer is running.
 //
@@ -55,6 +59,8 @@
 // section K alone.
 // --order N, --dispose-ack N, --key-lag and --held-on-kill are measurements on
 // either backend, described in Bench.cs. The first two need no Raw Input.
+// --return-timing N measures how soon Windows reads a device that is back
+// after a drop, described in DropHeld.cs.
 
 using System;
 using System.Collections.Generic;
@@ -488,6 +494,13 @@ internal static class Program
                  : Bench.HoldShiftChild(bctx);
         }
 
+        // The dropped connections go to the session at the console by
+        // themselves.
+        int returnsAt = Array.IndexOf(argv, "--return-timing");
+        bool drops = argv.Contains("--drop-held");
+        if ((drops || returnsAt > 0) && RawInputSink.NoRawInputHere(out _))
+            return DropHeld.InUsersSession(string.Join(" ", argv.Skip(1)));
+
         // Every check here reads Raw Input. Exit 3, which the battery reads as
         // a skip, unlike the running consumer's 2.
         if (RawInputSink.NoRawInputHere(out string why))
@@ -501,6 +514,15 @@ internal static class Program
         using var ctx = new HMContext();
         ctx.LoadDefaultProfiles();
         ctx.InstallDriver();
+
+        if (returnsAt > 0)
+            return DropHeld.ReturnTiming(ctx, returnsAt + 1 < argv.Length && int.TryParse(argv[returnsAt + 1], out int returns) ? returns : 10);
+        if (drops)
+        {
+            DropHeld.Run(ctx, argv.Contains("--pass-button"), Check);
+            Console.WriteLine($"=== {s_total - s_failures}/{s_total} checks passed ===");
+            return s_failures == 0 ? 0 : 1;
+        }
 
         if (Environment.GetCommandLineArgs().Contains("--typing-guard"))
         {

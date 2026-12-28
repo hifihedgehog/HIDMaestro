@@ -10,7 +10,8 @@ using System.Threading;
 
 internal sealed class RawInputSink : IDisposable
 {
-    public sealed record Mouse(IntPtr Device, ushort Flags, ushort ButtonFlags, int X, int Y, short ButtonData = 0);
+    /// <summary>A mouse message, <see cref="Ticks"/> as a key's.</summary>
+    public sealed record Mouse(IntPtr Device, ushort Flags, ushort ButtonFlags, int X, int Y, short ButtonData = 0, long Ticks = 0);
     /// <summary>A keyboard message. <see cref="Ticks"/> is the Stopwatch
     /// timestamp at which this window read it.</summary>
     public sealed record Key(IntPtr Device, ushort VKey, ushort Flags, ushort MakeCode, long Ticks = 0);
@@ -130,7 +131,8 @@ internal sealed class RawInputSink : IDisposable
                     // RAWMOUSE: usFlags, pad, usButtonFlags, usButtonData,
                     // ulRawButtons, lLastX, lLastY.
                     Mice.Enqueue(new Mouse(h->hDevice, *(ushort*)data, *(ushort*)(data + 4),
-                                           *(int*)(data + 12), *(int*)(data + 16), *(short*)(data + 6)));
+                                           *(int*)(data + 12), *(int*)(data + 16), *(short*)(data + 6),
+                                           System.Diagnostics.Stopwatch.GetTimestamp()));
                     break;
                 case RIM_TYPEKEYBOARD:
                     Keys.Enqueue(new Key(h->hDevice, *(ushort*)(data + 6), *(ushort*)(data + 2), *(ushort*)data,

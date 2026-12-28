@@ -2899,11 +2899,20 @@ function Scenario-Kbm-Descriptors {
 # frame before the device goes. With a desktop it also reads F24 up in
 # Windows after each Dispose. A keyboard unplugged too soon after the
 # release leaves the key down in about half of them, so it takes eight.
+#
+# The --drop-held run closes the connection of a USB/IP keyboard, a keyboard
+# without LEDs and a mouse with a key or button down. It goes up in Windows
+# once the program lets go of it, while the device is away or after its
+# return, and one pressed while the device is away arrives. From session 0
+# the probe runs it in the session of the user signed in at the console, and
+# with nobody signed in there, or the session locked, it is a skip, exit 3.
 function Scenario-Kbm-Raw-Input {
     Invoke-Probe -Dir 'kbm_live_check' -Exe 'KbmLiveCheck.exe' `
                  -Message 'a virtual keyboard or mouse reached Raw Input wrong, lost input, or did not start (see probe stdout)' -SkipCodes 2, 3
     Invoke-Probe -Dir 'kbm_live_check' -Exe 'KbmLiveCheck.exe' -Arguments '--dispose-ack 8' -Tag 'dispose-ack' `
                  -Message 'a disposed keyboard did not deliver its release frame before it went, or left its key down (see probe stdout)' -SkipCodes 2
+    Invoke-Probe -Dir 'kbm_live_check' -Exe 'KbmLiveCheck.exe' -Arguments '--drop-held' -Tag 'drop-held' `
+                 -Message 'a key or mouse button stayed down in Windows after a USB/IP connection dropped, or one pressed meanwhile did not arrive (see probe stdout)' -SkipCodes 2, 3
 }
 
 # S71: programs that embed HIDMaestro, side by side on one machine. Each
@@ -3962,7 +3971,7 @@ $script:NotQualifyingParts = [ordered]@{
     NoSteam        = 'the Steam client is not on this machine: S54, and the Steam part of S65'
     NoSteamUpdater = "Steam's hardware updater is not on this machine: S62"
     NoSteamVR      = 'SteamVR is not on this machine: phase 2 of S50, and parts I11 and OF7 of S72'
-    Session0       = "this battery runs in session 0: S37's Raw Input checks, S50's legacy reader app, S67's WGI readings of the XUSB pad, S70, and sections C and Y of S71"
+    Session0       = "this battery runs in session 0: S37's Raw Input checks, S50's legacy reader app, S67's WGI readings of the XUSB pad, S70's Raw Input checks, and sections C and Y of S71"
     Arm64          = "Windows on ARM64 refuses HIDMaestro's driver package, with which its signing certificate is made: the signing parts of S61"
 }
 
