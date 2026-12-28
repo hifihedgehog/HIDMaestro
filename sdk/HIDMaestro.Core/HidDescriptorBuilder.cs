@@ -536,8 +536,6 @@ public sealed class HidDescriptorBuilder
             _currentPage = 0x01;
         }
         _bytes.AddRange(new byte[] { 0xA1, 0x00 });       // Collection (Physical)
-        _bytes.AddRange(new byte[] { 0x09, usage1 });      // Usage (X or Z)
-        _bytes.AddRange(new byte[] { 0x09, usage2 });      // Usage (Y or Rz)
         _bytes.AddRange(new byte[] { 0x15, 0x00 });        // Logical Minimum (0)
         if (bits <= 8)
         {
@@ -548,9 +546,13 @@ public sealed class HidDescriptorBuilder
             _bytes.AddRange(new byte[] { 0x27, (byte)(logMax & 0xFF), (byte)((logMax >> 8) & 0xFF),
                                                 (byte)((logMax >> 16) & 0xFF), (byte)(logMax >> 24) });
         }
-        _bytes.AddRange(new byte[] { 0x95, 0x02 });        // Report Count (2)
+        _bytes.AddRange(new byte[] { 0x95, 0x01 });        // Report Count (1)
         _bytes.AddRange(new byte[] { 0x75, (byte)bits });   // Report Size (bits)
-        _bytes.AddRange(new byte[] { 0x81, 0x02 });        // Input (Data,Var,Abs)
+        // One item per axis: DirectInput lists the axes of one item from the
+        // last to the first, and a program that steers with the first axis
+        // that takes a force (SDL_HAPTIC_STEERING_AXIS) would push Y.
+        _bytes.AddRange(new byte[] { 0x09, usage1, 0x81, 0x02 });  // Usage (X or Z), Input (Data,Var,Abs)
+        _bytes.AddRange(new byte[] { 0x09, usage2, 0x81, 0x02 });  // Usage (Y or Rz), Input (Data,Var,Abs)
         _bytes.Add(0xC0);                                   // End Collection
 
         _totalInputBits += bits * 2;
