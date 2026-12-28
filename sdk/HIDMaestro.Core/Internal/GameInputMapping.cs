@@ -57,12 +57,26 @@ internal static class GameInputMapping
     /// emits, and the order WGI numbered its axes in was X, Y, Z, Rz, Rx,
     /// Ry: indices 0 to 5 of the table. A descriptor that lists the same
     /// usages in one item (DualSense: X, Y, Z, Rz then Rx, Ry) came out as
-    /// X, Y, Z, Rx, Ry, Rz instead, so no other shape qualifies.</summary>
+    /// X, Y, Z, Rx, Ry, Rz instead, so no other shape qualifies.
+    ///
+    /// <para>The same pad with <see cref="HidDescriptorBuilder.AddPidFfbBlock"/>
+    /// has X and Y in an item each and the block's output and feature reports
+    /// under IDs of their own. WGI numbered its axes the same (measured on
+    /// Windows 11 26200, 2026-12-28), so it qualifies as well.</para></summary>
     internal static bool HasMeasuredShape(byte[] d)
     {
         var expected = new[]
         {
             new uint[] { 0x30, 0x31 },
+            new uint[] { 0x32, 0x35 },
+            new uint[] { 0x33 },
+            new uint[] { 0x34 },
+            new uint[] { 0x39 },
+        };
+        var expectedWithForceFeedback = new[]
+        {
+            new uint[] { 0x30 },
+            new uint[] { 0x31 },
             new uint[] { 0x32, 0x35 },
             new uint[] { 0x33 },
             new uint[] { 0x34 },
@@ -75,7 +89,12 @@ internal static class GameInputMapping
         int applications = map.Collections.Count;
         bool tlcIsGamePad = applications > 0 && map.Collections[0].Is(0x01, 0x05);
         var reportIds = new HashSet<byte>();
-        foreach (var r in map.Reports) reportIds.Add(r.ReportId);
+        var inputIds = new HashSet<byte>();
+        foreach (var r in map.Reports)
+        {
+            reportIds.Add(r.ReportId);
+            if (r.Kind == HidReportKind.Input) inputIds.Add(r.ReportId);
+        }
         var values = new List<uint[]>();
         int buttons = 0;
         foreach (var r in map.Reports)
@@ -97,11 +116,10 @@ internal static class GameInputMapping
             }
         }
 
-        if (applications != 1 || !tlcIsGamePad || reportIds.Count > 1 || buttons < 10) return false;
-        if (values.Count != expected.Length) return false;
-        for (int k = 0; k < expected.Length; k++)
-            if (!values[k].SequenceEqual(expected[k])) return false;
-        return true;
+        if (applications != 1 || !tlcIsGamePad || inputIds.Count > 1 || buttons < 10) return false;
+        bool Lists(uint[][] items) =>
+            values.Count == items.Length && !items.Where((item, k) => !values[k].SequenceEqual(item)).Any();
+        return reportIds.Count <= 1 ? Lists(expected) : Lists(expectedWithForceFeedback);
     }
 
     private static bool AllOnPage(HidField f, ushort page)

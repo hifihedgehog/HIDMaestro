@@ -51,6 +51,18 @@ public sealed class HidDescriptorBuilder
     private bool _xUsed, _yUsed, _zUsed, _rxUsed, _ryUsed, _rzUsed,
                  _sliderUsed, _dialUsed;
 
+    // Where AddStick wrote the X/Y stick and how many bits its axes have. With
+    // the force feedback block the two axes have an Input item each
+    // (StickCollection), whichever call came first.
+    private (int At, int Bits)? _xyStick;
+    private bool _hasPidFfbBlock;
+
+    // Where AddPidFfbBlock's bytes begin. An input added later goes in front
+    // of them (PutInput), because an item behind the block would inherit its
+    // report ID 0x11. Null without the block, and once raw bytes have ended
+    // the collection the block is in.
+    private int? _pidFfbBlockAt;
+
     // The Usage Page in effect after the last emitted item, or 0xFFFF when
     // unknown. AddStick emits no page of its own, so a stick added after
     // AddButtons used to land on the Button page. It now restates Generic
@@ -496,6 +508,12 @@ public sealed class HidDescriptorBuilder
         return this;
     }
 
+    private void PutInput(byte[] items)
+    {
+        _bytes.InsertRange(_pidFfbBlockAt ?? _bytes.Count, items);
+        _pidFfbBlockAt += items.Length;
+    }
+
     /// <summary>Add a paired-axis stick inside a Physical collection. The Usage
     /// pair is drawn from the four-slot pool [X/Y, Z/Rz, Rx/Ry, Slider/Dial] in
     /// priority order; each call claims the next free pair so repeated
@@ -528,35 +546,46 @@ public sealed class HidDescriptorBuilder
                 "extra single-axis controls (rudders, throttles, brake/clutch pedals).");
         byte usage1 = pair.Value.u1, usage2 = pair.Value.u2;
 
-        int logMax = (1 << bits) - 1;
-
         if (_currentPage != 0x01)
         {
-            _bytes.AddRange(new byte[] { 0x05, 0x01 });   // Usage Page (Generic Desktop)
+            PutInput(new byte[] { 0x05, 0x01 });   // Usage Page (Generic Desktop)
             _currentPage = 0x01;
         }
-        _bytes.AddRange(new byte[] { 0xA1, 0x00 });       // Collection (Physical)
-        _bytes.AddRange(new byte[] { 0x15, 0x00 });        // Logical Minimum (0)
-        if (bits <= 8)
-        {
-            _bytes.AddRange(new byte[] { 0x26, (byte)(logMax & 0xFF), (byte)(logMax >> 8) });
-        }
-        else
-        {
-            _bytes.AddRange(new byte[] { 0x27, (byte)(logMax & 0xFF), (byte)((logMax >> 8) & 0xFF),
-                                                (byte)((logMax >> 16) & 0xFF), (byte)(logMax >> 24) });
-        }
-        _bytes.AddRange(new byte[] { 0x95, 0x01 });        // Report Count (1)
-        _bytes.AddRange(new byte[] { 0x75, (byte)bits });   // Report Size (bits)
-        // One item per axis: DirectInput lists the axes of one item from the
-        // last to the first, and a program that steers with the first axis
-        // that takes a force (SDL_HAPTIC_STEERING_AXIS) would push Y.
-        _bytes.AddRange(new byte[] { 0x09, usage1, 0x81, 0x02 });  // Usage (X or Z), Input (Data,Var,Abs)
-        _bytes.AddRange(new byte[] { 0x09, usage2, 0x81, 0x02 });  // Usage (Y or Rz), Input (Data,Var,Abs)
-        _bytes.Add(0xC0);                                   // End Collection
+        bool isXy = usage1 == 0x30;
+        if (isXy && !_hasPidFfbBlock) _xyStick = (_bytes.Count, bits);
+        PutInput(StickCollection(usage1, usage2, bits, itemPerAxis: isXy && _hasPidFfbBlock));
 
         _totalInputBits += bits * 2;
         return this;
+    }
+
+    /// <summary>One stick: a Physical collection with one Input item for both
+    /// axes, or one for each. The report's bytes are the same either way.
+    /// <c>HidReportBuilder.ResolveSemantics</c> takes Z and Rz, or Rx and Ry,
+    /// for a stick when one item holds both and for triggers when each has its
+    /// own, so only the X/Y stick may be split.</summary>
+    private static byte[] StickCollection(byte usage1, byte usage2, int bits, bool itemPerAxis)
+    {
+        int logMax = (1 << bits) - 1;
+        var b = new List<byte>(24) { 0xA1, 0x00 };          // Collection (Physical)
+        if (!itemPerAxis)
+            b.AddRange(new byte[] { 0x09, usage1, 0x09, usage2 });   // Usage (X or Z), Usage (Y or Rz)
+        b.AddRange(new byte[] { 0x15, 0x00 });              // Logical Minimum (0)
+        if (bits <= 8)
+            b.AddRange(new byte[] { 0x26, (byte)(logMax & 0xFF), (byte)(logMax >> 8) });
+        else
+            b.AddRange(new byte[] { 0x27, (byte)(logMax & 0xFF), (byte)((logMax >> 8) & 0xFF),
+                                          (byte)((logMax >> 16) & 0xFF), (byte)(logMax >> 24) });
+        b.AddRange(new byte[] { 0x95, (byte)(itemPerAxis ? 1 : 2) });   // Report Count
+        b.AddRange(new byte[] { 0x75, (byte)bits });        // Report Size (bits)
+        if (itemPerAxis)
+        {
+            b.AddRange(new byte[] { 0x09, usage1, 0x81, 0x02 });     // Usage, Input (Data,Var,Abs)
+            b.AddRange(new byte[] { 0x09, usage2 });
+        }
+        b.AddRange(new byte[] { 0x81, 0x02 });              // Input (Data,Var,Abs)
+        b.Add(0xC0);                                        // End Collection
+        return b.ToArray();
     }
 
     /// <summary>Add a single-axis trigger. The Usage is drawn from the four-
@@ -596,18 +625,18 @@ public sealed class HidDescriptorBuilder
 
         int logMax = (1 << bits) - 1;
 
-        _bytes.AddRange(new byte[] { 0x05, 0x01 });        // Usage Page (Generic Desktop)
+        PutInput(new byte[] { 0x05, 0x01 });        // Usage Page (Generic Desktop)
         _currentPage = 0x01;
-        _bytes.AddRange(new byte[] { 0x09, usage });        // Usage (Rx or Ry)
-        _bytes.AddRange(new byte[] { 0x15, 0x00 });        // Logical Minimum (0)
+        PutInput(new byte[] { 0x09, usage });        // Usage (Rx or Ry)
+        PutInput(new byte[] { 0x15, 0x00 });        // Logical Minimum (0)
         if (bits <= 8)
-            _bytes.AddRange(new byte[] { 0x26, (byte)(logMax & 0xFF), (byte)(logMax >> 8) });
+            PutInput(new byte[] { 0x26, (byte)(logMax & 0xFF), (byte)(logMax >> 8) });
         else
-            _bytes.AddRange(new byte[] { 0x27, (byte)(logMax & 0xFF), (byte)((logMax >> 8) & 0xFF),
+            PutInput(new byte[] { 0x27, (byte)(logMax & 0xFF), (byte)((logMax >> 8) & 0xFF),
                                                 (byte)((logMax >> 16) & 0xFF), (byte)(logMax >> 24) });
-        _bytes.AddRange(new byte[] { 0x95, 0x01 });        // Report Count (1)
-        _bytes.AddRange(new byte[] { 0x75, (byte)bits });   // Report Size (bits)
-        _bytes.AddRange(new byte[] { 0x81, 0x02 });        // Input (Data,Var,Abs)
+        PutInput(new byte[] { 0x95, 0x01 });        // Report Count (1)
+        PutInput(new byte[] { 0x75, (byte)bits });   // Report Size (bits)
+        PutInput(new byte[] { 0x81, 0x02 });        // Input (Data,Var,Abs)
 
         _totalInputBits += bits;
 
@@ -644,31 +673,31 @@ public sealed class HidDescriptorBuilder
         int min = logicalMin ?? 0;
         int max = logicalMax ?? (int)((1L << bits) - 1);
 
-        _bytes.AddRange(new byte[] { 0x05, page });        // Usage Page
+        PutInput(new byte[] { 0x05, page });        // Usage Page
         _currentPage = page;
-        _bytes.AddRange(new byte[] { 0x09, usage });       // Usage
+        PutInput(new byte[] { 0x09, usage });       // Usage
 
         // Logical Minimum: pick the smallest item form that fits.
         if (min >= sbyte.MinValue && min <= sbyte.MaxValue)
-            _bytes.AddRange(new byte[] { 0x15, (byte)min });
+            PutInput(new byte[] { 0x15, (byte)min });
         else if (min >= short.MinValue && min <= short.MaxValue)
-            _bytes.AddRange(new byte[] { 0x16, (byte)(min & 0xFF), (byte)((min >> 8) & 0xFF) });
+            PutInput(new byte[] { 0x16, (byte)(min & 0xFF), (byte)((min >> 8) & 0xFF) });
         else
-            _bytes.AddRange(new byte[] { 0x17, (byte)min, (byte)(min >> 8),
+            PutInput(new byte[] { 0x17, (byte)min, (byte)(min >> 8),
                                                  (byte)(min >> 16), (byte)(min >> 24) });
 
         // Logical Maximum: same item-size selection rule.
         if (max >= 0 && max <= sbyte.MaxValue)
-            _bytes.AddRange(new byte[] { 0x25, (byte)max });
+            PutInput(new byte[] { 0x25, (byte)max });
         else if (max >= 0 && max <= ushort.MaxValue)
-            _bytes.AddRange(new byte[] { 0x26, (byte)(max & 0xFF), (byte)((max >> 8) & 0xFF) });
+            PutInput(new byte[] { 0x26, (byte)(max & 0xFF), (byte)((max >> 8) & 0xFF) });
         else
-            _bytes.AddRange(new byte[] { 0x27, (byte)max, (byte)(max >> 8),
+            PutInput(new byte[] { 0x27, (byte)max, (byte)(max >> 8),
                                                  (byte)(max >> 16), (byte)(max >> 24) });
 
-        _bytes.AddRange(new byte[] { 0x95, 0x01 });        // Report Count (1)
-        _bytes.AddRange(new byte[] { 0x75, (byte)bits });  // Report Size
-        _bytes.AddRange(new byte[] { 0x81, 0x02 });        // Input (Data,Var,Abs)
+        PutInput(new byte[] { 0x95, 0x01 });        // Report Count (1)
+        PutInput(new byte[] { 0x75, (byte)bits });  // Report Size
+        PutInput(new byte[] { 0x81, 0x02 });        // Input (Data,Var,Abs)
 
         _totalInputBits += bits;
         return this;
@@ -694,15 +723,15 @@ public sealed class HidDescriptorBuilder
         int pad = (8 - (total % 8)) % 8;
         declaredCount += pad;
 
-        _bytes.AddRange(new byte[] { 0x05, 0x09 });        // Usage Page (Button)
+        PutInput(new byte[] { 0x05, 0x09 });        // Usage Page (Button)
         _currentPage = 0x09;
-        _bytes.AddRange(new byte[] { 0x19, 0x01 });        // Usage Minimum (1)
-        _bytes.AddRange(new byte[] { 0x29, (byte)declaredCount }); // Usage Maximum (declaredCount)
-        _bytes.AddRange(new byte[] { 0x15, 0x00 });        // Logical Minimum (0)
-        _bytes.AddRange(new byte[] { 0x25, 0x01 });        // Logical Maximum (1)
-        _bytes.AddRange(new byte[] { 0x95, (byte)declaredCount }); // Report Count
-        _bytes.AddRange(new byte[] { 0x75, 0x01 });        // Report Size (1)
-        _bytes.AddRange(new byte[] { 0x81, 0x02 });        // Input (Data,Var,Abs)
+        PutInput(new byte[] { 0x19, 0x01 });        // Usage Minimum (1)
+        PutInput(new byte[] { 0x29, (byte)declaredCount }); // Usage Maximum (declaredCount)
+        PutInput(new byte[] { 0x15, 0x00 });        // Logical Minimum (0)
+        PutInput(new byte[] { 0x25, 0x01 });        // Logical Maximum (1)
+        PutInput(new byte[] { 0x95, (byte)declaredCount }); // Report Count
+        PutInput(new byte[] { 0x75, 0x01 });        // Report Size (1)
+        PutInput(new byte[] { 0x81, 0x02 });        // Input (Data,Var,Abs)
 
         _totalInputBits += declaredCount;
 
@@ -743,50 +772,61 @@ public sealed class HidDescriptorBuilder
         // (positions-1) * 360 / positions. 8 → 315, 16 → 337, 360 → 359.
         int physicalMax = (positions - 1) * 360 / positions;
 
-        _bytes.AddRange(new byte[] { 0x05, 0x01 });        // Usage Page (Generic Desktop)
+        PutInput(new byte[] { 0x05, 0x01 });        // Usage Page (Generic Desktop)
         _currentPage = 0x01;
-        _bytes.AddRange(new byte[] { 0x09, 0x39 });        // Usage (Hat switch)
-        _bytes.AddRange(new byte[] { 0x15, 0x00 });        // Logical Minimum (0)
+        PutInput(new byte[] { 0x09, 0x39 });        // Usage (Hat switch)
+        PutInput(new byte[] { 0x15, 0x00 });        // Logical Minimum (0)
         if (logicalMax <= 0x7F)
         {
-            _bytes.AddRange(new byte[] { 0x25, (byte)logicalMax });         // Logical Maximum (1-byte)
+            PutInput(new byte[] { 0x25, (byte)logicalMax });         // Logical Maximum (1-byte)
         }
         else
         {
-            _bytes.AddRange(new byte[] { 0x26, (byte)(logicalMax & 0xFF),
+            PutInput(new byte[] { 0x26, (byte)(logicalMax & 0xFF),
                                                 (byte)((logicalMax >> 8) & 0xFF) }); // Logical Maximum (2-byte)
         }
-        _bytes.AddRange(new byte[] { 0x35, 0x00 });        // Physical Minimum (0)
-        _bytes.AddRange(new byte[] { 0x46, (byte)(physicalMax & 0xFF),
+        PutInput(new byte[] { 0x35, 0x00 });        // Physical Minimum (0)
+        PutInput(new byte[] { 0x46, (byte)(physicalMax & 0xFF),
                                             (byte)((physicalMax >> 8) & 0xFF) }); // Physical Maximum
-        _bytes.AddRange(new byte[] { 0x66, 0x14, 0x00 });  // Unit (Degrees)
-        _bytes.AddRange(new byte[] { 0x75, reportSize });  // Report Size
-        _bytes.AddRange(new byte[] { 0x95, 0x01 });        // Report Count (1)
-        _bytes.AddRange(new byte[] { 0x81, 0x42 });        // Input (Data,Var,Abs,Null)
+        PutInput(new byte[] { 0x66, 0x14, 0x00 });  // Unit (Degrees)
+        PutInput(new byte[] { 0x75, reportSize });  // Report Size
+        PutInput(new byte[] { 0x95, 0x01 });        // Report Count (1)
+        PutInput(new byte[] { 0x81, 0x42 });        // Input (Data,Var,Abs,Null)
 
         _totalInputBits += reportSize;
 
         // Reset physical max and unit so they don't bleed into subsequent items.
-        _bytes.AddRange(new byte[] { 0x45, 0x00 });        // Physical Maximum (0)
-        _bytes.AddRange(new byte[] { 0x65, 0x00 });        // Unit (None)
+        PutInput(new byte[] { 0x45, 0x00 });        // Physical Maximum (0)
+        PutInput(new byte[] { 0x65, 0x00 });        // Unit (None)
 
         return this;
     }
 
     /// <summary>Add raw descriptor bytes. For advanced use: appends arbitrary
-    /// HID descriptor items without validation.</summary>
+    /// HID descriptor items without validation. After
+    /// <see cref="AddPidFfbBlock"/> they follow the block, whose last report
+    /// ID is 0x11, so an input item there needs a Report ID item of its
+    /// own.</summary>
     public HidDescriptorBuilder AddRaw(byte[] bytes)
     {
         _bytes.AddRange(bytes);
-        TrackPage(bytes);
+        ushort page = _currentPage;
+        bool ended = TrackPage(bytes);
+        if (_pidFfbBlockAt == null) return this;
+        // The next input still goes in front of the block, on the page in
+        // effect there, unless these bytes ended the collection it is in.
+        if (ended) _pidFfbBlockAt = null;
+        else _currentPage = page;
         return this;
     }
 
     /// <summary>Follow the Usage Page, Push and Pop items in bytes this
-    /// builder did not write itself.</summary>
-    private void TrackPage(byte[] bytes)
+    /// builder did not write itself. True when the bytes end the collection
+    /// they begin in.</summary>
+    private bool TrackPage(byte[] bytes)
     {
-        int i = 0;
+        int i = 0, depth = 0;
+        bool ended = false;
         while (i < bytes.Length)
         {
             byte head = bytes[i];
@@ -807,8 +847,13 @@ public sealed class HidDescriptorBuilder
                 _pushedPages.Push(_currentPage);
             else if ((head & 0xFC) == 0xB4 && _pushedPages.Count > 0)
                 _currentPage = _pushedPages.Pop();
+            else if ((head & 0xFC) == 0xA0)
+                depth++;
+            else if ((head & 0xFC) == 0xC0 && --depth < 0)
+                ended = true;
             i += 1 + len;
         }
+        return ended;
     }
 
     /// <summary>Append the HID PID 1.0 force-feedback report block to the
@@ -838,6 +883,13 @@ public sealed class HidDescriptorBuilder
     /// device's own numbers, and <see cref="HMController.PublishPidState"/>
     /// sets what PID State answers.</para>
     ///
+    /// <para><b>The place of the call does not matter.</b> The block stands
+    /// behind every input that this builder adds, before the call or after it,
+    /// and the descriptor is the same byte for byte. A second call changes
+    /// nothing. Through 2.4.4 a control added after the block took the block's
+    /// report ID, and with other controls in front of the block it never
+    /// moved.</para>
+    ///
     /// <para><b>Report ID prefix on input is required and auto-injected.</b>
     /// HID validation rejects a descriptor that mixes untagged input
     /// items with the FFB block's tagged Output reports (0x11, 0x14,
@@ -848,9 +900,25 @@ public sealed class HidDescriptorBuilder
     /// wire input report size is then <c>InputReportByteSize + 1</c>;
     /// <see cref="HMProfileBuilder.FromDescriptorBuilder"/> derives
     /// this automatically.</para>
+    ///
+    /// <para><b>X is the first axis.</b> With the block, the stick on X and Y
+    /// has an Input item for each axis. DirectInput lists the axes of one item
+    /// from the last to the first, and a program that steers with the first
+    /// axis that takes a force (SDL's <c>SDL_HAPTIC_STEERING_AXIS</c>) would
+    /// push Y, which turns no wheel. The report's bytes are the same.</para>
     /// </summary>
     public HidDescriptorBuilder AddPidFfbBlock()
     {
+        if (_hasPidFfbBlock) return this;
+        if (_bytes.Count == 0)
+            throw new InvalidOperationException(
+                "The force feedback block goes inside a game controller's collection. Call Gamepad() or Joystick() first.");
+        if (_xyStick is { } xy)
+        {
+            _bytes.RemoveRange(xy.At, StickCollection(0x30, 0x31, xy.Bits, itemPerAxis: false).Length);
+            _bytes.InsertRange(xy.At, StickCollection(0x30, 0x31, xy.Bits, itemPerAxis: true));
+        }
+
         // Auto-inject Report ID 0x01 prefix on input items if no Report
         // ID has been emitted yet. The FFB block's tagged Output reports
         // (0x11, 0x14, 0x15, ...) require input items to also be tagged
@@ -864,8 +932,9 @@ public sealed class HidDescriptorBuilder
             _bytes.Insert(_appCollectionEndPos + 1, 0x01);
         }
 
+        _hasPidFfbBlock = true;
+        _pidFfbBlockAt = _bytes.Count;
         _bytes.AddRange(MinimumViablePidFfbBlock);
-        TrackPage(MinimumViablePidFfbBlock);
         return this;
     }
 

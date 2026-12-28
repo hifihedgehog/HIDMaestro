@@ -9,9 +9,10 @@
 // DualSense that must stay a
 // RawGameController with no GameInput key, a DualShock 4 v1 that must read
 // correctly through the mapping Windows ships for it, a game pad built in
-// code that holds the table while it lives and reads correctly through it,
-// and a joystick built in code that gets neither. Exit 0 PASS / 1 FAIL / 2
-// when another SDK consumer is running.
+// code, without and with the force feedback block, that holds the table
+// while it lives and reads correctly through it, and a joystick built in
+// code that gets neither. Exit 0 PASS / 1 FAIL / 2 when another SDK
+// consumer is running.
 //
 // GameInput 4.0 sets HapticFeedback = DS5 in its own key for 054C:0CE6.
 // The inbox Windows.Gaming.Input.dll does not know that value and drops
@@ -135,17 +136,18 @@ internal static partial class Program
 
     /// <summary>The custom profile PadForge builds: two sticks, two
     /// triggers, a hat and eleven buttons, under a Joystick or a Game Pad
-    /// top-level usage.</summary>
-    static HMProfile BuildCustom(bool gamepadUsage)
+    /// top-level usage, with the force feedback block on request.</summary>
+    static HMProfile BuildCustom(bool gamepadUsage, bool forceFeedback = false)
     {
         var d = gamepadUsage ? new HidDescriptorBuilder().Gamepad() : new HidDescriptorBuilder().Joystick();
         d.AddStick("Left", 16); d.AddStick("Right", 16);
         d.AddTrigger("Left", 16); d.AddTrigger("Right", 16);
         d.AddHat(); d.AddButtons(11);
+        if (forceFeedback) d.AddPidFfbBlock();
         return new HMProfileBuilder()
-            .Id(gamepadUsage ? "wgi-custom-gamepad" : "wgi-custom-joystick")
+            .Id((gamepadUsage ? "wgi-custom-gamepad" : "wgi-custom-joystick") + (forceFeedback ? "-ffb" : ""))
             .Name("WGI mapping check custom").Vendor("Custom")
-            .Vid(0xBEEF).Pid((ushort)(gamepadUsage ? 0xF0A5 : 0xF0A4))
+            .Vid(0xBEEF).Pid((ushort)(forceFeedback ? (gamepadUsage ? 0xF011 : 0xF010) : gamepadUsage ? 0xF0A5 : 0xF0A4))
             .ProductString(gamepadUsage ? "WgiCustomGamepad" : "WgiCustomJoystick").ManufacturerString("HIDMaestro")
             .Type("gamepad").Connection("usb").FromDescriptorBuilder(d).Build();
     }
@@ -517,6 +519,13 @@ internal static partial class Program
         using (var k = Registry.LocalMachine.OpenSubKey($@"{OverrideRoot}\BEEFF0A500010005"))
             Check("the table is gone after dispose", k == null);
 
+        Console.WriteLine("\n-- the same pad with force feedback (HidDescriptorBuilder.AddPidFfbBlock) --");
+        var f = SweepOne(ctx, BuildCustom(true, forceFeedback: true), "sdk");
+        Console.WriteLine($"  {f}");
+        Check("it holds the table while it lives", f.KeyWhileLive);
+        Check("and WGI reads it correctly at rest and on every control",
+              f.IsGamepad && f.Problems.Count == 0 && f.Judged >= 16, $"{f.Judged} judged");
+
         Console.WriteLine("\n-- a joystick built in code --");
         var j = SweepOne(ctx, BuildCustom(false), "sdk");
         Console.WriteLine($"  {j}");
@@ -569,9 +578,14 @@ internal static partial class Program
 
     static void Explore(HMContext ctx, string id, bool absent)
     {
-        var profile = id == "custom-joystick" ? BuildCustom(false)
-                    : id == "custom-gamepad" ? BuildCustom(true)
-                    : ctx.GetProfile(id);
+        var profile = id switch
+        {
+            "custom-joystick" => BuildCustom(false),
+            "custom-gamepad" => BuildCustom(true),
+            "custom-joystick-ffb" => BuildCustom(false, forceFeedback: true),
+            "custom-gamepad-ffb" => BuildCustom(true, forceFeedback: true),
+            _ => ctx.GetProfile(id),
+        };
         if (profile == null) { Console.WriteLine($"\n== {id}: no such profile"); return; }
         ushort vid = profile.VendorId, pid = profile.ProductId;
         string keyName = $"{vid:X4}{pid:X4}00010005";
