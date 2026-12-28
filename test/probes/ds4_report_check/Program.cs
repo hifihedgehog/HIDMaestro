@@ -17,7 +17,9 @@
 //    in 16/3 us ticks, or elapsed time when the consumer sets none. For the
 //    four Sony Bluetooth maps, the L2 and R2 digital bits must follow the
 //    analog byte, because SDL reads a set bit over a zero byte as a full
-//    pull.
+//    pull. And the battery of a program that has given none, on all 12
+//    DualShock 4 and DualSense maps: a full charge until the first state
+//    with a value, and every state as given from then on.
 // B. Live, raw HID. The persona is created, armed with a feature read of
 //    0x02, and its report 0x11 read off the HID stack. A report 0x01 read
 //    before arming is the positive control that reads arrive at all.
@@ -32,10 +34,14 @@
 //    report 0x01 from power-on, so SDL reads SubmitState's accelerometer,
 //    gyro, touch and battery with no arming, and report 0x01 carries the
 //    accelerometer at the report map's offset. The left stick is the
-//    positive control.
+//    positive control. The battery is read four times: before any state on
+//    USB/IP, as a raw frame wrote it, with no value from the program, and at
+//    level 0 once the program has given one.
 //
 // B, C and D need elevation. Exit 0 PASS, 1 FAIL, 2 when everything that ran
 // passed and C and D were skipped for want of a stock SDL3.dll.
+//
+// "Ds4ReportCheck --offline" runs part A alone, with no device.
 //
 // "Ds4ReportCheck --usb [SDL3 dir]" runs part D alone, with the SDL3.dll in
 // that directory or the stock build part C finds.
@@ -352,6 +358,74 @@ internal static class Program
               delta >= lo && delta <= hi, $"{delta} ticks, bound {lo}..{hi} ({minUs:F0}-{maxUs:F0} us)");
     }
 
+    /// <summary>The battery block of SDL_hidapi_ps5.c
+    /// HIDAPI_DriverPS5_HandleStatePacketCommon.</summary>
+    static (int State, int Percent) SdlPowerPs5(byte status)
+    {
+        int level = status & 0x0F;
+        return (status >> 4 & 0x0F) switch
+        {
+            0 => (PowerOnBattery, Math.Min(level * 10 + 5, 100)),
+            1 => (PowerCharging, Math.Min(level * 10 + 5, 100)),
+            2 => (PowerCharged, 100),
+            _ => (PowerUnknown, 0),
+        };
+    }
+
+    /// <summary>The byte of a profile's report that holds the battery level,
+    /// and whether the pad is a DualSense.</summary>
+    static (int At, bool Ps5) BatteryByte(HMProfile prof) =>
+        (prof.Inner.ExtendedReport!.Fields.First(f => f.Semantic == "batteryLevel").Byte!.Value,
+         prof.ProductId is 0x0CE6 or 0x0DF2);
+
+    /// <summary>A program that gives no battery value: every DualShock 4 and
+    /// DualSense map shows a full charge until the first state with a value,
+    /// and every state goes out as given from then on, level 0 included. The
+    /// DualShock 3 and the Move answer from their own table.</summary>
+    static void PartABattery(HMContext ctx)
+    {
+        Console.WriteLine("--- A. The battery of a program that has given none ---");
+        var none = LayoutState();
+        none.BatteryLevel = 0; none.BatteryCharging = false; none.BatteryFull = false;
+        none.HeadphonesConnected = false; none.MicMuted = false;
+        int maps = 0;
+        foreach (var prof in ctx.AllProfiles.OrderBy(p => p.Id, StringComparer.Ordinal))
+        {
+            if (prof.Inner.ExtendedReport is not { } spec || !spec.Fields.Any(f => f.Type == "uint8-battery")) continue;
+            maps++;
+            var (at, ps5) = BatteryByte(prof);
+            var enc = new VendorBlobCodec.EncoderState { NoBatteryYet = true };
+            byte Next(HMGamepadState st) { enc.NoteBattery(in st); return Encode(spec, st, enc)[at]; }
+            (int State, int Percent) Power(byte b) => ps5 ? SdlPowerPs5(b) : SdlPower(b);
+
+            byte first = Next(none), second = Next(none);
+            byte want = ps5 ? (byte)0x2A : (byte)0x1B;
+            Check($"{prof.Id}: no value reads as a full charge, 0x{want:X2}, SDL charged",
+                  first == want && second == want && Power(first) == (PowerCharged, 100), $"0x{first:X2}, 0x{second:X2}");
+            var some = none; some.BatteryLevel = 3;
+            byte three = Next(some), zero = Next(none);
+            Check($"{prof.Id}: level 3 goes out as given, and so does level 0 after it, SDL 35% and 5% on battery",
+                  Power(three) == (PowerOnBattery, 35) && Power(zero) == (PowerOnBattery, 5), $"0x{three:X2}, 0x{zero:X2}");
+            foreach (bool charging in new[] { true, false })
+            {
+                var flag = none; flag.BatteryCharging = charging; flag.BatteryFull = !charging;
+                enc = new VendorBlobCodec.EncoderState { NoBatteryYet = true };
+                byte given = Next(flag), after = Next(none), asGiven = Encode(spec, flag, new VendorBlobCodec.EncoderState())[at];
+                Check($"{prof.Id}: a first state that is {(charging ? "charging" : "full")} at level 0 is a value too",
+                      given == asGiven && Power(after) == (PowerOnBattery, 5), $"0x{given:X2} for 0x{asGiven:X2}, then 0x{after:X2}");
+            }
+        }
+        Check("the catalog has 12 DualShock 4 and DualSense maps", maps == 12, $"{maps}");
+
+        foreach (var id in new[] { "dualshock-3", "ps-move" })
+        {
+            var prof = ctx.GetProfile(id)!;
+            int at = BatteryByte(prof).At;
+            byte with = Encode(prof.Inner.ExtendedReport!, none, new VendorBlobCodec.EncoderState { NoBatteryYet = true })[at];
+            Check($"{id}: its table answers level 0 with 0xEE, as before", with == 0xEE, $"0x{with:X2}");
+        }
+    }
+
     // ── B. Live, raw HID ────────────────────────────────────────────────
 
     static void PartB(HMContext ctx)
@@ -476,6 +550,19 @@ internal static class Program
     [DllImport("hid.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.U1)]
     static extern bool HidD_GetFeature(SafeFileHandle h, byte[] buffer, int length);
+
+    [DllImport("hid.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    static extern bool HidD_GetInputReport(SafeFileHandle h, byte[] buffer, int length);
+
+    static byte[]? GetInput(string path, byte id, int len)
+    {
+        using var h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_RW, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+        if (h.IsInvalid) return null;
+        var buf = new byte[len];
+        buf[0] = id;
+        return HidD_GetInputReport(h, buf, buf.Length) && buf[0] == id ? buf : null;
+    }
 
     static byte[]? GetFeature(string path, byte id, int len)
     {
@@ -840,6 +927,13 @@ internal static class Program
         }
 
         PartA(ctx);
+        PartABattery(ctx);
+        if (args.Length >= 1 && args[0] == "--offline")
+        {
+            Console.WriteLine();
+            Console.WriteLine($"=== {s_total - s_failures}/{s_total} checks passed ===");
+            return s_failures > 0 ? 1 : 0;
+        }
 
         bool elevated;
         using (var id = System.Security.Principal.WindowsIdentity.GetCurrent())
@@ -929,6 +1023,37 @@ internal static class Program
             var dev = WaitForNew(prof.VendorId, prof.ProductId, pre, 15000);
             Check($"{prof.Id}: the HID interface appears", dev != null);
             if (dev == null) return;
+
+            // The battery before the program has said anything about it. On
+            // USB/IP a report request is answered from the start.
+            int batteryAt = BatteryByte(prof).At;
+            byte fullCharge = ps5 ? (byte)0x2A : (byte)0x1B;
+            if (c.Backend == HMBackend.Usbip)
+            {
+                var rest = GetInput(dev.DevicePath, 0x01, Math.Max(dev.InputReportByteLength, (ushort)64));
+                Check($"{prof.Id}: before any state the report is a pad at rest with a full battery",
+                      rest != null && rest[1] == 0x80 && rest[2] == 0x80 && rest[batteryAt] == fullCharge,
+                      rest == null ? "no answer" : $"sticks {rest[1]:X2} {rest[2]:X2}, battery 0x{rest[batteryAt]:X2}");
+            }
+            // A raw frame's battery byte is the program's own, a 0 in the
+            // first frame included.
+            using (var rd = new HidReader(dev.DevicePath, Math.Max(dev.InputReportByteLength, (ushort)64)))
+            {
+                var frame = new byte[prof.Inner.ExtendedReport!.Size];
+                frame[0] = 0x01;
+                byte[]? got = null;
+                var sw = Stopwatch.StartNew();
+                for (byte stick = 0x40; got == null && sw.ElapsedMilliseconds < 3000; stick = (byte)(stick == 0x40 ? 0xC0 : 0x40))
+                {
+                    frame[1] = stick;
+                    c.SubmitRawReport(frame);
+                    var r = rd.Read(60);
+                    if (r != null && r[0] == 0x01 && r[1] is 0x40 or 0xC0) got = r;
+                }
+                Check($"{prof.Id}: a raw frame's battery byte of 0 goes out as written, from the first frame on",
+                      got != null && got[batteryAt] == 0, got == null ? "no report" : $"0x{got[batteryAt]:X2}");
+            }
+
             gp = WaitForGamepad(prof.VendorId, prof.ProductId, dev.DevicePath, 20);
             Check($"{prof.Id}: SDL's HIDAPI driver opens it", gp != IntPtr.Zero, gp == IntPtr.Zero ? Err() : "");
             if (gp == IntPtr.Zero) return;
@@ -943,6 +1068,13 @@ internal static class Program
                 TouchpadFinger1Active = false, TouchpadFinger1Id = 4,
                 BatteryLevel = 7, BatteryCharging = true,
             };
+
+            var noBattery = Rest(0.5f);
+            noBattery.BatteryLevel = 0; noBattery.BatteryCharging = false;
+            Drive(c, noBattery, () => SDL_GetGamepadPowerInfo(gp, out _) == PowerCharged);
+            int unset = SDL_GetGamepadPowerInfo(gp, out int unsetPct);
+            Check($"{prof.Id}: with no battery value from the program SDL reads a full charge",
+                  unset == PowerCharged && unsetPct == 100, $"state {unset}, {unsetPct}%");
 
             // The positive control: the stick, which the descriptor's own
             // fields carried before as well.
@@ -1011,6 +1143,9 @@ internal static class Program
                   d0 && Math.Abs(x0 - 0.5f) < 0.002f && Math.Abs(y0 - wantY) < 0.002f, $"down {d0} ({x0:F4}, {y0:F4})");
             int ps = SDL_GetGamepadPowerInfo(gp, out int pct);
             Check($"{prof.Id}: SDL reads the battery as charging at 75%", ps == PowerCharging && pct == 75, $"state {ps}, {pct}%");
+            Drive(c, noBattery, () => SDL_GetGamepadPowerInfo(gp, out _) == PowerOnBattery);
+            ps = SDL_GetGamepadPowerInfo(gp, out pct);
+            Check($"{prof.Id}: after a value, level 0 off the cable reads as 5% on battery", ps == PowerOnBattery && pct == 5, $"state {ps}, {pct}%");
         }
         catch (Exception ex) { Check($"{prof.Id}: ran without throwing", false, ex.Message); }
         finally

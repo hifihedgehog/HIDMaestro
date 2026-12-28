@@ -1003,7 +1003,7 @@ public sealed partial class HMController : IDisposable
         if (_extSpec != null && (armOnDeclared || alwaysArmed))
         {
             _extendedReportBuffer = new byte[_extSpec.Size];
-            _extEncoderState = new VendorBlobCodec.EncoderState();
+            _extEncoderState = new VendorBlobCodec.EncoderState { NoBatteryYet = true };
             if (VendorBlobProgram.Get(_extSpec).ReportsEffects)
                 _extEncoderState.Effects = _triggerEffects = Internal.TriggerEffects.For(presented.Inner.ExtendedOutputReport);
             _rawTriggerStatus = Internal.RawTriggerStatus.For(_extSpec, _triggerEffects);
@@ -1432,6 +1432,8 @@ public sealed partial class HMController : IDisposable
                         && _extEncoderState != null
                         && _extSpec != null
                         && _extendedModeArmed;
+        // Before the first arming as well, so a level given then counts.
+        _extEncoderState?.NoteBattery(in state);
 
         // The six simple slots feed the ports, the state block, the codec
         // and the XUSB slice. The descriptor path reads the axes itself

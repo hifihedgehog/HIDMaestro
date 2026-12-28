@@ -264,7 +264,13 @@ public struct HMGamepadState
 
     /// <summary>Battery capacity, 0..10 (Sony firmware convention). Profiles
     /// that emit a 0..100 percentage scale via the <c>uint8</c> field type
-    /// should pre-scale before populating; the codec writes the byte verbatim.</summary>
+    /// should pre-scale before populating; the codec writes the byte verbatim.
+    ///
+    /// <para>A program with no battery to report leaves this at 0 and both
+    /// flags off, and a DualShock 4 or DualSense then shows a full charge.
+    /// From the first state that carries a value on, a level above 0,
+    /// <see cref="BatteryCharging"/> or <see cref="BatteryFull"/>, every
+    /// state goes out as given, a level of 0 included.</para></summary>
     public byte BatteryLevel;
 
     /// <summary>Battery is currently charging.</summary>

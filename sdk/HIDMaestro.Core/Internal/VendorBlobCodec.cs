@@ -88,6 +88,23 @@ internal static class VendorBlobCodec
         /// output report declares none, and the fields then write 0.</summary>
         internal TriggerEffects? Effects;
 
+        /// <summary>No state this encoder was given has carried a battery
+        /// value: no level, not charging, not full. Its reports then show a
+        /// full charge, since a level of 0 reads as an almost empty battery
+        /// (<see cref="HMGamepadState.BatteryLevel"/>). The first state with
+        /// a value ends it (<see cref="NoteBattery"/>). Off for an encoder
+        /// whose owner never set it, which writes every value as
+        /// given.</summary>
+        internal bool NoBatteryYet;
+
+        /// <summary>Ends <see cref="NoBatteryYet"/> at the first state that
+        /// carries a battery value.</summary>
+        internal void NoteBattery(in HMGamepadState state)
+        {
+            if (NoBatteryYet && (state.BatteryLevel != 0 || state.BatteryCharging || state.BatteryFull))
+                NoBatteryYet = false;
+        }
+
         /// <summary>The clock the accumulator reads before a consumer stamp
         /// arrives, a Stopwatch-style timestamp, and its ticks per second.
         /// Null reads the Stopwatch. A test sets its own.</summary>
@@ -204,6 +221,8 @@ internal static class VendorBlobCodec
         // What the triggers' effects do at this pull, once per frame for a
         // program that reports it.
         int effects = prog.ReportsEffects && encState.Effects is { } onTriggers ? onTriggers.Next(leftTrigger, rightTrigger) : 0;
+        // A pad whose program has given no battery value shows a full charge.
+        bool full = state.BatteryFull || encState.NoBatteryYet;
         for (int fi = 0; fi < fields.Length; fi++)
         {
             ref readonly var f = ref fields[fi];
@@ -540,10 +559,10 @@ internal static class VendorBlobCodec
                         bool bit = f.FlagKinds[i] switch
                         {
                             VendorBlobProgram.FlagCharging   => state.BatteryCharging,
-                            VendorBlobProgram.FlagFull       => state.BatteryFull,
+                            VendorBlobProgram.FlagFull       => full,
                             VendorBlobProgram.FlagMic        => state.MicMuted,
                             VendorBlobProgram.FlagHeadphones => state.HeadphonesConnected,
-                            VendorBlobProgram.FlagCable      => state.BatteryCharging || state.BatteryFull,
+                            VendorBlobProgram.FlagCable      => state.BatteryCharging || full,
                             _ => false,
                         };
                         if (bit) packed |= (byte)(1 << (f.BitLo + i));
@@ -559,7 +578,8 @@ internal static class VendorBlobCodec
                     if (f.B < 0 || (uint)f.B >= (uint)buffer.Length) break;
                     int width = f.BitHi - f.BitLo + 1;
                     byte mask = (byte)(((1 << width) - 1) << f.BitLo);
-                    int level = f.FullValue >= 0 && state.BatteryFull ? f.FullValue : state.BatteryLevel;
+                    int level = f.FullValue >= 0 && full ? f.FullValue
+                              : encState.NoBatteryYet ? 10 : state.BatteryLevel;
                     byte v = (byte)(level & ((1 << width) - 1));
                     buffer[f.B] = (byte)((buffer[f.B] & ~mask) | ((v << f.BitLo) & mask));
                     break;

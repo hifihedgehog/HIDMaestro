@@ -618,16 +618,20 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
             foreach (var (id, size) in _builder.InputReports) _declaredInputLength[id] = size;
             _declaredUsesIds = profile.GetOrBuildReportMap().UsesReportIds;
         }
-        // A device with no HID interface answers GET_REPORT(Input) with its
-        // report from the first request ([MS-XUSBI] 2.2.8.2), so until a
-        // frame comes its slot holds the extended report of a pad at rest,
-        // encoded as SubmitState encodes one.
-        if (!Descriptors.HasHidInterface && presentation.Report is { AlwaysArmed: true } atRest
+        // A device that sends its extended report from power-on answers
+        // GET_REPORT(Input) with it from the first request, so until a frame
+        // comes its slot holds that report of a pad at rest, encoded as
+        // SubmitState encodes one. A device with no HID interface has to
+        // ([MS-XUSBI] 2.2.8.2). One whose protocol builds its reports asks
+        // the engine.
+        var fromPowerOn = !Descriptors.HasHidInterface ? presentation.Report
+                        : profile.Protocol == null ? profile.ExtendedReport : null;
+        if (fromPowerOn is { AlwaysArmed: true } atRest
             && atRest.Size <= _reportCapacity && _inputSlot[atRest.ReportIdByte] is int restSlot and >= 0)
         {
             var rest = new HMGamepadState();
             VendorBlobCodec.EncodeInput(atRest, in rest, 0.5f, 0.5f, 0.5f, 0.5f, 0f, 0f,
-                                        _inputReports[restSlot], new VendorBlobCodec.EncoderState());
+                                        _inputReports[restSlot], new VendorBlobCodec.EncoderState { NoBatteryYet = true });
             _inputReportLength[restSlot] = atRest.Size;
         }
 

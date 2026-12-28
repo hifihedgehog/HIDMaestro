@@ -184,6 +184,12 @@ internal static partial class Program
         {
             RestingInputReport(ctx, server, "logitech-g29", "080000000080FFFFFF808004");
             RestingInputReport(ctx, server, "thrustmaster-t150", "070080FF03FF03FF03");
+            // Sticks centered, the hat neutral, no finger on the touchpad,
+            // and the battery full.
+            RestingArmedReport(ctx, server, "dualsense-composite", 53, 0x2A);
+            RestingArmedReport(ctx, server, "dualsense", 53, 0x2A);
+            RestingArmedReport(ctx, server, "dualshock-4-v2-composite", 30, 0x1B);
+            RestingArmedReport(ctx, server, "dualshock-4-v2", 30, 0x1B);
         }
         if (!args.Contains("teardown")) ProtocolInputGetReport(ctx, server);
         if (!args.Contains("teardown")) LongIsoUrbs(ctx, server);
@@ -1757,6 +1763,38 @@ internal static partial class Program
             string got = Convert.ToHexString(r.Data);
             Check("it answers the device at rest", r.Status == 0 && got.StartsWith(want, StringComparison.Ordinal)
                   && got == Convert.ToHexString(profile.ReportAtRest()), $"status {r.Status}, {got}, and {want}");
+        }
+        finally
+        {
+            server.Unregister(device);
+            device.Dispose();
+            SharedMemoryIO.DestroyController(Index);
+        }
+    }
+
+    /// <summary>GET_REPORT(Input) on a pad that sends its whole report 0x01
+    /// from power-on, before its program sends a frame: the pad at rest,
+    /// its battery at <paramref name="battery"/>.</summary>
+    static void RestingArmedReport(HMContext ctx, UsbipServer server, string id, int batteryAt, byte battery)
+    {
+        Console.WriteLine($"\n-- GET_REPORT(Input) of {id} before its first frame --");
+        var profile = ctx.GetProfile(id)!.Inner;
+        var device = new UsbipEmulatedDevice(profile, Index);
+        server.Register(device);
+        try
+        {
+            using var cl = new Client(server.Port);
+            cl.SendImport(device.BusId);
+            cl.ReadExactly(8);
+            cl.ReadExactly(312);
+            var r = cl.ControlIn(0xA1, 0x01, 0x0101, device.Descriptors.HidInterfaceNumber, 64);
+            bool whole = r.Status == 0 && r.Data.Length == 64;
+            Check("it answers the pad at rest: sticks at 0x80, the hat neutral",
+                  whole && r.Data[0] == 0x01 && r.Data.AsSpan(1, 4).IndexOfAnyExcept((byte)0x80) < 0
+                  && (r.Data[battery == 0x2A ? 8 : 5] & 0x0F) == 8,
+                  $"status {r.Status}, {Convert.ToHexString(r.Data)}");
+            Check($"its battery reads 0x{battery:X2}, a full charge", whole && r.Data[batteryAt] == battery,
+                  whole ? $"0x{r.Data[batteryAt]:X2}" : "");
         }
         finally
         {
