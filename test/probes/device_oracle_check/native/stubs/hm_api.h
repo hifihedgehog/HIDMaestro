@@ -61,6 +61,7 @@ VOID WINAPI HmDeleteCriticalSection(LPCRITICAL_SECTION lpCriticalSection);
 VOID WINAPI HmAcquireSRWLockExclusive(PSRWLOCK SRWLock);
 VOID WINAPI HmReleaseSRWLockExclusive(PSRWLOCK SRWLock);
 ULONGLONG WINAPI HmGetTickCount64(VOID);
+BOOL WINAPI HmSwitchToThread(VOID);
 VOID WINAPI HmGetSystemTimeAsFileTime(LPFILETIME lpSystemTimeAsFileTime);
 VOID NTAPI HmRtlInitUnicodeString(PUNICODE_STRING DestinationString, PCWSTR SourceString);
 SIZE_T NTAPI HmRtlCompareMemory(const VOID *Source1, const VOID *Source2, SIZE_T Length);
