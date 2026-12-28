@@ -33,6 +33,9 @@
 //         composite comes back. It loses it again and the program disposes
 //         it, and then again and the program exits without disposing it:
 //         each time no attempt for it is left.
+//         The programs of parts 4 and 5 leave a dropped composite to the
+//         host controller's own attempt, as the SDK does after five
+//         plug-ins of its own in a minute.
 //         Parts 4 and 5 drop their composites seconds apart, so the 30 s
 //         each waits for the host controller's re-attach runs once for
 //         both, and they run inside part 3's listening window, whose 40 s
@@ -63,6 +66,10 @@
 //         uninstall-grade cleanup cancels the killed program's attempt and
 //         detaches the running program's composite, both named only by
 //         their owner records.
+//      9. A program exits without disposing its composite, 0 to 250 ms
+//         after the composite's connection drops, while the SDK plugs it in
+//         again. Nothing of the program is left. DroppedImport.cs has the
+//         detail.
 //    "--v-parts=<digits>" after the section letters runs only those parts.
 using System;
 using System.Collections.Generic;
@@ -125,6 +132,7 @@ internal static partial class Program
             // earlier part's attempt may still be running when it starts.
             foreach (var (port, busId) in touched) Vhci.Stop("127.0.0.1", port, busId);
             if (VPart('8')) PartTimed("V8", () => { VOutsideRange(touched); Clean(); });
+            if (VPart('9')) PartTimed("V9", () => { VExitAfterDrop(touched); Clean(); });
         }
         finally
         {
@@ -413,6 +421,7 @@ internal static partial class Program
             bool FiveToSweep()
             {
                 p = Start("V5");
+                if (!LeaveToHost(p, "V5")) return false;
                 string c = p.Send("create composite -");
                 if (!Ok(c)) { Check("V5: the program creates a composite", false, c); return false; }
                 bus = "1-" + (int.Parse(PeerProcess.Field(c, "transport")!) + 1);
@@ -465,6 +474,7 @@ internal static partial class Program
             bool FourToTakeover()
             {
                 a = Start("V4-dropped");
+                if (!LeaveToHost(a, "V4")) return false;
                 string ca = a.Send("create composite -");
                 if (!Ok(ca)) { Check("V4: the first program creates a composite", false, ca); return false; }
                 busA = "1-" + (int.Parse(PeerProcess.Field(ca, "transport")!) + 1);

@@ -42,7 +42,9 @@
 //         Slippi").
 //      8. A WinUSB bind waits for the deploy lock to add its package, and two
 //         programs bind at the same moment and both bind.
-//      9. A GameCube adapter bound to WinUSB loses its connection, another
+//      9. A GameCube adapter bound to WinUSB loses its connection. Its
+//         program leaves it to the host controller's own attempt, as the
+//         SDK does after five plug-ins of its own in a minute. Another
 //         program's adapter takes its vhci port and the serial-named
 //         instance it left, and the host controller imports it again on
 //         another port. It is on WinUSB again and its ledger hold moved with
@@ -75,7 +77,8 @@
 //         neither adds it while the lock is held, and one certificate is in
 //         each store after.
 //      c. A bind waiting for the WinUSB lock while its adapter's connection
-//         drops. The bind throws, changes nothing on the devnode that left
+//         drops, the adapter left to the host controller's own attempt.
+//         The bind throws, changes nothing on the devnode that left
 //         and holds no ledger entry for it. A bind that threw binds nothing
 //         later, so the re-import 30 s later keeps input.inf for 15 s, and
 //         the program's next bind binds it.
@@ -99,6 +102,10 @@
 //         once the program disposes it, the devnode, gone with no driver,
 //         has the reinstall flag and no entry, and the next adapter on it
 //         installs by rank.
+//      g, h and i. A bound adapter whose connection drops, plugged in again
+//         by the SDK itself: alone, beside another program that plugs one in
+//         at the same moment, and in a program that exits at that moment.
+//         DroppedImport.cs has the detail.
 //    Parts 1, 4 and 6 run while part 8 holds the deploy lock, part 2 while
 //    part 9 waits for its re-import, and parts 3 and b while part c waits
 //    for its re-import, each after that part when it ends before the wait
@@ -115,7 +122,7 @@
 //    Parts 1, 4, 5 and 6 test the SDK's pnputil runner and the transport's
 //    install and repair, which run on every machine, and run as written.
 //    "--z-parts=<characters>" after the section letters runs only those
-//    parts. Parts 8, 9, c, d, e and f bind a real adapter and dispose it, which
+//    parts. Parts 8, 9 and c to i bind a real adapter and dispose it, which
 //    on an SDK below the departing-devnode rule they were written for
 //    (WinUsbBinding.DepartingDevnodeRule 7) can change the driver of a
 //    devnode on its way out. Each asks the program for the rule first and
@@ -151,6 +158,9 @@ internal static partial class Program
         if (ZPart('d')) PartTimed("Zd", () => { ZDisposeDuringBind(); Clean(); });
         if (ZPart('e')) PartTimed("Ze", () => { ZHeldOpenAtTeardown(); Clean(); });
         if (ZPart('f')) PartTimed("Zf", () => { ZSingleInfInstall(); Clean(); });
+        if (ZPart('g')) PartTimed("Zg", () => { ZComesBackBound(); Clean(); });
+        if (ZPart('h')) PartTimed("Zh", () => { ZOtherArrivesAtTheDrop(); Clean(); });
+        if (ZPart('i')) PartTimed("Zi", () => { ZExitAfterDrop(); Clean(); });
     }
 
     /// <summary>Parts that run inside another part's wait. They run once,
@@ -630,7 +640,7 @@ internal static partial class Program
         try
         {
             using var a = PeerProcess.Start("Z9-bound");
-            if (!ZGuarded(a, "Z9")) return;
+            if (!ZGuarded(a, "Z9") || !LeaveToHost(a, "Z9")) return;
             string ca = a.Send("create gc -");
             if (!Ok(ca)) { Check("Z9: the first program creates a GameCube adapter", false, ca); return; }
             var (portA, busA, x) = GcImport(a, ca, touched);
@@ -903,7 +913,7 @@ internal static partial class Program
         try
         {
             using var a = PeerProcess.Start("Zc");
-            if (!ZGuarded(a, "Zc")) return;
+            if (!ZGuarded(a, "Zc") || !LeaveToHost(a, "Zc")) return;
             string ca = a.Send("create gc -");
             if (!Ok(ca)) { Check("Zc: the program creates a GameCube adapter", false, ca); return; }
             var (portA, busA, x) = GcImport(a, ca, touched);
@@ -1315,6 +1325,10 @@ internal static partial class Program
 ///                         restore. same: the entry already has this
 ///                         program's holder when queued
 ///   zcert &lt;name&gt;          DriverBuilder.EnsureTestCertificate(name)
+///   zleavetohost          leave a device whose connection drops to the host
+///                         controller's own attempt 30 s later, as the SDK
+///                         does once it has plugged one in again five times
+///                         in a minute (UsbipServer.PlugInAgainForProbe)
 ///   zguard                whether the SDK's WinUsbBinding.DepartingDevnodeRule
 ///                         is ZDepartingRule or later
 ///   zarrival &lt;id&gt;         WinUsbBinding.ArrivalOf on a devnode
@@ -1450,6 +1464,15 @@ internal static class PeerZ
                 }) { IsBackground = true };
                 s_bind.Start();
                 return "OK zbindasync";
+            }
+            case "zleavetohost":
+            {
+                var hook = Sdk.GetType("HIDMaestro.Internal.Usbip.UsbipServer")?.GetField("PlugInAgainForProbe", Any)
+                           ?? throw new MissingFieldException("UsbipServer", "PlugInAgainForProbe");
+                // The hook's parameter is an internal type, and an action
+                // on any object serves for it.
+                hook.SetValue(null, (Action<object>)(_ => { }));
+                return "OK zleavetohost";
             }
             case "zguard":
             {

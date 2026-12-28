@@ -118,9 +118,9 @@
 //   U. A create that fails after it claimed an index and an identity
 //      gives both back. SectionU.cs has the detail.
 //   V. USB/IP re-attach attempts and dropped imports of composites: a
-//      killed program's port taken over, sweeps beside live programs, and
-//      a running program's own composite losing its connection.
-//      SectionV.cs has the detail.
+//      killed program's port taken over, sweeps beside live programs, a
+//      running program's own composite losing its connection, and an exit
+//      right after such a loss. SectionV.cs has the detail.
 //   W. Sweeps, owner records and the exit handler against programs
 //      running beside them: a record deleted while another program reads
 //      the records, a device no record names whose claims a running
@@ -151,8 +151,9 @@
 //      registry ledger's lock free during a WinUSB restore, the WinUSB
 //      package under the deploy lock, a binding that follows a re-import, a
 //      claim during a sweep, the test certificate under the deploy lock, a
-//      bind whose devnode leaves, and a dispose during a bind.
-//      SectionZ.cs has the detail.
+//      bind whose devnode leaves, a dispose during a bind, and a bound
+//      adapter that loses its connection. SectionZ.cs and DroppedImport.cs
+//      have the detail.
 //   S71 runs A to H and J to Z, and S72 runs I
 //   (test/regression/README.md).
 //

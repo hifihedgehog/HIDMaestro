@@ -370,6 +370,9 @@ internal static partial class Program
                         UsbipBackend.BeforeAttach = null;
                         busy = UsbipBackend.CreateDevice(busyForm, BusyIndex, busyIdentity);
                         WaitFor(() => Hid.Status(busy.Device.Descriptors.UsbInstanceId!).Present, 2000);
+                        // Taken off for good, as a dispose does it. A device
+                        // whose import ends any other way is plugged in again.
+                        before.Device.Retire();
                         VhciClient.DetachLocation("127.0.0.1", before.ServerPort, before.Device.BusId);
                         if (Hid.Arrival(node) == was) met++;
                         stay.Restart();

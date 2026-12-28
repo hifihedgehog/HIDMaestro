@@ -2913,8 +2913,8 @@ function Scenario-Kbm-Raw-Input {
 # refuses the package, and the rest run on the backend each create
 # resolves to.
 function Scenario-Coexistence {
-    # About 10.5 minutes on the devbox, so its hang deadline is ten times
-    # that, 105, which load or another program cannot reach.
+    # About 12 minutes on the devbox, so its hang deadline is some nine
+    # times that, 105, which load or another program cannot reach.
     Invoke-Probe -Dir 'coexist_check' -Exe 'CoexistCheck.exe' -Arguments 'ABCDEFGHJKLMNOPQRSTUVWXYZ' -Tag 'coexistence' `
                  -Message 'two programs that embed HIDMaestro disturbed each other (see probe stdout)' -SkipCodes 2 -DeadlineSeconds 6300
 }
