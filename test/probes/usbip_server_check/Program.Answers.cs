@@ -34,6 +34,7 @@ internal static partial class Program
         finally { UsbipEmulatedDevice.AnswerHoldMicros = hold; }
         Contained("two reads and a burst", () => BurstOverTwoReads(ds));
         Contained("a new import of a pad that reports on change", NewImportGetsLastReport);
+        Contained("the first report of a pad that reports on change", FirstReportAtRest);
         Contained("a stream open as its import drops", () => StreamEndsWithImport(ds));
         Contained("a stream that closes beside another", () => StreamsApart(ds));
         Contained("a recording's start", () => RecordingStartsNow(ds));
@@ -211,6 +212,42 @@ internal static partial class Program
         Check("a new import of a pad that reports on change gets its last report at the first read, once",
               ra.Seq == a && ra.Data is { Length: > 1 } && claimed && rb.Seq == b && rb.Data != null && rb.Data.SequenceEqual(ra.Data!) && once,
               $"before {ra}, claimed {claimed}, after {rb}, nothing more {once}");
+    }
+
+    /// <summary>A pad that sends a report only on a change has sent nothing
+    /// before its first one. So a program's first report goes to the host
+    /// with the pad at rest in it too, once: the report the host reads next
+    /// is the next change.</summary>
+    static void FirstReportAtRest()
+    {
+        // As USB/IP presents a Bluetooth Xbox pad.
+        var bt = Catalog("xbox-series-xs-bt").BluetoothHidForm();
+        byte[] rest = bt.ReportAtRest(), moved = (byte[])rest.Clone();
+        moved[2] ^= 0x40;
+        void On(string when, Action<HandoffRig> before)
+        {
+            using var rig = new HandoffRig(bt, HandoffIndex + 44);
+            before(rig);
+            uint a = rig.SubmitIn(rig.PrimaryIn, 64);
+            rig.Frame(rest);
+            var ra = rig.NextWithin(Hang);
+            uint b = rig.SubmitIn(rig.PrimaryIn, 64);
+            rig.Frame(rest);
+            bool taken = rig.WaitTaken();
+            rig.Frame(moved);
+            var rb = rig.NextWithin(Hang);
+            Check($"the first report of a pad that reports on change goes out once {when}, with the pad at rest",
+                  ra.Seq == a && ra.Data.AsSpan().SequenceEqual(rest) && taken && rb.Seq == b && rb.Data.AsSpan().SequenceEqual(moved),
+                  $"first read {ra}, next read {rb}");
+        }
+        On("on a new device", _ => { });
+        On("after a port reset", ResetPort);
+        On("on the import after one that read nothing", rig =>
+        {
+            ResetPort(rig);
+            rig.Device.DetachConnection(rig.Connection);
+            if (!rig.Device.TryClaimConnection(rig.Connection)) throw new InvalidOperationException("the device refused the new import");
+        });
     }
 
     /// <summary>The end of an import and what the next one reads, one read

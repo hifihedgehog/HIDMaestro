@@ -1237,6 +1237,11 @@ internal static partial class Program
             SharedMemoryIO.WriteInputFrame(_view, _inputEvent, ref _frameSeq, data, data.Length, null);
         }
 
+        /// <summary>The same with a whole report, whose ID the lane leaves
+        /// out.</summary>
+        public void Frame(byte[] report) =>
+            SharedMemoryIO.WriteInputFrame(_view, _inputEvent, ref _frameSeq, report, report.Length - 1, null, 1);
+
         /// <summary>One whole report on the extended lane, as SubmitKeyboard
         /// and SubmitMouse write it.</summary>
         public void Report(byte[] report) =>

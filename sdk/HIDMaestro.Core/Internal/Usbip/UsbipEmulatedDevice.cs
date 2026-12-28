@@ -374,6 +374,10 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
     // descriptor does not declare. Guarded by _hidLock.
     private readonly byte[][] _inputReports;
     private readonly int[] _inputReportLength;
+    // Whether this import got what the slot holds, or has it waiting for a
+    // read. Before the first report a slot holds the pad at rest or zeros,
+    // which no host has got. Guarded by _hidLock.
+    private readonly bool[] _inputReportGiven;
     private readonly int[] _inputSlot = new int[256];
     private readonly bool _inputReportIds;
     // Each input report's declared length by report ID, 0 for an ID with
@@ -671,6 +675,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
         Array.Fill(_inputSlot, -1);
         _inputReports = new byte[declared.Count][];
         _inputReportLength = new int[declared.Count];
+        _inputReportGiven = new bool[declared.Count];
         for (int r = 0; r < declared.Count; r++)
         {
             _inputReports[r] = new byte[_reportCapacity];
@@ -842,6 +847,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
             _parkedInLength.Clear();
             ForgetReadsLocked();
             ClearFrameQueue();
+            Array.Clear(_inputReportGiven);
             _ackPending = false;
         }
         ResetLayoutState();
@@ -1012,14 +1018,16 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                 {
                     int slot = _inputSlot[_inputReportIds && length > 0 ? report[0] : 0];
                     // A pad that reports on change sends a report once: a
-                    // frame equal to the last one is not sent again.
-                    if (_reportsOnChange && slot >= 0 && _inputReportLength[slot] == length
+                    // frame equal to the last one is not sent again. The
+                    // first one goes out also with the pad at rest.
+                    if (_reportsOnChange && slot >= 0 && _inputReportGiven[slot] && _inputReportLength[slot] == length
                         && report[..length].SequenceEqual(_inputReports[slot].AsSpan(0, length)))
                         continue;
                     if (slot >= 0)
                     {
                         report.CopyTo(_inputReports[slot]);
                         _inputReportLength[slot] = length;
+                        _inputReportGiven[slot] = true;
                         if (slot == _pidStateSlot) _pidStateSent = true;
                     }
                     var pending = _primaryPending;
@@ -2200,6 +2208,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
         byte[] buffer = _spareFrames.Count > 0 ? _spareFrames.Pop() : new byte[_reportCapacity];
         _inputReports[slot].AsSpan(0, length).CopyTo(buffer);
         _frameQueue.Enqueue(new QueuedFrame(buffer, length, _lastSharedSeqNo));
+        _inputReportGiven[slot] = true;
     }
 
     private int SlotOf(in QueuedFrame frame) => _inputSlot[_inputReportIds ? frame.Buffer[0] : 0];
