@@ -112,6 +112,10 @@ internal struct HidPpCap
     public uint Units;
     public uint UnitsExp;
 
+    /// <summary>The first bit of the field in its report, behind the ID's
+    /// byte.</summary>
+    public int FirstBit => (BytePosition - 1) * 8 + BitPosition;
+
     public bool IsMultipleItemsForArray => (Flags & 0x01) != 0;
     public bool IsPadding              => (Flags & 0x02) != 0;
     public bool IsButtonCap            => (Flags & 0x04) != 0;

@@ -6,7 +6,11 @@
     <PlatformTarget>$(HMTargetArchitecture)</PlatformTarget>
     <Nullable>enable</Nullable>
     <AssemblyName>CaptureFidelityCheck</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\report_length_check\WindowsParser.cs" Link="WindowsParser.cs" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\..\sdk\HIDMaestro.Core\HIDMaestro.Core.csproj" />
   </ItemGroup>

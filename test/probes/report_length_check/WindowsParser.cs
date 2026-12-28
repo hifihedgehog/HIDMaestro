@@ -200,6 +200,32 @@ internal static unsafe class WindowsParser
     [UnmanagedCallersOnly] static byte PassiveLevel() => 0;
     [UnmanagedCallersOnly] static long Unexpected() { s_unexpected++; return 0; }
 
+    /// <summary>The table the parser makes of each application collection of
+    /// <paramref name="descriptor"/>, HIDP_COLLECTION_DESC's PreparsedData
+    /// (hidpddi.h), which HidD_GetPreparsedData hands a program. Null when it
+    /// refuses the descriptor.</summary>
+    internal static List<byte[]>? Tables(byte[] descriptor)
+    {
+        if (s_get == null) throw new InvalidOperationException("WindowsParser.TryLoad first");
+        var desc = new DeviceDesc();
+        int status;
+        fixed (byte* p = descriptor) status = s_get(p, (uint)descriptor.Length, 1, &desc);
+        if (status != 0) return null;
+        var tables = new List<byte[]>();
+        // HIDP_COLLECTION_DESC (hidpddi.h): usage page and usage, a number and
+        // 15 reserved bytes, the three report lengths, at 26 the table's
+        // length and at 32 the pointer to it. 40 bytes in a 64-bit process.
+        for (int i = 0; i < desc.CollectionDescLength; i++)
+        {
+            byte* c = (byte*)desc.CollectionDesc + i * 40;
+            var table = new byte[*(ushort*)(c + 26)];
+            Marshal.Copy(*(IntPtr*)(c + 32), table, 0, table.Length);
+            tables.Add(table);
+        }
+        s_free(&desc);
+        return tables;
+    }
+
     /// <summary>The parser's verdict on <paramref name="descriptor"/>, as HID
     /// class meets it at the device's start.</summary>
     internal static Result Parse(byte[] descriptor)

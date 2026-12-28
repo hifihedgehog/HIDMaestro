@@ -26,8 +26,13 @@
 //              and motion in 13 to 36 (PsMoveSources.cs).
 //   answers, dumps  in PsMoveSources.cs.
 //   rebuilt    The descriptor HMDeviceExtractor rebuilds from the parsed form
-//              Windows keeps has each array's own logical range
-//              (Preparsed.cs).
+//              Windows keeps, made here field by field, is the one worked out
+//              by hand from it (Preparsed.cs).
+//   tables     Windows' own parser makes the same table of the rebuilt
+//              descriptor as of the device's own: every descriptor of the
+//              catalog, pads the builder makes, and 4000 made-up ones. The
+//              SDK reads the same sticks, triggers, hat and buttons in both
+//              (WindowsTable.cs).
 //
 // Exit 0 PASS, 1 FAIL.
 using System;
@@ -57,6 +62,7 @@ internal static partial class Program
         CatalogStrings();
         CapturedDescriptors();
         RebuiltDescriptors();
+        WindowsTables();
         PsMoveReport();
         PsMoveAnswers();
         DescriptorDumps();

@@ -120,7 +120,7 @@ internal static partial class Program
         // the union's two layouts differ.
         Case("a 10-bit axis from -512 to 511, physically 0 to 1023, and 8 buttons",
              "8501" + "0930" + "1600FE" + "26FF01" + "3500" + "46FF03" + "750A" + "9501" + "8102" + "7506" + "9501" + "8103"
-             + "0509" + "1901" + "2908" + "1500" + "2501" + "7501" + "9508" + "4500" + "8102",
+             + "0509" + "1901" + "2908" + "1500" + "2501" + "3500" + "4500" + "7501" + "9508" + "8102",
              0, new Cap(In, 0x01, 1, 0, 10, 1, 0x02, 0x30, 0x30, false, -512, 511, 0, 1023),
              new Cap(In, 0x09, 1, 16, 1, 8, 0x02, 0x01, 0x08, true, 0, 0));
         Case("an array of six keys, 0 to 101",
@@ -140,8 +140,16 @@ internal static partial class Program
              "8502" + "7503" + "9501" + "8103" + "050C" + "09B8" + "1500" + "2501" + "7501" + "9501" + "8102" + "7504" + "9501" + "8103",
              0, new Cap(In, 0x0C, 2, 3, 1, 1, 0x02, 0xB8, 0xB8, true, 0, 0));
         Case("a report without an ID, 5 bits and then two whole bytes unused",
-             "0509" + "1901" + "2903" + "1500" + "2501" + "7501" + "9503" + "8102" + "7505" + "9501" + "8103" + "7508" + "9502" + "8103",
+             "0509" + "1901" + "2903" + "1500" + "2501" + "7501" + "9503" + "8102" + "7515" + "9501" + "8103",
              2, new Cap(In, 0x09, 0, 0, 1, 3, 0x02, 0x01, 0x03, true, 0, 0));
+        // The usages of one item stand last one first, those of an item each
+        // in order. A reader that puts neighbors of one kind together makes
+        // the two triggers a stick.
+        Cap Axis(ushort usage, int at) => new(In, 0x01, 1, at, 8, 1, 0x02, usage, usage, false, 0, 255);
+        const string Byte = "1500" + "26FF00" + "7508";
+        Case("a stick in one item, and two triggers with an item each",
+             "8501" + "0930" + "0931" + Byte + "9502" + "8102" + "0932" + Byte + "9501" + "8102" + "0935" + Byte + "9501" + "8102",
+             0, Axis(0x31, 8), Axis(0x30, 0), Axis(0x32, 16), Axis(0x35, 24));
         Case("an array from -1 to 1",
              "8502" + "050F" + "1901" + "2903" + "15FF" + "2501" + "7508" + "9501" + "B100",
              0, new Cap(Feature, 0x0F, 2, 0, 8, 1, 0x00, 0x01, 0x03, true, -1, 1));

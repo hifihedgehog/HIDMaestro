@@ -1,1028 +1,365 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 
 namespace HIDMaestro.Internal;
 
 /// <summary>
-/// Reconstruct a HID report descriptor from a Windows preparsed-data blob
-/// (the opaque pointer returned by <c>HidD_GetPreparsedData</c>).
+/// Rebuilds a HID report descriptor from the table Windows' parser made of
+/// it, the data <c>HidD_GetPreparsedData</c> returns, laid out as
+/// <see cref="HidPreparsedLayout"/> says.
 ///
-/// <para>The algorithm is a C# port of libusb/hidapi's
-/// <c>hid_winapi_descriptor_reconstruct_pp_data</c> (see
-/// <c>windows/hidapi_descriptor_reconstruct.c</c>), which was itself
-/// derived from Chromium's WebHID reverse-engineering of Microsoft's
-/// undocumented preparsed-data layout. Upstream is BSD/MIT-style
-/// licensed; this port preserves the algorithm faithfully and keeps
-/// attribution.</para>
+/// <para>The table keeps the order of the descriptor. Collections stand in
+/// the order they open. The entries of one kind of report, input, output or
+/// feature, stand in the order of their items, and only the usages of one item
+/// are turned around, the last one first. So two fields side by side were one
+/// item when the table has the second one first, and two items when it has
+/// them in order. Two triggers with an item each stay two items that way, and
+/// a stick stays one.</para>
 ///
-/// <para>The reconstructed descriptor is <b>logically equivalent</b> to
-/// what the device originally returned over USB (same report IDs, field
-/// layouts, logical ranges, usage pages, sizes) but not byte-for-byte
-/// identical. Filter drivers can mutate the descriptor before it reaches
-/// user mode anyway, and some ordering/padding information is lost
-/// during the HID parser's initial pass, among it the constant bytes at
-/// the end of a report that has an ID. For HIDMaestro's purpose
-/// creating a virtual controller that behaves identically to a physical
-/// one: logical equivalence is the correct fidelity bar.</para>
+/// <para>Windows makes the same table of the rebuilt descriptor as of the
+/// device's own, with two exceptions. Items the parser does not know are left
+/// out, and only <c>HidP_GetExtendedAttributes</c> returns those. A kind of
+/// report that holds constant bits alone has no entry, so on a device with
+/// report IDs its ID is not known and it is left out as well.</para>
+///
+/// <para>The bytes can differ from the device's. Constant bits show only as a
+/// gap between two fields, and constant bytes at the end of a report only in
+/// the length of the longest report of its kind, so they go to the longest
+/// one here. <see cref="WithUnusedBits"/> gives the others theirs when the
+/// device is known. How the items of one kind stood among those of another is
+/// not kept.</para>
 /// </summary>
 internal static class HidDescriptorReconstructor
 {
-    // HID short-item tags (USB HID spec 1.11 §6.2.2.2). Low two bits are
-    // the data-size field (0, 1, 2, or 4 bytes) and are zero in these
-    // constants; the writer adds them based on the actual encoded size.
-    private const byte MainInput             = 0x80;
-    private const byte MainOutput            = 0x90;
-    private const byte MainFeature           = 0xB0;
-    private const byte MainCollection        = 0xA0;
-    private const byte MainCollectionEnd     = 0xC0;
-    private const byte GlobalUsagePage       = 0x04;
-    private const byte GlobalLogicalMinimum  = 0x14;
-    private const byte GlobalLogicalMaximum  = 0x24;
-    private const byte GlobalPhysicalMinimum = 0x34;
-    private const byte GlobalPhysicalMaximum = 0x44;
-    private const byte GlobalUnitExponent    = 0x54;
-    private const byte GlobalUnit            = 0x64;
-    private const byte GlobalReportSize      = 0x74;
-    private const byte GlobalReportId        = 0x84;
-    private const byte GlobalReportCount     = 0x94;
-    private const byte LocalUsage            = 0x08;
-    private const byte LocalUsageMinimum     = 0x18;
-    private const byte LocalUsageMaximum     = 0x28;
-    private const byte LocalDesignatorIndex  = 0x38;
-    private const byte LocalDesignatorMinimum= 0x48;
-    private const byte LocalDesignatorMaximum= 0x58;
-    private const byte LocalString           = 0x78;
-    private const byte LocalStringMinimum    = 0x88;
-    private const byte LocalStringMaximum    = 0x98;
-    private const byte LocalDelimiter        = 0xA8;
+    // HID short item prefixes (HID 1.11, 6.2.2.2), without the size of the
+    // data in the low two bits.
+    private const byte Collection = 0xA0, CollectionEnd = 0xC0;
+    private const byte UsagePage = 0x04, LogicalMinimum = 0x14, LogicalMaximum = 0x24, PhysicalMinimum = 0x34, PhysicalMaximum = 0x44,
+                       UnitExponent = 0x54, Unit = 0x64, ReportSize = 0x74, ReportId = 0x84, ReportCount = 0x94;
+    private const byte Usage = 0x08, UsageMinimum = 0x18, UsageMaximum = 0x28, DesignatorIndex = 0x38, DesignatorMinimum = 0x48,
+                       DesignatorMaximum = 0x58, StringIndex = 0x78, StringMinimum = 0x88, StringMaximum = 0x98, Delimiter = 0xA8;
+    /// <summary>Input, output and feature, in the order of the table.</summary>
+    private static readonly byte[] MainItem = { 0x80, 0x90, 0xB0 };
+    private const int ConstantVariable = 0x03;
 
-    // Internal main-item-type tags. Values 0/1/2 intentionally match
-    // HidP_Input/Output/Feature so <c>MainItems</c> doubles as an array index.
-    private enum MainItems
-    {
-        Input = 0,
-        Output = 1,
-        Feature = 2,
-        Collection = 3,
-        CollectionEnd = 4,
-        DelimiterOpen = 5,
-        DelimiterUsage = 6,
-        DelimiterClose = 7,
-    }
+    /// <summary>One main item: its entries in the table, from
+    /// <c>From</c> up to <c>To</c>, the first bit of its report it takes, and
+    /// how many fields it has.</summary>
+    private readonly record struct Item(int Kind, int From, int To, int FirstBit, int Fields);
 
-    private enum NodeType
-    {
-        Cap,
-        Padding,
-        Collection,
-    }
-
-    private sealed class ItemNode
-    {
-        public int FirstBit;
-        public int LastBit;
-        public NodeType TypeOfNode;
-        public int CapsIndex;
-        public int CollectionIndex;
-        public MainItems MainItemType;
-        public byte ReportId;
-        public ItemNode? Next;
-    }
-
-    private sealed class Buffer
-    {
-        public readonly List<byte> Bytes = new(512);
-    }
-
-    /// <summary>Reconstruct the HID report descriptor from a preparsed-data
-    /// pointer. Returns the descriptor bytes on success; throws
-    /// <see cref="InvalidOperationException"/> if the preparsed-data
-    /// magic is invalid.</summary>
+    /// <summary>The report descriptor behind <paramref name="preparsedData"/>.
+    /// Throws <see cref="InvalidOperationException"/> when this is no table
+    /// Windows' parser makes.</summary>
     public static byte[] Reconstruct(IntPtr preparsedData)
     {
-        if (preparsedData == IntPtr.Zero)
-            throw new ArgumentNullException(nameof(preparsedData));
+        if (preparsedData == IntPtr.Zero) throw new ArgumentNullException(nameof(preparsedData));
+        for (int i = 0; i < 8; i++)
+            if (Marshal.ReadByte(preparsedData, i) != "HidP KDR"[i])
+                throw new InvalidOperationException("The data is no HIDP_PREPARSED_DATA: it does not start with \"HidP KDR\".");
 
-        // Verify magic "HidP KDR".
-        byte[] magic = new byte[8];
-        Marshal.Copy(preparsedData, magic, 0, 8);
-        if (magic[0] != (byte)'H' || magic[1] != (byte)'i' || magic[2] != (byte)'d' || magic[3] != (byte)'P'
-            || magic[4] != (byte)' ' || magic[5] != (byte)'K' || magic[6] != (byte)'D' || magic[7] != (byte)'R')
-        {
-            throw new InvalidOperationException(
-                "Preparsed-data magic key mismatch; pointer does not appear to be a valid HIDP_PREPARSED_DATA.");
-        }
-
-        // Read the header fields we care about.
-        ushort numLinkCollectionNodes = (ushort)Marshal.ReadInt16(preparsedData,
-            HidPreparsedLayout.OffsetNumberLinkCollectionNodes);
-        ushort firstByteOfLinkCollectionArray = (ushort)Marshal.ReadInt16(preparsedData,
-            HidPreparsedLayout.OffsetFirstByteOfLinkCollectionArray);
-
-        // caps_info[3] (24 bytes).
-        var capsInfo = new HidPpCapsInfo[HidPreparsedLayout.NumReportTypes];
-        for (int i = 0; i < HidPreparsedLayout.NumReportTypes; i++)
-        {
-            IntPtr p = IntPtr.Add(preparsedData, HidPreparsedLayout.OffsetCapsInfoStart + i * 8);
-            capsInfo[i] = Marshal.PtrToStructure<HidPpCapsInfo>(p);
-        }
-
-        // Determine how many cap entries we need to read. The caps array
-        // in the preparsed blob is shared by Input/Output/Feature; the
-        // highest LastCap across the three tells us the total.
-        int totalCaps = 0;
-        for (int i = 0; i < HidPreparsedLayout.NumReportTypes; i++)
-        {
-            if (capsInfo[i].LastCap > totalCaps) totalCaps = capsInfo[i].LastCap;
-        }
-
-        // Read the caps array.
-        var caps = new HidPpCap[totalCaps];
-        for (int i = 0; i < totalCaps; i++)
-        {
-            IntPtr p = IntPtr.Add(preparsedData, HidPreparsedLayout.OffsetCapsArrayStart + i * HidPreparsedLayout.CapSize);
-            caps[i] = Marshal.PtrToStructure<HidPpCap>(p);
-        }
-
-        // Read the link collection array. Its base is
-        // (&caps[0] + FirstByteOfLinkCollectionArray), measured from the
-        // start of the caps region (= preparsed + 44).
-        var linkCollections = new HidPpLinkCollectionNode[numLinkCollectionNodes];
-        IntPtr lcBase = IntPtr.Add(preparsedData, HidPreparsedLayout.OffsetCapsArrayStart + firstByteOfLinkCollectionArray);
-        for (int i = 0; i < numLinkCollectionNodes; i++)
-        {
-            IntPtr p = IntPtr.Add(lcBase, i * HidPreparsedLayout.LinkCollectionNodeSize);
-            linkCollections[i] = Marshal.PtrToStructure<HidPpLinkCollectionNode>(p);
-        }
-
-        // From here on, the algorithm is a straight transliteration of the
-        // upstream C code. Names preserved for cross-reference.
-
-        // Step 1: coll_bit_range[coll][reportId][rt] lookup table.
-        // Represented as a flat 3D [coll, 256, NumReportTypes] array of (first, last) ints.
-        int totalCollIdx = numLinkCollectionNodes;
-        int collBitRangeSize = totalCollIdx * 256 * HidPreparsedLayout.NumReportTypes;
-        var collBitRangeFirst = new int[collBitRangeSize];
-        var collBitRangeLast  = new int[collBitRangeSize];
-        for (int i = 0; i < collBitRangeSize; i++) { collBitRangeFirst[i] = -1; collBitRangeLast[i] = -1; }
-        int CB(int coll, int rid, int rt) => (coll * 256 + rid) * HidPreparsedLayout.NumReportTypes + rt;
-
-        // Fill table where caps exist.
-        for (int rt = 0; rt < HidPreparsedLayout.NumReportTypes; rt++)
-        {
-            for (int capIdx = capsInfo[rt].FirstCap; capIdx < capsInfo[rt].LastCap; capIdx++)
-            {
-                ref var c = ref caps[capIdx];
-                int firstBit = (c.BytePosition - 1) * 8 + c.BitPosition;
-                int lastBit = firstBit + c.ReportSize * c.ReportCount - 1;
-                int idx = CB(c.LinkCollection, c.ReportID, rt);
-                if (collBitRangeFirst[idx] == -1 || collBitRangeFirst[idx] > firstBit)
-                    collBitRangeFirst[idx] = firstBit;
-                if (collBitRangeLast[idx] < lastBit)
-                    collBitRangeLast[idx] = lastBit;
-            }
-        }
-
-        // Step 2: collection hierarchy level + direct-child counts.
-        int maxCollLevel = 0;
-        int[] collLevels = new int[totalCollIdx];
-        int[] collNumberOfDirectChilds = new int[totalCollIdx];
-        for (int i = 0; i < totalCollIdx; i++) { collLevels[i] = -1; collNumberOfDirectChilds[i] = 0; }
-        {
-            int actualCollLevel = 0;
-            ushort collectionNodeIdx = 0;
-            while (actualCollLevel >= 0)
-            {
-                collLevels[collectionNodeIdx] = actualCollLevel;
-                if (linkCollections[collectionNodeIdx].NumberOfChildren > 0 &&
-                    collLevels[linkCollections[collectionNodeIdx].FirstChild] == -1)
-                {
-                    actualCollLevel++;
-                    collLevels[collectionNodeIdx] = actualCollLevel;
-                    if (maxCollLevel < actualCollLevel) maxCollLevel = actualCollLevel;
-                    collNumberOfDirectChilds[collectionNodeIdx]++;
-                    collectionNodeIdx = linkCollections[collectionNodeIdx].FirstChild;
-                }
-                else if (linkCollections[collectionNodeIdx].NextSibling != 0)
-                {
-                    collNumberOfDirectChilds[linkCollections[collectionNodeIdx].Parent]++;
-                    collectionNodeIdx = linkCollections[collectionNodeIdx].NextSibling;
-                }
-                else
-                {
-                    actualCollLevel--;
-                    if (actualCollLevel >= 0)
-                        collectionNodeIdx = linkCollections[collectionNodeIdx].Parent;
-                }
-            }
-        }
-
-        // Step 3: propagate bit ranges from children to parents.
-        for (int actualCollLevel = maxCollLevel - 1; actualCollLevel >= 0; actualCollLevel--)
-        {
-            for (ushort collectionNodeIdx = 0; collectionNodeIdx < totalCollIdx; collectionNodeIdx++)
-            {
-                if (collLevels[collectionNodeIdx] != actualCollLevel) continue;
-                ushort childIdx = linkCollections[collectionNodeIdx].FirstChild;
-                while (childIdx != 0)
-                {
-                    for (int rid = 0; rid < 256; rid++)
-                    {
-                        for (int rt = 0; rt < HidPreparsedLayout.NumReportTypes; rt++)
-                        {
-                            int childI = CB(childIdx, rid, rt);
-                            int parentI = CB(collectionNodeIdx, rid, rt);
-                            if (collBitRangeFirst[childI] != -1 &&
-                                collBitRangeFirst[parentI] > collBitRangeFirst[childI])
-                                collBitRangeFirst[parentI] = collBitRangeFirst[childI];
-                            if (collBitRangeLast[parentI] < collBitRangeLast[childI])
-                                collBitRangeLast[parentI] = collBitRangeLast[childI];
-                            childIdx = linkCollections[childIdx].NextSibling;
-                        }
-                    }
-                }
-            }
-        }
-
-        // Step 4: sorted child collection order.
-        ushort[]?[] collChildOrder = new ushort[totalCollIdx][];
-        {
-            bool[] collParsedFlag = new bool[totalCollIdx];
-            int actualCollLevel = 0;
-            ushort collectionNodeIdx = 0;
-            while (actualCollLevel >= 0)
-            {
-                if (collNumberOfDirectChilds[collectionNodeIdx] != 0 &&
-                    !collParsedFlag[linkCollections[collectionNodeIdx].FirstChild])
-                {
-                    collParsedFlag[linkCollections[collectionNodeIdx].FirstChild] = true;
-                    var order = new ushort[collNumberOfDirectChilds[collectionNodeIdx]];
-                    collChildOrder[collectionNodeIdx] = order;
-
-                    // Build reverse order: sibling chain order is already
-                    // the inverse of the original report order, so we
-                    // reverse it to get the natural ordering.
-                    {
-                        ushort childIdx = linkCollections[collectionNodeIdx].FirstChild;
-                        int childCount = collNumberOfDirectChilds[collectionNodeIdx] - 1;
-                        order[childCount] = childIdx;
-                        while (linkCollections[childIdx].NextSibling != 0)
-                        {
-                            childCount--;
-                            childIdx = linkCollections[childIdx].NextSibling;
-                            order[childCount] = childIdx;
-                        }
-                    }
-
-                    // If multiple children, sort by first-bit position across all (reportid, rt) combos.
-                    if (order.Length > 1)
-                    {
-                        for (int rt = 0; rt < HidPreparsedLayout.NumReportTypes; rt++)
-                        {
-                            for (int rid = 0; rid < 256; rid++)
-                            {
-                                for (int i = 1; i < order.Length; i++)
-                                {
-                                    int prev = order[i - 1];
-                                    int cur = order[i];
-                                    int pI = CB(prev, rid, rt);
-                                    int cI = CB(cur, rid, rt);
-                                    if (collBitRangeFirst[pI] != -1 &&
-                                        collBitRangeFirst[cI] != -1 &&
-                                        collBitRangeFirst[pI] > collBitRangeFirst[cI])
-                                    {
-                                        (order[i - 1], order[i]) = (order[i], order[i - 1]);
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    actualCollLevel++;
-                    collectionNodeIdx = linkCollections[collectionNodeIdx].FirstChild;
-                }
-                else if (linkCollections[collectionNodeIdx].NextSibling != 0)
-                {
-                    collectionNodeIdx = linkCollections[collectionNodeIdx].NextSibling;
-                }
-                else
-                {
-                    actualCollLevel--;
-                    if (actualCollLevel >= 0)
-                        collectionNodeIdx = linkCollections[collectionNodeIdx].Parent;
-                }
-            }
-        }
-
-        // Step 5: build main_item_list with Collection/CollectionEnd items.
-        ItemNode? mainItemList = null;
-        ItemNode?[] collBeginLookup = new ItemNode[totalCollIdx];
-        ItemNode?[] collEndLookup = new ItemNode[totalCollIdx];
-        {
-            int[] collLastWrittenChild = new int[totalCollIdx];
-            for (int i = 0; i < totalCollIdx; i++) collLastWrittenChild[i] = -1;
-
-            int actualCollLevel = 0;
-            ushort collectionNodeIdx = 0;
-            ItemNode? firstDelimiterNode = null;
-            ItemNode? delimiterCloseNode = null;
-            collBeginLookup[0] = AppendNode(0, 0, NodeType.Collection, 0, collectionNodeIdx, MainItems.Collection, 0, ref mainItemList);
-            while (actualCollLevel >= 0)
-            {
-                if (collNumberOfDirectChilds[collectionNodeIdx] != 0 &&
-                    collLastWrittenChild[collectionNodeIdx] == -1)
-                {
-                    collLastWrittenChild[collectionNodeIdx] = collChildOrder[collectionNodeIdx]![0];
-                    collectionNodeIdx = collChildOrder[collectionNodeIdx]![0];
-
-                    if (linkCollections[collectionNodeIdx].IsAlias && firstDelimiterNode == null)
-                    {
-                        firstDelimiterNode = mainItemList;
-                        collBeginLookup[collectionNodeIdx] = AppendNode(0, 0, NodeType.Collection, 0, collectionNodeIdx, MainItems.DelimiterUsage, 0, ref mainItemList);
-                        collBeginLookup[collectionNodeIdx] = AppendNode(0, 0, NodeType.Collection, 0, collectionNodeIdx, MainItems.DelimiterClose, 0, ref mainItemList);
-                        delimiterCloseNode = mainItemList;
-                    }
-                    else
-                    {
-                        collBeginLookup[collectionNodeIdx] = AppendNode(0, 0, NodeType.Collection, 0, collectionNodeIdx, MainItems.Collection, 0, ref mainItemList);
-                        actualCollLevel++;
-                    }
-                }
-                else if (collNumberOfDirectChilds[collectionNodeIdx] > 1 &&
-                         collLastWrittenChild[collectionNodeIdx] != collChildOrder[collectionNodeIdx]![collNumberOfDirectChilds[collectionNodeIdx] - 1])
-                {
-                    int nextChild = 1;
-                    while (collLastWrittenChild[collectionNodeIdx] != collChildOrder[collectionNodeIdx]![nextChild - 1])
-                        nextChild++;
-                    collLastWrittenChild[collectionNodeIdx] = collChildOrder[collectionNodeIdx]![nextChild];
-                    collectionNodeIdx = collChildOrder[collectionNodeIdx]![nextChild];
-
-                    if (linkCollections[collectionNodeIdx].IsAlias && firstDelimiterNode == null)
-                    {
-                        firstDelimiterNode = mainItemList;
-                        collBeginLookup[collectionNodeIdx] = AppendNode(0, 0, NodeType.Collection, 0, collectionNodeIdx, MainItems.DelimiterUsage, 0, ref mainItemList);
-                        collBeginLookup[collectionNodeIdx] = AppendNode(0, 0, NodeType.Collection, 0, collectionNodeIdx, MainItems.DelimiterClose, 0, ref mainItemList);
-                        delimiterCloseNode = mainItemList;
-                    }
-                    else if (linkCollections[collectionNodeIdx].IsAlias && firstDelimiterNode != null)
-                    {
-                        var fdn = firstDelimiterNode;
-                        collBeginLookup[collectionNodeIdx] = InsertAfter(fdn!, 0, 0, NodeType.Collection, 0, collectionNodeIdx, MainItems.DelimiterUsage, 0);
-                    }
-                    else if (!linkCollections[collectionNodeIdx].IsAlias && firstDelimiterNode != null)
-                    {
-                        var fdn = firstDelimiterNode;
-                        collBeginLookup[collectionNodeIdx] = InsertAfter(fdn!, 0, 0, NodeType.Collection, 0, collectionNodeIdx, MainItems.DelimiterUsage, 0);
-                        collBeginLookup[collectionNodeIdx] = InsertAfter(fdn!, 0, 0, NodeType.Collection, 0, collectionNodeIdx, MainItems.DelimiterOpen, 0);
-                        firstDelimiterNode = null;
-                        mainItemList = delimiterCloseNode;
-                        delimiterCloseNode = null;
-                    }
-                    if (!linkCollections[collectionNodeIdx].IsAlias)
-                    {
-                        collBeginLookup[collectionNodeIdx] = AppendNode(0, 0, NodeType.Collection, 0, collectionNodeIdx, MainItems.Collection, 0, ref mainItemList);
-                        actualCollLevel++;
-                    }
-                }
-                else
-                {
-                    actualCollLevel--;
-                    collEndLookup[collectionNodeIdx] = AppendNode(0, 0, NodeType.Collection, 0, collectionNodeIdx, MainItems.CollectionEnd, 0, ref mainItemList);
-                    collectionNodeIdx = linkCollections[collectionNodeIdx].Parent;
-                }
-            }
-        }
-
-        // Step 6: insert Input/Output/Feature items in bit-position order.
-        for (int rt = 0; rt < HidPreparsedLayout.NumReportTypes; rt++)
-        {
-            ItemNode? firstDelimiterNode = null;
-            ItemNode? delimiterCloseNode = null;
-            for (int capsIdx = capsInfo[rt].FirstCap; capsIdx < capsInfo[rt].LastCap; capsIdx++)
-            {
-                ref var c = ref caps[capsIdx];
-                ItemNode? collBegin = collBeginLookup[c.LinkCollection];
-                int firstBit = (c.BytePosition - 1) * 8 + c.BitPosition;
-                int lastBit = firstBit + c.ReportSize * c.ReportCount - 1;
-
-                for (int childIdx = 0; childIdx < collNumberOfDirectChilds[c.LinkCollection]; childIdx++)
-                {
-                    int childColl = collChildOrder[c.LinkCollection]![childIdx];
-                    if (firstBit < collBitRangeFirst[CB(childColl, c.ReportID, rt)])
-                        break;
-                    collBegin = collEndLookup[childColl];
-                }
-                var listNode = SearchForBitPosition(collBegin!, firstBit, (MainItems)rt, c.ReportID);
-
-                if (c.IsAlias && firstDelimiterNode == null)
-                {
-                    firstDelimiterNode = listNode;
-                    InsertAfter(listNode, firstBit, lastBit, NodeType.Cap, capsIdx, c.LinkCollection, MainItems.DelimiterUsage, c.ReportID);
-                    var closeNode = InsertAfter(listNode, firstBit, lastBit, NodeType.Cap, capsIdx, c.LinkCollection, MainItems.DelimiterClose, c.ReportID);
-                    delimiterCloseNode = closeNode;
-                }
-                else if (c.IsAlias && firstDelimiterNode != null)
-                {
-                    InsertAfter(listNode, firstBit, lastBit, NodeType.Cap, capsIdx, c.LinkCollection, MainItems.DelimiterUsage, c.ReportID);
-                }
-                else if (!c.IsAlias && firstDelimiterNode != null)
-                {
-                    InsertAfter(listNode, firstBit, lastBit, NodeType.Cap, capsIdx, c.LinkCollection, MainItems.DelimiterUsage, c.ReportID);
-                    InsertAfter(listNode, firstBit, lastBit, NodeType.Cap, capsIdx, c.LinkCollection, MainItems.DelimiterOpen, c.ReportID);
-                    firstDelimiterNode = null;
-                    listNode = delimiterCloseNode!;
-                    delimiterCloseNode = null;
-                }
-                if (!c.IsAlias)
-                {
-                    InsertAfter(listNode, firstBit, lastBit, NodeType.Cap, capsIdx, c.LinkCollection, (MainItems)rt, c.ReportID);
-                }
-            }
-        }
-
-        // Step 7: insert padding for bit gaps + 8-bit end-of-report alignment.
-        {
-            var lastBitPosition = new int[HidPreparsedLayout.NumReportTypes, 256];
-            var lastReportItemLookup = new ItemNode?[HidPreparsedLayout.NumReportTypes, 256];
-            for (int rt = 0; rt < HidPreparsedLayout.NumReportTypes; rt++)
-                for (int rid = 0; rid < 256; rid++)
-                    lastBitPosition[rt, rid] = -1;
-
-            bool deviceHasReportIds = false;
-            var list = mainItemList;
-            ItemNode? nodeBeforeTopLevelCollEnd = null;
-            // The last node before the item at hand and before the delimiters
-            // that name its usages.
-            ItemNode? beforeItem = null;
-
-            while (list != null && list.Next != null)
-            {
-                int mt = (int)list.MainItemType;
-                if (mt >= (int)MainItems.Input && mt <= (int)MainItems.Feature)
-                {
-                    if (list.FirstBit != -1)
-                    {
-                        // A report whose first bits carry no usage starts
-                        // with padding, and every field after it keeps its
-                        // place.
-                        if (list.FirstBit > 0 && lastReportItemLookup[mt, list.ReportId] == null && beforeItem != null)
-                        {
-                            InsertAfter(beforeItem, 0, list.FirstBit - 1,
-                                NodeType.Padding, -1, 0,
-                                list.MainItemType, list.ReportId);
-                        }
-                        if (lastBitPosition[mt, list.ReportId] + 1 != list.FirstBit &&
-                            lastReportItemLookup[mt, list.ReportId] != null &&
-                            lastReportItemLookup[mt, list.ReportId]!.FirstBit != list.FirstBit)
-                        {
-                            var ln = SearchForBitPosition(lastReportItemLookup[mt, list.ReportId]!,
-                                lastBitPosition[mt, list.ReportId], list.MainItemType, list.ReportId);
-                            InsertAfter(ln,
-                                lastBitPosition[mt, list.ReportId] + 1,
-                                list.FirstBit - 1,
-                                NodeType.Padding, -1, 0,
-                                list.MainItemType, list.ReportId);
-                        }
-                        if (list.ReportId != 0) deviceHasReportIds = true;
-                        lastBitPosition[mt, list.ReportId] = list.LastBit;
-                        lastReportItemLookup[mt, list.ReportId] = list;
-                    }
-                }
-                if (list.Next.MainItemType == MainItems.CollectionEnd)
-                    nodeBeforeTopLevelCollEnd = list;
-                if (list.MainItemType is not (MainItems.DelimiterOpen or MainItems.DelimiterUsage or MainItems.DelimiterClose))
-                    beforeItem = list;
-                list = list.Next;
-            }
-
-            // 8-bit padding at each report end.
-            for (int rt = 0; rt < HidPreparsedLayout.NumReportTypes; rt++)
-            {
-                for (int rid = 0; rid < 256; rid++)
-                {
-                    if (lastBitPosition[rt, rid] != -1)
-                    {
-                        int padding = 8 - ((lastBitPosition[rt, rid] + 1) % 8);
-                        if (padding < 8)
-                        {
-                            var lri = lastReportItemLookup[rt, rid]!;
-                            var padNode = InsertAfter(lri,
-                                lastBitPosition[rt, rid] + 1,
-                                lastBitPosition[rt, rid] + padding,
-                                NodeType.Padding, -1, 0,
-                                (MainItems)rt, (byte)rid);
-                            if (ReferenceEquals(lri, nodeBeforeTopLevelCollEnd))
-                                nodeBeforeTopLevelCollEnd = padNode;
-                            lastBitPosition[rt, rid] += padding;
-                        }
-                    }
-                }
-            }
-
-            // Full-byte trailing padding for no-Report-ID devices.
-            for (int rt = 0; rt < HidPreparsedLayout.NumReportTypes; rt++)
-            {
-                if (!deviceHasReportIds && capsInfo[rt].NumberOfCaps > 0 && capsInfo[rt].ReportByteLength > 0)
-                {
-                    int padding = (capsInfo[rt].ReportByteLength - 1) * 8 - (lastBitPosition[rt, 0] + 1);
-                    if (padding > 0 && nodeBeforeTopLevelCollEnd != null)
-                    {
-                        InsertAfter(nodeBeforeTopLevelCollEnd,
-                            lastBitPosition[rt, 0] + 1,
-                            lastBitPosition[rt, 0] + padding,
-                            NodeType.Padding, -1, 0,
-                            (MainItems)rt, 0);
-                    }
-                }
-            }
-        }
-
-        // Step 8: encode to bytes.
-        return Encode(mainItemList, linkCollections, caps);
+        var kinds = ReadArray<HidPpCapsInfo>(preparsedData, HidPreparsedLayout.OffsetCapsInfoStart, HidPreparsedLayout.NumReportTypes);
+        int entries = 0;
+        foreach (var kind in kinds) entries = Math.Max(entries, kind.LastCap);
+        var table = ReadArray<HidPpCap>(preparsedData, HidPreparsedLayout.OffsetCapsArrayStart, entries);
+        var collections = ReadArray<HidPpLinkCollectionNode>(preparsedData,
+            HidPreparsedLayout.OffsetCapsArrayStart + (ushort)Marshal.ReadInt16(preparsedData, HidPreparsedLayout.OffsetFirstByteOfLinkCollectionArray),
+            (ushort)Marshal.ReadInt16(preparsedData, HidPreparsedLayout.OffsetNumberLinkCollectionNodes));
+        return new Writer(kinds, table, collections).Write();
     }
 
-    // ── Linked-list helpers ───────────────────────────────────────
-
-    private static ItemNode AppendNode(int firstBit, int lastBit, NodeType type, int capsIdx,
-        int collIdx, MainItems mainItemType, byte reportId, ref ItemNode? list)
+    /// <summary>A rebuilt descriptor with the unused bits Windows' table does
+    /// not show, taken from <paramref name="known"/>, a descriptor on file for
+    /// a device of the same vendor and product ID: the end of a report that is
+    /// not the longest of its kind, and a report of unused bits alone. Null
+    /// when the two are not one device's. Every report of the rebuilt one has
+    /// to be in the other, with its fields in the same places under the same
+    /// usages, and none may be longer than Windows says.</summary>
+    public static byte[]? WithUnusedBits(byte[] rebuilt, byte[] known)
     {
-        var node = new ItemNode
+        var own = HidReportMap.Parse(rebuilt);
+        var other = HidReportMap.Parse(known);
+        foreach (var r in own.Reports)
+            if (other.Find(r.Kind, r.ReportId) == null) return null;
+        var unused = new List<byte>();
+        foreach (var o in other.Reports)
         {
-            FirstBit = firstBit, LastBit = lastBit, TypeOfNode = type,
-            CapsIndex = capsIdx, CollectionIndex = collIdx,
-            MainItemType = mainItemType, ReportId = reportId,
-        };
-        if (list == null) { list = node; return node; }
-        var cur = list;
-        while (cur.Next != null) cur = cur.Next;
-        cur.Next = node;
-        return node;
-    }
-
-    private static ItemNode InsertAfter(ItemNode after, int firstBit, int lastBit, NodeType type,
-        int capsIdx, int collIdx, MainItems mainItemType, byte reportId)
-    {
-        var node = new ItemNode
-        {
-            FirstBit = firstBit, LastBit = lastBit, TypeOfNode = type,
-            CapsIndex = capsIdx, CollectionIndex = collIdx,
-            MainItemType = mainItemType, ReportId = reportId,
-            Next = after.Next,
-        };
-        after.Next = node;
-        return node;
-    }
-
-    private static ItemNode SearchForBitPosition(ItemNode start, int searchBit, MainItems mainItemType, byte reportId)
-    {
-        var cur = start;
-        while (cur.Next != null)
-        {
-            var n = cur.Next;
-            if (n.MainItemType == MainItems.Collection || n.MainItemType == MainItems.CollectionEnd)
-                break;
-            if (n.LastBit >= searchBit && n.ReportId == reportId && n.MainItemType == mainItemType)
-                break;
-            cur = cur.Next;
+            var r = own.Find(o.Kind, o.ReportId);
+            // Windows makes a device of each application collection. A report
+            // of another collection is not this one's.
+            if (r == null && other.Collections.Count > 1) continue;
+            int missing = o.DataBytes * 8 - (r?.Bits ?? 0), longest = 0;
+            foreach (var x in own.Reports)
+                if (x.Kind == o.Kind) longest = Math.Max(longest, x.FrameBytes);
+            if (missing < 0 || (longest > 0 && o.FrameBytes > longest) || !Elements(o).SequenceEqual(Elements(r))) return null;
+            if (missing == 0) continue;
+            if (o.ReportId != 0) Short(unused, ReportId, o.ReportId, 1);
+            Constant(unused, (int)o.Kind, missing);
         }
-        return cur;
+        // They stand at the end of the application collection, before the item
+        // that closes it.
+        return unused.Count == 0 ? rebuilt : [.. rebuilt[..^1], .. unused, CollectionEnd];
     }
 
-    // ── HID short-item encoder ────────────────────────────────────
-
-    private static void WriteShortItem(Buffer buf, byte rdItemTag, long data)
+    /// <summary>What a report holds: the place and the usage of every
+    /// variable field, and the place and the usages of every list.</summary>
+    private static IEnumerable<(int FirstBit, int Bits, uint Usage)> Elements(HidReportLayout? report)
     {
-        if ((rdItemTag & 0x03) != 0)
-            throw new InvalidOperationException("rd_item low 2 bits must be zero; they encode size.");
-
-        if (rdItemTag == MainCollectionEnd)
+        if (report == null) yield break;
+        foreach (var f in report.Fields)
         {
-            buf.Bytes.Add((byte)(rdItemTag + 0x00));
-            return;
-        }
-
-        bool signed = rdItemTag == GlobalLogicalMinimum
-                   || rdItemTag == GlobalLogicalMaximum
-                   || rdItemTag == GlobalPhysicalMinimum
-                   || rdItemTag == GlobalPhysicalMaximum;
-
-        if (signed)
-        {
-            if (data >= -128 && data <= 127)
-            {
-                buf.Bytes.Add((byte)(rdItemTag + 0x01));
-                buf.Bytes.Add((byte)(data & 0xFF));
-            }
-            else if (data >= -32768 && data <= 32767)
-            {
-                buf.Bytes.Add((byte)(rdItemTag + 0x02));
-                buf.Bytes.Add((byte)(data & 0xFF));
-                buf.Bytes.Add((byte)((data >> 8) & 0xFF));
-            }
+            if (f.Constant) continue;
+            if (f.Variable)
+                for (int i = 0; i < f.Count; i++) yield return (f.BitOffset + i * f.BitSize, f.BitSize, f.UsageAt(i));
             else
-            {
-                buf.Bytes.Add((byte)(rdItemTag + 0x03));
-                buf.Bytes.Add((byte)(data & 0xFF));
-                buf.Bytes.Add((byte)((data >> 8) & 0xFF));
-                buf.Bytes.Add((byte)((data >> 16) & 0xFF));
-                buf.Bytes.Add((byte)((data >> 24) & 0xFF));
-            }
-        }
-        else
-        {
-            if (data >= 0 && data <= 0xFF)
-            {
-                buf.Bytes.Add((byte)(rdItemTag + 0x01));
-                buf.Bytes.Add((byte)(data & 0xFF));
-            }
-            else if (data >= 0 && data <= 0xFFFF)
-            {
-                buf.Bytes.Add((byte)(rdItemTag + 0x02));
-                buf.Bytes.Add((byte)(data & 0xFF));
-                buf.Bytes.Add((byte)((data >> 8) & 0xFF));
-            }
-            else
-            {
-                buf.Bytes.Add((byte)(rdItemTag + 0x03));
-                buf.Bytes.Add((byte)(data & 0xFF));
-                buf.Bytes.Add((byte)((data >> 8) & 0xFF));
-                buf.Bytes.Add((byte)((data >> 16) & 0xFF));
-                buf.Bytes.Add((byte)((data >> 24) & 0xFF));
-            }
+                foreach (var usages in f.Usages)
+                    for (int i = 0; i < usages.Count; i++) yield return (f.BitOffset, f.BitSize * f.Count, usages.Min + (uint)i);
         }
     }
 
-    // ── Main encoding pass ────────────────────────────────────────
-
-    private static byte[] Encode(ItemNode? list, HidPpLinkCollectionNode[] linkCollections, HidPpCap[] caps)
+    private static void Constant(List<byte> to, int kind, int bits)
     {
-        var buf = new Buffer();
+        bool bytes = bits % 8 == 0, one = !bytes && bits < 32;
+        Unsigned(to, ReportSize, bytes ? 8u : one ? (uint)bits : 1u);
+        Unsigned(to, ReportCount, bytes ? (uint)bits / 8 : one ? 1u : (uint)bits);
+        Unsigned(to, MainItem[kind], ConstantVariable);
+    }
 
-        byte lastReportId = 0;
-        ushort lastUsagePage = 0;
-        long lastPhysicalMin = 0;
-        long lastPhysicalMax = 0;
-        uint lastUnitExponent = 0;
-        uint lastUnit = 0;
-        bool inhibitWriteOfUsage = false;
-        int reportCount = 0;
+    private static void Unsigned(List<byte> to, byte prefix, uint value) => Short(to, prefix, value, value <= 0xFF ? 1 : value <= 0xFFFF ? 2 : 4);
 
-        while (list != null)
+    private static void Short(List<byte> to, byte prefix, uint value, int bytes)
+    {
+        to.Add((byte)(prefix | (bytes == 4 ? 3 : bytes)));
+        for (int i = 0; i < bytes; i++) to.Add((byte)(value >> (8 * i)));
+    }
+
+    private static unsafe T[] ReadArray<T>(IntPtr data, int offset, int count) where T : unmanaged =>
+        new ReadOnlySpan<T>((void*)(data + offset), count).ToArray();
+
+    /// <summary>The entries of one kind of report, put back into items.</summary>
+    private static List<Item> Items(HidPpCap[] table, HidPpCapsInfo[] kinds, int kind)
+    {
+        var items = new List<Item>();
+        // The parser leaves out constant fields that name a usage and keeps
+        // the usage for the item after them, whose entries can then run into
+        // those of the next kind. That kind's own begin behind them.
+        int first = kinds[kind].FirstCap;
+        for (int k = 0; k < kind; k++) first = Math.Max(first, kinds[k].LastCap);
+        for (int from = first, last = kinds[kind].LastCap, to; from < last; from = to)
         {
-            int rtIdx = (int)list.MainItemType;
-            int capsIdx = list.CapsIndex;
-
-            if (list.MainItemType == MainItems.Collection)
+            int fields = (short)table[from].ReportCount;
+            for (to = from + 1; to < last && SameItem(table[to - 1], table[to]); to++)
+                if (!SharesItsBits(table[to - 1])) fields += (short)table[to].ReportCount;
+            int firstBit = table[to - 1].FirstBit;
+            // Windows gives alternative usages one field more than they have,
+            // the one before them (hidparse.sys 10.0.26200).
+            if (table[from].IsAlias)
             {
-                var lc = linkCollections[list.CollectionIndex];
-                if (lastUsagePage != lc.LinkUsagePage)
-                {
-                    WriteShortItem(buf, GlobalUsagePage, lc.LinkUsagePage);
-                    lastUsagePage = lc.LinkUsagePage;
-                }
-                if (inhibitWriteOfUsage)
-                {
-                    inhibitWriteOfUsage = false;
-                }
-                else
-                {
-                    WriteShortItem(buf, LocalUsage, lc.LinkUsage);
-                }
-                WriteShortItem(buf, MainCollection, lc.CollectionType);
+                fields--;
+                firstBit += table[from].ReportSize;
             }
-            else if (list.MainItemType == MainItems.CollectionEnd)
+            // An entry without a field is a usage range its item had no field
+            // left for. Alone it is nothing.
+            if (fields > 0) items.Add(new Item(kind, from, to, firstBit, fields));
+        }
+        return items;
+    }
+
+    /// <summary>Whether two entries that follow each other in the table are
+    /// usages of one item, whose usages the table has from the last to the
+    /// first.</summary>
+    private static bool SameItem(in HidPpCap later, in HidPpCap earlier) =>
+        later.ReportID == earlier.ReportID && later.LinkCollection == earlier.LinkCollection
+        && later.BitField == earlier.BitField && later.ReportSize == earlier.ReportSize
+        && later.FirstBit == earlier.FirstBit + (SharesItsBits(later) ? 0 : earlier.ReportSize * (short)earlier.ReportCount);
+
+    /// <summary>The usages of an array, and alternative usages, stand for the
+    /// same fields.</summary>
+    private static bool SharesItsBits(in HidPpCap c) => (c.BitField & 0x02) == 0 || c.IsAlias;
+
+    private sealed class Writer(HidPpCapsInfo[] kinds, HidPpCap[] table, HidPpLinkCollectionNode[] collections)
+    {
+        private readonly List<byte> _out = new(512);
+        private readonly List<Item>[] _items = new List<Item>[kinds.Length];
+        private readonly int[] _next = new int[kinds.Length];
+        private int _opened = 1;
+
+        // How many bits each report has so far, and how many it gets.
+        private readonly Dictionary<(int Kind, byte Id), int> _bits = new(), _length = new();
+
+        // The global items in force.
+        private byte _id;
+        private ushort _page;
+        private (int Min, int Max, int Bytes) _physical = (0, 0, 1);
+        private uint _unit, _exponent;
+
+        public byte[] Write()
+        {
+            bool ids = false;
+            for (int k = 0; k < kinds.Length; k++)
             {
-                WriteShortItem(buf, MainCollectionEnd, 0);
-            }
-            else if (list.MainItemType == MainItems.DelimiterOpen)
-            {
-                if (list.CollectionIndex != -1)
+                _items[k] = Items(table, kinds, k);
+                // Windows counts the ID's byte in every length, for a report
+                // without an ID as well.
+                int longest = (kinds[k].ReportByteLength - 1) * 8;
+                foreach (var item in _items[k])
                 {
-                    var lc = linkCollections[list.CollectionIndex];
-                    if (lastUsagePage != lc.LinkUsagePage)
-                    {
-                        WriteShortItem(buf, GlobalUsagePage, lc.LinkUsagePage);
-                        lastUsagePage = lc.LinkUsagePage;
-                    }
+                    byte id = table[item.From].ReportID;
+                    ids |= id != 0;
+                    int length = _length[(k, id)] = (item.FirstBit + item.Fields * table[item.From].ReportSize + 7) / 8 * 8;
+                    if (length > longest) throw new InvalidOperationException("The preparsed data has a field behind the end of its report.");
                 }
-                else if (list.CapsIndex != 0)
-                {
-                    ref var c = ref caps[capsIdx];
-                    if (c.UsagePage != lastUsagePage)
-                    {
-                        WriteShortItem(buf, GlobalUsagePage, c.UsagePage);
-                        lastUsagePage = c.UsagePage;
-                    }
-                }
-                WriteShortItem(buf, LocalDelimiter, 1);
-            }
-            else if (list.MainItemType == MainItems.DelimiterUsage)
-            {
-                if (list.CollectionIndex != -1)
-                {
-                    var lc = linkCollections[list.CollectionIndex];
-                    WriteShortItem(buf, LocalUsage, lc.LinkUsage);
-                }
-                if (list.CapsIndex != 0)
-                {
-                    ref var c = ref caps[capsIdx];
-                    if (c.IsRange)
-                    {
-                        WriteShortItem(buf, LocalUsageMinimum, c.UsageMin);
-                        WriteShortItem(buf, LocalUsageMaximum, c.UsageMax);
-                    }
-                    else
-                    {
-                        WriteShortItem(buf, LocalUsage, c.UsageMin); // NotRange.Usage shares the UsageMin slot
-                    }
-                }
-            }
-            else if (list.MainItemType == MainItems.DelimiterClose)
-            {
-                WriteShortItem(buf, LocalDelimiter, 0);
-                inhibitWriteOfUsage = true;
-            }
-            else if (list.TypeOfNode == NodeType.Padding)
-            {
-                if (lastReportId != list.ReportId)
-                {
-                    WriteShortItem(buf, GlobalReportId, list.ReportId);
-                    lastReportId = list.ReportId;
-                }
-                int totalBits = list.LastBit - list.FirstBit + 1;
-                if (totalBits % 8 == 0)
-                {
-                    WriteShortItem(buf, GlobalReportSize, 8);
-                    WriteShortItem(buf, GlobalReportCount, totalBits / 8);
-                }
-                else
-                {
-                    WriteShortItem(buf, GlobalReportSize, totalBits);
-                    WriteShortItem(buf, GlobalReportCount, 1);
-                }
-                byte mainTag = rtIdx switch
-                {
-                    HidPreparsedLayout.HidPInput   => MainInput,
-                    HidPreparsedLayout.HidPOutput  => MainOutput,
-                    HidPreparsedLayout.HidPFeature => MainFeature,
-                    _ => MainInput,
-                };
-                WriteShortItem(buf, mainTag, 0x03);
-                reportCount = 0;
-            }
-            else if (caps[capsIdx].IsButtonCap)
-            {
-                ref var c = ref caps[capsIdx];
-                if (lastReportId != c.ReportID)
-                {
-                    WriteShortItem(buf, GlobalReportId, c.ReportID);
-                    lastReportId = c.ReportID;
-                }
-                if (c.UsagePage != lastUsagePage)
-                {
-                    WriteShortItem(buf, GlobalUsagePage, c.UsagePage);
-                    lastUsagePage = c.UsagePage;
-                }
-
-                if (c.IsRange)
-                    reportCount += (c.DataIndexMax - c.DataIndexMin);
-
-                if (inhibitWriteOfUsage)
-                {
-                    inhibitWriteOfUsage = false;
-                }
-                else
-                {
-                    if (c.IsRange)
-                    {
-                        WriteShortItem(buf, LocalUsageMinimum, c.UsageMin);
-                        WriteShortItem(buf, LocalUsageMaximum, c.UsageMax);
-                    }
-                    else
-                    {
-                        WriteShortItem(buf, LocalUsage, c.UsageMin);
-                    }
-                }
-
-                if (c.IsDesignatorRange)
-                {
-                    WriteShortItem(buf, LocalDesignatorMinimum, c.DesignatorMin);
-                    WriteShortItem(buf, LocalDesignatorMaximum, c.DesignatorMax);
-                }
-                else if (c.DesignatorMin != 0) // NotRange.DesignatorIndex aliases DesignatorMin
-                {
-                    WriteShortItem(buf, LocalDesignatorIndex, c.DesignatorMin);
-                }
-
-                if (c.IsStringRange)
-                {
-                    WriteShortItem(buf, LocalStringMinimum, c.StringMin);
-                    WriteShortItem(buf, LocalStringMaximum, c.StringMax);
-                }
-                else if (c.StringMin != 0) // NotRange.StringIndex aliases StringMin
-                {
-                    WriteShortItem(buf, LocalString, c.StringMin);
-                }
-
-                // Merge consecutive identical single-button usages into one Report Count.
-                if (list.Next != null &&
-                    (int)list.Next.MainItemType == rtIdx &&
-                    list.Next.TypeOfNode == NodeType.Cap &&
-                    caps[list.Next.CapsIndex].IsButtonCap &&
-                    !c.IsRange &&
-                    !caps[list.Next.CapsIndex].IsRange &&
-                    caps[list.Next.CapsIndex].UsagePage == c.UsagePage &&
-                    caps[list.Next.CapsIndex].ReportID == c.ReportID &&
-                    caps[list.Next.CapsIndex].BitField == c.BitField &&
-                    // Two arrays stay two items: each has its own list of
-                    // usages and its own range. Only the usages of one array
-                    // share its first bit.
-                    ((c.BitField & 0x02) != 0 || list.Next.FirstBit == list.FirstBit))
-                {
-                    if (list.Next.FirstBit != list.FirstBit)
-                        reportCount++;
-                }
-                else
-                {
-                    // A one-bit button's range is stored as 0 and 0, and its
-                    // descriptor says 0 to 1. An array's range is stored as
-                    // its descriptor gives it.
-                    if (c.Limits.Button.LogicalMin == 0 && c.Limits.Button.LogicalMax == 0)
-                    {
-                        WriteShortItem(buf, GlobalLogicalMinimum, 0);
-                        WriteShortItem(buf, GlobalLogicalMaximum, 1);
-                    }
-                    else
-                    {
-                        WriteShortItem(buf, GlobalLogicalMinimum, c.Limits.Button.LogicalMin);
-                        WriteShortItem(buf, GlobalLogicalMaximum, c.Limits.Button.LogicalMax);
-                    }
-
-                    WriteShortItem(buf, GlobalReportSize, c.ReportSize);
-                    if (!c.IsRange)
-                        WriteShortItem(buf, GlobalReportCount, c.ReportCount + reportCount);
-                    else
-                        WriteShortItem(buf, GlobalReportCount, c.ReportCount);
-
-                    if (lastPhysicalMin != 0)
-                    {
-                        lastPhysicalMin = 0;
-                        WriteShortItem(buf, GlobalPhysicalMinimum, lastPhysicalMin);
-                    }
-                    if (lastPhysicalMax != 0)
-                    {
-                        lastPhysicalMax = 0;
-                        WriteShortItem(buf, GlobalPhysicalMaximum, lastPhysicalMax);
-                    }
-                    if (lastUnitExponent != 0)
-                    {
-                        lastUnitExponent = 0;
-                        WriteShortItem(buf, GlobalUnitExponent, lastUnitExponent);
-                    }
-                    if (lastUnit != 0)
-                    {
-                        lastUnit = 0;
-                        WriteShortItem(buf, GlobalUnit, lastUnit);
-                    }
-
-                    byte mainTag = rtIdx switch
-                    {
-                        HidPreparsedLayout.HidPInput   => MainInput,
-                        HidPreparsedLayout.HidPOutput  => MainOutput,
-                        HidPreparsedLayout.HidPFeature => MainFeature,
-                        _ => MainInput,
-                    };
-                    WriteShortItem(buf, mainTag, c.BitField);
-                    reportCount = 0;
-                }
-            }
-            else
-            {
-                // Value cap (non-button).
-                ref var c = ref caps[capsIdx];
-                if (lastReportId != c.ReportID)
-                {
-                    WriteShortItem(buf, GlobalReportId, c.ReportID);
-                    lastReportId = c.ReportID;
-                }
-                if (c.UsagePage != lastUsagePage)
-                {
-                    WriteShortItem(buf, GlobalUsagePage, c.UsagePage);
-                    lastUsagePage = c.UsagePage;
-                }
-
-                if (inhibitWriteOfUsage)
-                {
-                    inhibitWriteOfUsage = false;
-                }
-                else
-                {
-                    if (c.IsRange)
-                    {
-                        WriteShortItem(buf, LocalUsageMinimum, c.UsageMin);
-                        WriteShortItem(buf, LocalUsageMaximum, c.UsageMax);
-                    }
-                    else
-                    {
-                        WriteShortItem(buf, LocalUsage, c.UsageMin);
-                    }
-                }
-
-                if (c.IsDesignatorRange)
-                {
-                    WriteShortItem(buf, LocalDesignatorMinimum, c.DesignatorMin);
-                    WriteShortItem(buf, LocalDesignatorMaximum, c.DesignatorMax);
-                }
-                else if (c.DesignatorMin != 0)
-                {
-                    WriteShortItem(buf, LocalDesignatorIndex, c.DesignatorMin);
-                }
-
-                if (c.IsStringRange)
-                {
-                    WriteShortItem(buf, LocalStringMinimum, c.StringMin);
-                    WriteShortItem(buf, LocalStringMaximum, c.StringMax);
-                }
-                else if (c.StringMin != 0)
-                {
-                    WriteShortItem(buf, LocalString, c.StringMin);
-                }
-
-                // In case of a value array, overwrite Report Count per the upstream C.
-                if ((c.BitField & 0x02) != 0x02)
-                {
-                    // Mutates the cap. We use a local copy since caps is an array of structs.
-                    c.ReportCount = (ushort)(c.DataIndexMax - c.DataIndexMin + 1);
-                    caps[capsIdx] = c;
-                }
-
-                // Merge consecutive identical single-value usages.
-                if (list.Next != null &&
-                    (int)list.Next.MainItemType == rtIdx &&
-                    list.Next.TypeOfNode == NodeType.Cap &&
-                    !caps[list.Next.CapsIndex].IsButtonCap &&
-                    !c.IsRange &&
-                    !caps[list.Next.CapsIndex].IsRange &&
-                    caps[list.Next.CapsIndex].UsagePage == c.UsagePage &&
-                    caps[list.Next.CapsIndex].Limits.NotButton.LogicalMin == c.Limits.NotButton.LogicalMin &&
-                    caps[list.Next.CapsIndex].Limits.NotButton.LogicalMax == c.Limits.NotButton.LogicalMax &&
-                    caps[list.Next.CapsIndex].Limits.NotButton.PhysicalMin == c.Limits.NotButton.PhysicalMin &&
-                    caps[list.Next.CapsIndex].Limits.NotButton.PhysicalMax == c.Limits.NotButton.PhysicalMax &&
-                    caps[list.Next.CapsIndex].UnitsExp == c.UnitsExp &&
-                    caps[list.Next.CapsIndex].Units == c.Units &&
-                    caps[list.Next.CapsIndex].ReportSize == c.ReportSize &&
-                    caps[list.Next.CapsIndex].ReportID == c.ReportID &&
-                    caps[list.Next.CapsIndex].BitField == c.BitField &&
-                    caps[list.Next.CapsIndex].ReportCount == 1 &&
-                    c.ReportCount == 1)
-                {
-                    reportCount++;
-                }
-                else
-                {
-                    var limits = c.Limits.NotButton;
-                    WriteShortItem(buf, GlobalLogicalMinimum, limits.LogicalMin);
-                    WriteShortItem(buf, GlobalLogicalMaximum, limits.LogicalMax);
-
-                    if (lastPhysicalMin != limits.PhysicalMin || lastPhysicalMax != limits.PhysicalMax)
-                    {
-                        WriteShortItem(buf, GlobalPhysicalMinimum, limits.PhysicalMin);
-                        lastPhysicalMin = limits.PhysicalMin;
-                        WriteShortItem(buf, GlobalPhysicalMaximum, limits.PhysicalMax);
-                        lastPhysicalMax = limits.PhysicalMax;
-                    }
-
-                    if (lastUnitExponent != c.UnitsExp)
-                    {
-                        WriteShortItem(buf, GlobalUnitExponent, c.UnitsExp);
-                        lastUnitExponent = c.UnitsExp;
-                    }
-
-                    if (lastUnit != c.Units)
-                    {
-                        WriteShortItem(buf, GlobalUnit, c.Units);
-                        lastUnit = c.Units;
-                    }
-
-                    WriteShortItem(buf, GlobalReportSize, c.ReportSize);
-                    WriteShortItem(buf, GlobalReportCount, c.ReportCount + reportCount);
-
-                    byte mainTag = rtIdx switch
-                    {
-                        HidPreparsedLayout.HidPInput   => MainInput,
-                        HidPreparsedLayout.HidPOutput  => MainOutput,
-                        HidPreparsedLayout.HidPFeature => MainFeature,
-                        _ => MainInput,
-                    };
-                    WriteShortItem(buf, mainTag, c.BitField);
-                    reportCount = 0;
-                }
+                (int Kind, byte Id)? at = null;
+                foreach (var (report, length) in _length)
+                    if (report.Kind == k && (at == null || length > _length[at.Value])) at = report;
+                if (at is { } r && _length[r] < longest) _length[r] = longest;
             }
 
-            list = list.Next;
+            Open(0);
+            Body(0);
+            // A kind of report with constant bytes alone, known only on a
+            // device without report IDs.
+            for (int k = 0; k < kinds.Length && !ids; k++)
+                if (_items[k].Count == 0 && kinds[k].ReportByteLength > 1) Constant(k, (kinds[k].ReportByteLength - 1) * 8);
+            _out.Add(CollectionEnd);
+            for (int k = 0; k < kinds.Length; k++)
+                if (_next[k] < _items[k].Count)
+                    throw new InvalidOperationException("The preparsed data has a field outside its collection.");
+            return _out.ToArray();
         }
 
-        return buf.Bytes.ToArray();
+        /// <summary>What a collection holds: of each kind the items the table
+        /// has next, as long as they are this collection's own, then the
+        /// collection that opens next, when it is a child of this
+        /// one.</summary>
+        private void Body(int collection)
+        {
+            while (true)
+            {
+                for (int k = 0; k < kinds.Length; k++)
+                    while (_next[k] < _items[k].Count && table[_items[k][_next[k]].From].LinkCollection == collection)
+                        Write(_items[k][_next[k]++]);
+                if (_opened >= collections.Length || collections[_opened].Parent != collection) return;
+                int child = _opened++;
+                Open(child);
+                Body(child);
+                _out.Add(CollectionEnd);
+            }
+        }
+
+        private void Open(int collection)
+        {
+            ref readonly var c = ref collections[collection];
+            Page(c.LinkUsagePage);
+            Unsigned(Usage, c.LinkUsage);
+            Unsigned(Collection, c.CollectionType);
+        }
+
+        private void Write(Item item)
+        {
+            ref readonly var c = ref table[item.From];
+            var report = (item.Kind, c.ReportID);
+            int at = _bits.GetValueOrDefault(report);
+            if (item.FirstBit < at) throw new InvalidOperationException("The preparsed data has two fields in one place.");
+            if (c.ReportID != _id) Unsigned(ReportId, _id = c.ReportID);
+            if (item.FirstBit > at) Constant(item.Kind, item.FirstBit - at);
+
+            // The page in force at the main item is that of every usage of
+            // one or two bytes.
+            Page(table[item.To - 1].UsagePage);
+            for (int i = item.To - 1; i >= item.From; i--)
+            {
+                // Alternative usages stand between two delimiters.
+                bool alias = table[i].IsAlias || (i > item.From && table[i - 1].IsAlias);
+                if (alias && i == item.To - 1) Unsigned(Delimiter, 1);
+                Usages(table[i]);
+                if (alias && i == item.From) Unsigned(Delimiter, 0);
+            }
+
+            if (!c.IsButtonCap)
+            {
+                var range = c.Limits.NotButton;
+                Range(range.LogicalMin, range.LogicalMax, range.PhysicalMin, range.PhysicalMax, c.ReportSize);
+            }
+            // A one-bit button's range is stored as 0 and 0, and its
+            // descriptor says 0 to 1. An array's range is stored as its
+            // descriptor gives it. Neither keeps a physical one.
+            else if ((c.BitField & 0x02) != 0) Range(0, 1, 0, 0, c.ReportSize);
+            else Range(c.Limits.Button.LogicalMin, c.Limits.Button.LogicalMax, 0, 0, c.ReportSize);
+            if (_exponent != c.UnitsExp) Unsigned(UnitExponent, _exponent = c.UnitsExp);
+            if (_unit != c.Units) Unsigned(Unit, _unit = c.Units);
+            Unsigned(ReportSize, c.ReportSize);
+            Unsigned(ReportCount, (uint)item.Fields);
+            Unsigned(MainItem[item.Kind], c.BitField);
+
+            int end = _bits[report] = item.FirstBit + item.Fields * c.ReportSize;
+            bool last = true;
+            for (int i = _next[item.Kind]; i < _items[item.Kind].Count && last; i++)
+                last = table[_items[item.Kind][i].From].ReportID != c.ReportID;
+            if (last && _length[report] > end) Constant(item.Kind, _length[report] - end);
+        }
+
+        private void Usages(in HidPpCap c)
+        {
+            if (c.IsRange)
+            {
+                UsageOf(UsageMinimum, c.UsagePage, c.UsageMin);
+                // Windows cuts a range at the fields its item has left. One
+                // without a field is stored to end before it begins.
+                UsageOf(UsageMaximum, c.UsagePage, c.ReportCount == 0 ? (ushort)(c.UsageMin + 1) : c.UsageMax);
+            }
+            else UsageOf(Usage, c.UsagePage, c.UsageMin);
+
+            if (c.IsDesignatorRange)
+            {
+                Unsigned(DesignatorMinimum, c.DesignatorMin);
+                Unsigned(DesignatorMaximum, c.DesignatorMax);
+            }
+            else if (c.DesignatorMin != 0) Unsigned(DesignatorIndex, c.DesignatorMin);
+            if (c.IsStringRange)
+            {
+                Unsigned(StringMinimum, c.StringMin);
+                Unsigned(StringMaximum, c.StringMax);
+            }
+            else if (c.StringMin != 0) Unsigned(StringIndex, c.StringMin);
+        }
+
+        /// <summary>A usage with four bytes names its page itself.</summary>
+        private void UsageOf(byte prefix, ushort page, ushort usage)
+        {
+            if (page == _page) Unsigned(prefix, usage);
+            else Short(_out, prefix, (uint)page << 16 | usage, 4);
+        }
+
+        private void Constant(int kind, int bits) => HidDescriptorReconstructor.Constant(_out, kind, bits);
+
+        private void Page(ushort page)
+        {
+            if (page != _page) Unsigned(UsagePage, _page = page);
+        }
+
+        private void Range(int min, int max, int physicalMin, int physicalMax, int size)
+        {
+            Short(_out, LogicalMinimum, (uint)min, Bytes(min));
+            Short(_out, LogicalMaximum, (uint)max, MaximumBytes(min, max, size));
+            var physical = (physicalMin, physicalMax, MaximumBytes(physicalMin, physicalMax, size));
+            if (physical == _physical) return;
+            Short(_out, PhysicalMinimum, (uint)physicalMin, Bytes(physicalMin));
+            Short(_out, PhysicalMaximum, (uint)physicalMax, physical.Item3);
+            _physical = physical;
+        }
+
+        private static int Bytes(int value) => value is >= sbyte.MinValue and <= sbyte.MaxValue ? 1 : value is >= short.MinValue and <= short.MaxValue ? 2 : 4;
+
+        /// <summary>A range from 0 to 65535 is often written with a maximum of
+        /// two bytes, FF FF. Windows stores that as -1, and every reader takes
+        /// a maximum below its minimum without a sign, in the bytes it was
+        /// written with. So it is written with the bytes of the field: one FF
+        /// would be 255.</summary>
+        private static int MaximumBytes(int min, int max, int size) =>
+            max >= min ? Bytes(max) : Math.Max(Bytes(max), size <= 8 ? 1 : size <= 16 ? 2 : 4);
+
+        private void Unsigned(byte prefix, uint value) => HidDescriptorReconstructor.Unsigned(_out, prefix, value);
     }
 }

@@ -3294,7 +3294,9 @@ function Scenario-Protocol-Engine {
 # where psmoveapi reads a real Move's, its motion on the axes RPCS3 reads
 # and in the units of the calibration its feature answers serve. The
 # descriptor HMDeviceExtractor rebuilds from the parsed form Windows keeps
-# has the range of each array and the unused bits a report begins with.
+# has the range of each array and the unused bits a report begins with, and
+# Windows' own parser makes the same table of it as of the device's own, for
+# every descriptor in the catalog and 4000 made-up ones.
 # Offline. The INF part and the ControllersInfo dump read the source tree
 # and its reference clones, and print [SKIP] without them.
 function Scenario-Capture-Fidelity {

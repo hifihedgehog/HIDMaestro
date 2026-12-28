@@ -12,16 +12,16 @@ namespace HIDMaestro;
 /// <para>Every field of a HIDMaestro profile JSON (id, name, vendor, vid,
 /// pid, productString, manufacturerString, type, connection, descriptor,
 /// inputReportSize) is recovered from the real device using Windows'
-/// user-mode HID APIs. The descriptor is reconstructed from the opaque
-/// preparsed-data blob returned by <c>HidD_GetPreparsedData</c> using
-/// the libusb/hidapi algorithm (Chromium WebHID team's reverse
-/// engineering). The result is <b>logically equivalent</b> to what the
-/// device originally returned over USB: same report IDs, field layouts,
-/// logical ranges, usage pages, sizes: but not byte-for-byte identical.
-/// For HIDMaestro's purpose (creating a virtual that behaves the same as
-/// the physical device), logical equivalence is the correct fidelity
-/// bar, because filter drivers can mutate the descriptor before it
-/// reaches user mode anyway.</para>
+/// user-mode HID APIs. The descriptor is rebuilt from the table Windows'
+/// parser made of the device's own, which <c>HidD_GetPreparsedData</c>
+/// returns. Report IDs, reports, fields, ranges, usages, units and
+/// collections are the device's own, and Windows makes the same table of
+/// the rebuilt descriptor, so every program that asks Windows reads the
+/// same controller. The bytes can differ, because one layout can be written
+/// in more than one way. Windows keeps the length of the longest input,
+/// output and feature report alone, so a shorter report that ends in unused
+/// bytes gets them from the catalog, and comes without them when the catalog
+/// does not know the device.</para>
 ///
 /// <para>The same API is used by three surfaces: the standalone
 /// <c>HIDMaestroProfileExtractor</c> GUI, the <c>HIDMaestroTest
@@ -87,9 +87,17 @@ public static class HMDeviceExtractor
     {
         if (raw.ReconstructedDescriptor.Length == 0)
             throw new InvalidOperationException(
-                "Descriptor reconstruction returned 0 bytes. The device's preparsed data " +
-                "may be non-standard; a byte-level capture (Wireshark + USBPcap on Windows, " +
-                "or hidraw on Linux) would be needed for this device.");
+                "The report descriptor of this device cannot be rebuilt from what Windows " +
+                "keeps of it. A capture of the descriptor is needed (Wireshark and USBPcap " +
+                "on Windows, or hidraw on Linux).");
+
+        byte[] descriptor = raw.ReconstructedDescriptor;
+        foreach (byte[] known in KnownDescriptors(raw.VendorId, raw.ProductId))
+        {
+            if (HidDescriptorReconstructor.WithUnusedBits(descriptor, known) is not { } whole) continue;
+            descriptor = whole;
+            break;
+        }
 
         // Infer profile metadata from what the device reports.
         string type = raw.TopLevelUsagePage switch
@@ -124,15 +132,14 @@ public static class HMDeviceExtractor
 
         string notes =
             $"Extracted by HMDeviceExtractor on {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss} UTC. " +
-            "Descriptor reconstructed from Windows preparsed data (HIDAPI algorithm); " +
-            "logically equivalent to the physical device's HID report descriptor but " +
-            "not guaranteed byte-identical.";
+            "The descriptor is rebuilt from the table Windows keeps of the device's own. " +
+            "It has the same reports, fields and ranges, and its bytes can differ.";
 
         // Deliberately skip InputReportSize: HidP_GetCaps's ReportByteLength
         // includes a Report ID byte for some no-Report-ID devices on certain
         // Windows builds, producing an off-by-one vs. what the descriptor
         // actually writes. Leaving it null makes the SDK derive the correct
-        // value from the reconstructed descriptor at CreateController time,
+        // value from the rebuilt descriptor at CreateController time,
         // which matches what the device would encode over USB.
         //
         // deviceDescription defaults to the resolved productString. Catalog
@@ -159,7 +166,7 @@ public static class HMDeviceExtractor
             .Connection(bus.Connection)
             .BluetoothTransport(bus.BluetoothTransport)
             .BluetoothVendorIdSource(bus.BluetoothVendorIdSource)
-            .Descriptor(raw.ReconstructedDescriptor)
+            .Descriptor(descriptor)
             .Notes(notes)
             .Build();
         // The version tells programs a device apart as well: Chromium reads
@@ -168,6 +175,20 @@ public static class HMDeviceExtractor
         // v2.0.0: the profile names the model its identity gives it, so the
         // JSON it saves to states the device's behavior.
         return ResolveDeviceModel(profile);
+    }
+
+    /// <summary>The descriptors the catalog holds for these IDs, those of a
+    /// composite device's other HID interfaces included.</summary>
+    private static IEnumerable<byte[]> KnownDescriptors(ushort vendorId, ushort productId)
+    {
+        foreach (var p in ProfileDatabase.LoadEmbedded().All)
+        {
+            if (p.VendorId != vendorId || p.ProductId != productId) continue;
+            if (p.GetDescriptorBytes() is { } own) yield return own;
+            if (p.UsbConfiguration is not { } usb) continue;
+            foreach (var alternate in usb.Interfaces.SelectMany(i => i.AltSettings))
+                if (alternate.ReportDescriptor is { Length: > 0 } hex) yield return Convert.FromHexString(hex);
+        }
     }
 
     /// <summary>v2.0.0: a profile that states the device model its identity

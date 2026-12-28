@@ -324,6 +324,16 @@ A profile carries its `xinput` block, its `driverMode`, or neither. The ten Xbox
 
 `HIDMaestroProfileCheck`, which ships beside the profile extractor, loads the catalog and then a file or directory as the SDK does, prints each issue of the named files as `<file> at <JSON path>: <reason>`, and each loaded profile with its `DeviceModelSource`, and exits 0, 1 or 2. `--cost` runs each of the file's programs and decoders on the interpreter as the design note's table was measured, 30 hidden launches at high priority, and prints p50 and p95 with the runtime, tiering, CPU and instruction set, each program's compile and the whole model's. `--register name=value` starts a register at a value of its own, where registers otherwise start at the protocol's initial values.
 
+### The Descriptor of a Connected Device
+
+Windows hands a program no report descriptor. `HidD_GetPreparsedData` returns the table its parser made of one, and `HidDescriptorReconstructor` writes a descriptor from that table for `HMDeviceExtractor`. HIDAPI and Chromium worked out the layout of the table.
+
+The table keeps the order of the descriptor. Collections stand in the order they open, and the entries of one kind of report in the order of their items. Only the usages within one item are turned around, the last one first. So two neighbors were one item exactly when the later field comes first, which keeps two triggers with an item each apart from a stick. An array keeps one entry for each usage, all with the same bits. A one-bit button's range is stored as 0 and 0 and written as 0 to 1. A maximum of -1 beside a minimum of 0 is one the device wrote without room for a sign, 65535 as `26 FF FF`. It is written with as many bytes as the field has, since `25 FF` is 255 to a reader of the descriptor.
+
+Constant bits show as a gap between two fields. Constant bytes at the end of a report show in the length of the longest input, output and feature report alone, so a shorter report comes back without them, and a report of constant bits alone does not come back. `WithUnusedBits` takes both from a catalog descriptor with the device's vendor and product ID, provided every report has its fields in the same places under the same usages. The Switch Pro Controller's report 0x30 has 52 such bytes on USB, and its model needs the whole 64.
+
+`capture_fidelity_check` (S96) holds the result against Windows' own parser, which it loads into the process: the parser makes the same table of the rebuilt descriptor as of the device's own, for every descriptor in the catalog and 4,000 made from fixed seeds. The SDK reads the same reports and controls in both.
+
 ### Keyboards and Mice
 
 A profile whose `type` is `keyboard` or `mouse` is created like any other plain HID profile and reaches Windows as the device its descriptor describes. Windows' keyboard and mouse class drivers open its collections, Raw Input lists them, and the desktop acts on the input. The catalog holds 51 keyboards and 52 mice. Each is the report descriptor of one interface of a real device, taken from public dumps: usbhid-dump output posted in project issues, libinput recordings and the Linux kernel's HID selftests. Two Bluetooth keyboard dumps end with a zero byte after the last End Collection, which Linux ignores and Windows' HID parser rejects, so those two profiles leave it out.
