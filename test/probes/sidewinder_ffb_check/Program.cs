@@ -5,7 +5,7 @@
 // PID Pool feature report 0x03. The profile's nativeDescriptor keeps those
 // IDs. Its descriptor adds 0x10 to each, so a program decodes the IDs of
 // HidDescriptorBuilder.AddPidFfbBlock on this stick too, and declares
-// everything else as the stick does. Both are 1361 bytes.
+// everything else as the stick does. Both are 1343 bytes.
 //
 // Windows sets Create New Effect and reads the effect's number from Block
 // Load, and then writes that number into every report of the effect. This
@@ -54,7 +54,7 @@ internal static class Program
         if (profile == null) return 1;
 
         var desc = profile.GetDescriptorBytes();
-        Check("Descriptor is 1361 bytes", desc != null && desc.Length == 1361,
+        Check("Descriptor is 1343 bytes", desc != null && desc.Length == 1343,
               desc == null ? "(null)" : $"{desc.Length} bytes");
 
         // Every report ID a PID report has is the one AddPidFfbBlock gives

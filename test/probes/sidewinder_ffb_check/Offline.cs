@@ -101,19 +101,19 @@ internal static class Offline
         _ => 0,
     };
 
-    /// <summary>What the profile declares against the real device. The six
-    /// lists and their ranges are those of the 1343 bytes a real 045E:001B
-    /// serves (LinusU/rust-crimson-skies at e8ac7c8e,
-    /// crates/cs_app/src/input/hid/testdata/sidewinder_ff2.hex, the items at
-    /// 279, 965, 1032, 1175, 1249 and 1272). Its report lengths come from
-    /// the same bytes.</summary>
+    /// <summary>What the profile declares against the real device, whose 1343
+    /// bytes a real 045E:001B serves (LinusU/rust-crimson-skies at e8ac7c8e,
+    /// crates/cs_app/src/input/hid/testdata/sidewinder_ff2.hex).</summary>
     static void SideWinderDescriptor(HMContext ctx)
     {
         Console.WriteLine("\n-- The SideWinder's descriptor --");
         var profile = ctx.GetProfile("sidewinder-force-feedback-2")!.Inner;
         byte[] d = profile.GetDescriptorBytes()!;
         byte[] native = Convert.FromHexString(profile.NativeDescriptor!);
-        Check("descriptor and nativeDescriptor are 1361 bytes each", d.Length == 1361 && native.Length == 1361, $"{d.Length} and {native.Length}");
+        string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(native));
+        Check("nativeDescriptor is the real device's 1343 bytes", native.Length == 1343 && hash == "DC996496FDCCC089A832DD1C8607CBFA4187316EBE89E35EE042254C238461EF",
+            $"{native.Length} bytes, SHA-256 {hash[..16]}");
+        Check("descriptor is as long", d.Length == native.Length, $"{d.Length}");
 
         // The descriptor is the device's own with 0x10 added to the ID of
         // each output and feature report.
@@ -618,15 +618,21 @@ internal static class Offline
 
             var g = cl.ControlIn(0xA1, 0x01, 0x0102, 0, 8);
             Check("before the program publishes one, actuators enabled and powered: 02 12 00", Hex(g) == "021200", Ret(g));
+            g = cl.Read(cl.SubmitIn(inEp, 64));
+            Check("and the first read of the interrupt IN endpoint gets it", Hex(g) == "021200", Ret(g));
             IntPtr view = SharedMemoryIO.EnsurePidStateMapping(index);
             uint pidSeq = 0;
-            void Publish(byte block, PidStateFlags flags) => SharedMemoryIO.WritePidState(view, ref pidSeq, block, (byte)flags);
-            Publish(5, PidStateFlags.DeviceIsPaused | PidStateFlags.ActuatorsEnabled | PidStateFlags.ActuatorPower);
-            g = cl.ControlIn(0xA1, 0x01, 0x0102, 0, 8);
-            Check("block 5, paused, actuators enabled and powered: 02 13 0A", Hex(g) == "02130A", Ret(g));
-            Publish(127, PidStateFlags.SafetySwitch | PidStateFlags.ActuatorOverrideSwitch | PidStateFlags.EffectPlaying);
-            g = cl.ControlIn(0xA1, 0x01, 0x0102, 0, 8);
-            Check("block 127, both switches, an effect playing: 02 0C FF", Hex(g) == "020CFF", Ret(g));
+            foreach (var (what, block, flags, want) in new[]
+            {
+                ("effect 5, paused, actuators enabled and powered: 02 13 0A", 5, PidStateFlags.DeviceIsPaused | PidStateFlags.ActuatorsEnabled | PidStateFlags.ActuatorPower, "02130A"),
+                ("effect 39, both switches, playing: 02 0C 4F", 39, PidStateFlags.SafetySwitch | PidStateFlags.ActuatorOverrideSwitch | PidStateFlags.EffectPlaying, "020C4F"),
+            })
+            {
+                device.SendPidState(view, ref pidSeq, (byte)block, (byte)flags);
+                g = cl.ControlIn(0xA1, 0x01, 0x0102, 0, 8);
+                var sent = cl.Read(cl.SubmitIn(inEp, 64));
+                Check(what, Hex(g) == want && Hex(sent) == want, $"{Ret(g)}, sent {Ret(sent)}");
+            }
             g = cl.ControlIn(0xA1, 0x01, 0x0102, 0, 2);
             Check("a 2-byte request gets two bytes of it, as of any input report", Hex(g) == "020C", Ret(g));
 
@@ -636,7 +642,7 @@ internal static class Offline
                                            default, 0, null, 0, new byte[] { 0x02, 0x02, 0x06 }, 3);
             g = cl.Read(read);
             Check("positive control: the interrupt IN endpoint sends the program's own", Hex(g) == "020206", Ret(g));
-            Publish(9, PidStateFlags.DeviceIsPaused);
+            device.SendPidState(view, ref pidSeq, 9, (byte)PidStateFlags.DeviceIsPaused);
             g = cl.ControlIn(0xA1, 0x01, 0x0102, 0, 8);
             Check("then the report the program sent answers, past a later publish", Hex(g) == "020206", Ret(g));
         }
@@ -702,9 +708,11 @@ internal static class Offline
                 SharedMemoryIO.WriteInputFrame(view, ev, ref seq, default, 0, null, 0, x, x.Length);
             }
 
+            var g = cl.Read(cl.SubmitIn(inEp, 64));
+            Check("the first read gets the force feedback state of the new device: 14 00 12", Hex(g) == "140012", Ret(g));
             uint read = cl.SubmitIn(inEp, 64);
             Data(0x11);
-            var g = cl.Read(read);
+            g = cl.Read(read);
             Check($"positive control: a read for 64 bytes gets the {length}-byte report", g.Status == 0 && g.ActualLength == length, Ret(g));
             read = cl.SubmitIn(inEp, 3);
             Data(0x22);
