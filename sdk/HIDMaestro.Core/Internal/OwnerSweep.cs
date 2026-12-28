@@ -26,6 +26,11 @@ internal static class OwnerSweep
 
     private static int s_sessionSwept;
 
+    /// <summary>What the sweep of <see cref="SessionSweepOnce"/> does.
+    /// pnp_notify_check's window-offline part sets it to see how the sweep
+    /// is run, with no device. The sweep itself outside that test.</summary>
+    internal static Action SessionSweep = ReclaimDeadOwners;
+
     /// <summary>Remove what programs that have exited left behind: the
     /// devices and USB/IP imports their records list, the present devices
     /// of v1.12.0 programs whose owner pipe has closed, and their registry
@@ -49,7 +54,9 @@ internal static class OwnerSweep
     /// the race still takes the owner claim through the removal gate
     /// (Uninstall.RemovalGate), so a second create at the same moment waits
     /// for a removal another process runs and does not claim during it.
-    /// Once the claim is held that costs one field read.</summary>
+    /// Once the claim is held that costs one field read. The caller is a
+    /// create that holds no lock yet, so on a thread that owns a window the
+    /// sweep lets the window answer (<see cref="WindowThread.Run"/>).</summary>
     internal static void SessionSweepOnce()
     {
         if (Interlocked.Exchange(ref s_sessionSwept, 1) != 0)
@@ -57,7 +64,7 @@ internal static class OwnerSweep
             MachineClaims.TryEnsureOwner();
             return;
         }
-        ReclaimDeadOwners();
+        WindowThread.Run(SessionSweep);
     }
 
     /// <summary>The cleanup the overloads without a scope run: the

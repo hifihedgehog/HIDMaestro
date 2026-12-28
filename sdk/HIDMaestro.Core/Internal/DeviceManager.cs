@@ -1296,7 +1296,10 @@ public static partial class DeviceManager
             if (Locate(instanceId, CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS
                 || (kind == RegistrationKind.Root && Locate(instanceId, CM_LOCATE_DEVNODE_PHANTOM) == CR_SUCCESS))
             {
-                var outcome = removePriorLife();
+                // Windows may ask a window of this thread about a prior life
+                // under ROOT.
+                RemovalOutcome? outcome = null;
+                WindowThread.Run(() => outcome = removePriorLife(), inCreate: true);
                 if (outcome is not { } o) return null;
                 if (o == RemovalOutcome.NotGone)
                 {
@@ -1535,7 +1538,9 @@ public static partial class DeviceManager
     /// registration, a create attempt that timed out and closed the device
     /// again is waited for by the removal test before the retry, and after
     /// the last attempt before the hold ends. A thread
-    /// that holds it can take it again, which none does today. An abandoned
+    /// that holds it can take it again, as a Dispose does that a window
+    /// procedure calls while its thread waits inside a create
+    /// (<see cref="WindowThread"/>). An abandoned
     /// lock is taken: the gate and the removal test look at the devnode
     /// again whatever the last holder left.</para>
     ///
@@ -1879,6 +1884,31 @@ public static partial class DeviceManager
     /// started its removal or was another device's.</summary>
     internal static string? CloseFailureOf(string instanceId) =>
         t_closeFailure is { } f && string.Equals(f.Id, instanceId, StringComparison.OrdinalIgnoreCase) ? f.Cause : null;
+
+    /// <summary>What a thread's removals leave there for the code that made
+    /// them: <see cref="LockTakesRefusedHere"/>, <see cref="RemovalsLeftHere"/>
+    /// and <see cref="CloseFailureOf"/>. A removal that runs on another
+    /// thread for this one (<see cref="WindowThread.Run"/>) starts from this
+    /// thread's and hands back what came of it.</summary>
+    internal readonly record struct RemovalTally(long LockTakesRefused, long RemovalsLeft, (string Id, string Cause)? CloseFailure)
+    {
+        /// <summary>The calling thread's.</summary>
+        internal static RemovalTally Here
+        {
+            get => new(t_lockTakesRefused, t_removalsLeft, t_closeFailure);
+            set => (t_lockTakesRefused, t_removalsLeft, t_closeFailure) = (value.LockTakesRefused, value.RemovalsLeft, value.CloseFailure);
+        }
+
+        /// <summary>Adds to the calling thread's what a removal that started
+        /// from <paramref name="before"/> brought to
+        /// <paramref name="after"/>.</summary>
+        internal static void Add(RemovalTally before, RemovalTally after)
+        {
+            t_lockTakesRefused += after.LockTakesRefused - before.LockTakesRefused;
+            t_removalsLeft += after.RemovalsLeft - before.RemovalsLeft;
+            t_closeFailure = after.CloseFailure;
+        }
+    }
 
     /// <summary>The close that removes a software device
     /// (<see cref="SwdDeviceFactory.Remove(string, out string)"/>). True once
@@ -2619,7 +2649,7 @@ public static partial class DeviceManager
                         continue;
                     }
                     DeviceOrchestrator.LogDiag($"      {rival} {why}; removing it before create");
-                    src.Remove(rival);
+                    WindowThread.Run(() => src.Remove(rival), inCreate: true);
 
                     bool stillThere = rRoot ? src.RecordExists(rival) : src.Live(rival);
                     if (stillThere)

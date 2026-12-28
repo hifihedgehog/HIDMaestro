@@ -528,7 +528,9 @@ public sealed class HMContext : IDisposable
     /// the controller's Dispose does not wait for that thread. On a thread
     /// that owns a window every controller of a longer list, and its
     /// callback, runs on another thread while this one answers messages sent
-    /// to its windows. An exception
+    /// to its windows. Called by a window procedure while its thread is
+    /// inside a create, it disposes them on that thread, one after another.
+    /// An exception
     /// <paramref name="perControllerCallback"/> throws stops nothing: every
     /// controller is disposed and the orphan sweep runs, and then the
     /// exceptions come out as one <see cref="AggregateException"/> holding
@@ -990,8 +992,10 @@ public sealed class HMContext : IDisposable
             // life of this create's own parent under ROOT, before either
             // backend makes a device and before the XInput slots are counted.
             if (lease.Leftover is { } leftover)
-                Internal.OwnerSweep.RemoveLeftover(leftover, lease.TransportIndex,
-                    usbip ? null : Internal.PresentationPlan.Of(presented.Inner).ParentId(lease.Identity.Token));
+            {
+                string? ownParent = usbip ? null : Internal.PresentationPlan.Of(presented.Inner).ParentId(lease.Identity.Token);
+                Internal.WindowThread.Run(() => Internal.OwnerSweep.RemoveLeftover(leftover, lease.TransportIndex, ownParent), inCreate: true);
+            }
 
             // The USB/IP backend: a composite persona, whose audio
             // interfaces UMDF2 cannot present, any profile on a machine
@@ -1055,7 +1059,7 @@ public sealed class HMContext : IDisposable
                 // The devices go before the lease below gives their index
                 // and identity back to the machine.
                 long left = Internal.DeviceManager.RemovalsLeftHere;
-                try { TeardownDevices(lease.TransportIndex, instanceId, lease.Identity.Token); } catch { }
+                try { Internal.WindowThread.Run(() => TeardownDevices(lease.TransportIndex, instanceId, lease.Identity.Token), inCreate: true); } catch { }
                 // A create cut short by the exit's bound on the PnP lock keeps
                 // its lease, as a dispose does, so the record names what it
                 // made for the next sweep. So does one whose own device another
@@ -1396,9 +1400,25 @@ public sealed class HMContext : IDisposable
     /// controller on the calling thread, the handler's own, where
     /// HMController.Dispose skips the wait for its own thread.
     /// Parallel.ForEach alone could hand that controller to a pool thread,
-    /// which would wait 500 ms for the thread the handler holds.</summary>
+    /// which would wait 500 ms for the thread the handler holds.
+    ///
+    /// <para>On a thread that holds a lock of the SDK's, as one inside a
+    /// create does (<see cref="Internal.WindowThread.HoldsLock"/>), every
+    /// controller is disposed on that thread, one after another: a pool
+    /// thread would wait for the lock, and this one for the pool.</para></summary>
     private static void DisposeConcurrently(HMController[] controllers, Action<HMController> dispose)
     {
+        if (Internal.WindowThread.HoldsLock())
+        {
+            var failures = new List<Exception>();
+            foreach (var c in controllers)
+            {
+                try { dispose(c); }
+                catch (Exception ex) { failures.Add(ex); }
+            }
+            if (failures.Count > 0) throw new AggregateException(failures);
+            return;
+        }
         int own = Array.FindIndex(controllers, c => c.RunsOnCurrentThread);
         if (own < 0)
         {

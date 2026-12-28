@@ -44,6 +44,10 @@ internal static class RemovalGate
     /// holds.</summary>
     private static int s_holder;
 
+    /// <summary>True on the thread that is at the gate, which another thread
+    /// of this process waits behind.</summary>
+    internal static bool HeldHere => Volatile.Read(ref s_holder) == Environment.CurrentManagedThreadId;
+
     /// <summary>Set while this process runs a removal and holds its
     /// mutex.</summary>
     internal static volatile bool RemovingHere;
@@ -65,10 +69,9 @@ internal static class RemovalGate
         // another.
         if (RemovingHere) return false;
         if (MachineClaims.HoldsOwnerClaim || !Environment.IsPrivilegedProcess) { claim(); return true; }
-        int me = Environment.CurrentManagedThreadId;
         var clock = Stopwatch.StartNew();
         bool haveSemaphore = false;
-        if (Volatile.Read(ref s_holder) != me)
+        if (!HeldHere)
         {
             if (!(haveSemaphore = s_oneThread.Wait(0)))
             {
@@ -83,7 +86,7 @@ internal static class RemovalGate
                     }
                 }
             }
-            if (haveSemaphore) Volatile.Write(ref s_holder, me);
+            if (haveSemaphore) Volatile.Write(ref s_holder, Environment.CurrentManagedThreadId);
         }
         try
         {

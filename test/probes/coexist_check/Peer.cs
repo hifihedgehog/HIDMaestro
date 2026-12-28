@@ -522,10 +522,14 @@ internal static class Peer
                         var add = asm.GetType("HIDMaestro.Internal.DriverBuilder")
                             ?.GetMethod("AddPackagesLocked", BindingFlags.NonPublic | BindingFlags.Static);
                         if (acquire == null || add == null) { Reply("ERR addpackages no method"); break; }
-                        using var m = (Mutex)acquire.Invoke(null, null)!;
+                        object deploy = acquire.Invoke(null, null)!;
                         try { add.Invoke(null, new object[] { (IReadOnlyCollection<string>)a.Skip(1).ToArray() }); }
                         catch (TargetInvocationException e) when (e.InnerException != null) { throw e.InnerException; }
-                        finally { m.ReleaseMutex(); }
+                        finally
+                        {
+                            deploy.GetType().GetMethod("ReleaseMutex")!.Invoke(deploy, null);
+                            ((IDisposable)deploy).Dispose();
+                        }
                         Reply("OK addpackages");
                         break;
                     }

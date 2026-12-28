@@ -33,7 +33,7 @@ using Microsoft.Win32.SafeHandles;
 
 internal static class HeldRemoval
 {
-    const string Parent = @"ROOT\HIDCLASS\PNP_NOTIFY_CHECK_HELD";
+    internal const string Parent = @"ROOT\HIDCLASS\PNP_NOTIFY_CHECK_HELD";
     const string Child = @"HID\HIDCLASS\1&5e1d&0&0000";
     const uint CR_SUCCESS = 0x00, CR_NO_SUCH_DEVINST = 0x0D;
     const uint CM_LOCATE_DEVNODE_NORMAL = 0x0, CM_LOCATE_DEVNODE_CANCELREMOVE = 0x2;
@@ -41,7 +41,7 @@ internal static class HeldRemoval
     /// <summary>A devnode as the checks see it. Failed: in the tree while
     /// Windows removes it after its driver failed it, as a parent whose
     /// children a holder keeps stays (DN_WILL_BE_REMOVED).</summary>
-    sealed class Node
+    internal sealed class Node
     {
         public bool InTree = true, Started = true, Record = true, Failed;
         public override string ToString() =>
@@ -53,7 +53,7 @@ internal static class HeldRemoval
     /// the child open with no device notification, as Steam keeps a Sony
     /// pad's. Each hooked call is logged in order, and so is every record
     /// deletion made on a devnode in the tree that is not down.</summary>
-    sealed class Machine
+    internal sealed class Machine
     {
         public readonly Dictionary<string, Node> Nodes = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -287,7 +287,7 @@ internal static class HeldRemoval
 
     /// <summary>Runs <paramref name="act"/> with every PnP call the SDK
     /// makes answered by <paramref name="m"/>.</summary>
-    static T Hooked<T>(Machine m, Func<T> act)
+    internal static T Hooked<T>(Machine m, Func<T> act)
     {
         DeviceManager.LocateHook = m.Locate;
         DeviceManager.RemovedHook = m.Register;
@@ -1792,8 +1792,8 @@ internal static class HeldRemoval
     /// TeardownController. Its profile is the catalog's
     /// <paramref name="kind"/>. Says whether the create gave its lease back.
     /// A lease the create kept is disposed after.</summary>
-    static (bool Released, Exception? Thrown) CreateLease(Func<Action<string>?, string?> setup, Action<string?> teardown,
-                                                          OwnerCensus.DeviceGroup? leftover = null, string kind = "dualshock-4-v2")
+    internal static (bool Released, Exception? Thrown) CreateLease(Func<Action<string>?, string?> setup, Action<string?> teardown,
+                                                                   OwnerCensus.DeviceGroup? leftover = null, string kind = "dualshock-4-v2")
     {
         var t = typeof(HMContext);
         var acquire = t.GetField("AcquireLease", AnyStatic)!;
@@ -1830,7 +1830,7 @@ internal static class HeldRemoval
     /// <summary>A lease on <paramref name="index"/> that holds no machine
     /// claim and wrote no record, so its Dispose gives nothing back.
     /// <paramref name="leftover"/> stands for what its census found.</summary>
-    static ControllerLease OfflineLease(int index, OwnerCensus.DeviceGroup? leftover = null)
+    internal static ControllerLease OfflineLease(int index, OwnerCensus.DeviceGroup? leftover = null)
     {
         var ctor = typeof(ControllerLease).GetConstructor(AnyInstance, new[]
         {

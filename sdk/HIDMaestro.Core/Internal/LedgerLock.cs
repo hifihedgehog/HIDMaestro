@@ -72,7 +72,12 @@ internal sealed partial class LedgerLock : IDisposable
     // acquisition, not five seconds each.
     private static volatile bool s_legacyHeldByOther;
 
-    private LedgerLock(Mutex m) => _lock = m;
+    // Counted on the thread that holds it until its ReleaseMutex.
+    private LedgerLock(Mutex m)
+    {
+        _lock = m;
+        WindowThread.LockTaken();
+    }
 
     /// <summary>Take the lock. An abandoned mutex is acquired: the ledger
     /// writes its records before its targets, so a replay is safe.</summary>
@@ -212,6 +217,7 @@ internal sealed partial class LedgerLock : IDisposable
             _legacyHeld = false;
         }
         _lock.ReleaseMutex();
+        WindowThread.LockReleased();
     }
 
     public void Dispose()

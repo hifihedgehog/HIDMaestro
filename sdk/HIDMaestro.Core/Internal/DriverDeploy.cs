@@ -77,14 +77,36 @@ internal static partial class DriverDeploy
 
         /// <summary>The deploy lock held: releasing it releases the mutex
         /// and closes the handle Acquire opened for this hold.</summary>
-        private sealed class Held(Mutex mutex) : IDisposable
+        private sealed class Held(DeployLock deploy) : IDisposable
         {
             public void Dispose()
             {
-                try { mutex.ReleaseMutex(); }
-                finally { mutex.Dispose(); }
+                try { deploy.ReleaseMutex(); }
+                finally { deploy.Dispose(); }
             }
         }
+    }
+
+    /// <summary>The deploy mutex as the calling thread holds it, until it
+    /// calls <see cref="ReleaseMutex"/>. Counted on that thread
+    /// (<see cref="WindowThread.LockTaken"/>).</summary>
+    internal sealed class DeployLock : IDisposable
+    {
+        private readonly Mutex _mutex;
+
+        internal DeployLock(Mutex mutex)
+        {
+            _mutex = mutex;
+            WindowThread.LockTaken();
+        }
+
+        public void ReleaseMutex()
+        {
+            _mutex.ReleaseMutex();
+            WindowThread.LockReleased();
+        }
+
+        public void Dispose() => _mutex.Dispose();
     }
 
     /// <summary>The machine the policy acts on.</summary>
@@ -227,7 +249,7 @@ internal static partial class DriverDeploy
     /// and the caller re-reads the installed state before acting.</summary>
     /// <exception cref="UnauthorizedAccessException">The process is not
     /// elevated.</exception>
-    internal static Mutex Acquire()
+    internal static DeployLock Acquire()
     {
         var m = new Mutex(false, AdminNamespace.Name(MutexObject));
         try
@@ -240,7 +262,7 @@ internal static partial class DriverDeploy
             }
         }
         catch (AbandonedMutexException) { }
-        return m;
+        return new DeployLock(m);
     }
 
     /// <summary>Apply the policy. Returns what was done.

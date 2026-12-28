@@ -60,6 +60,11 @@ internal static partial class UsbipDriverInstaller
 
     private static readonly object s_lock = new();
 
+    /// <summary>True when the calling thread is inside an install or a move
+    /// off an older host controller, which it waits for with this process's
+    /// lock over them held.</summary>
+    internal static bool InstallLockHeldHere => Monitor.IsEntered(s_lock);
+
     /// <summary>True when the vhci host controller is present and started,
     /// meaning composite personas can be created right now with no
     /// install step.</summary>

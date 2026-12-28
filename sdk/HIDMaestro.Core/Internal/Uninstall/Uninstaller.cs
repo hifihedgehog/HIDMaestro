@@ -239,7 +239,7 @@ internal static partial class Uninstaller
         // gate takes, from the last look for a running program to the last
         // staging delete. A program that starts meanwhile waits for it, and
         // installs everything again once it is let go.
-        Mutex? deploy = null;
+        DriverDeploy.DeployLock? deploy = null;
         HMUninstallReport? stopped = null;
         Step(told, "deploy lock", () => deploy = DriverDeploy.Acquire());
         try

@@ -1854,7 +1854,11 @@ public sealed partial class HMController : IDisposable
     public HMWinUsbBinding BindWinUsb()
     {
         ThrowIfDisposed();
-        return Internal.WinUsbBinding.Bind(this);
+        // The bind holds locks a Dispose of this controller waits for, the
+        // controller's own among them, and waits for Windows with them held.
+        Internal.WindowThread.LockTaken();
+        try { return Internal.WinUsbBinding.Bind(this); }
+        finally { Internal.WindowThread.LockReleased(); }
     }
 
     /// <summary>Push a raw HID input report for data that
@@ -3232,7 +3236,11 @@ public sealed partial class HMController : IDisposable
     /// its answer before it removes a device it asks about. Posted messages,
     /// input, timers and paints stay in the queue. A Dispose the window
     /// procedure calls meanwhile returns at once, and its device is gone
-    /// when the first call returns.</para></summary>
+    /// when the first call returns. A create on such a thread answers
+    /// messages the same way while it removes an older device. In a WPF or
+    /// Windows Forms program the runtime's own waits also run the window
+    /// procedure inside a create, and a Dispose it calls then removes its
+    /// device on that thread before it returns.</para></summary>
     public void Dispose()
     {
         if (_disposed) return;

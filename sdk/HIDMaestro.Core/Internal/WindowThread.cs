@@ -26,25 +26,75 @@ namespace HIDMaestro.Internal;
 /// posted message, input, timer or paint of the program runs inside its
 /// call. They wait in the queue, as they did behind a blocked thread.</para>
 ///
-/// <para>A thread with no window makes the call itself, as before.</para>
+/// <para>A thread with no window makes the call itself.</para>
 ///
-/// <para>No lock is held across the wait: the callers take the SDK's locks
-/// inside the removal, on the thread that runs it, and thread statics such
-/// as DeviceManager.LockTakesRefusedHere are written and read there too. An
-/// answered message runs the program's window procedure, which may call the
-/// SDK again on this thread. A Dispose it calls is handed to the wait in
-/// progress and has ended when the outermost call returns
+/// <para>An answered message runs the program's window procedure, which may
+/// call the SDK again on this thread. A Dispose it calls is handed to the
+/// wait in progress and has ended when the outermost call returns
 /// (mayFollow of <see cref="Run"/>), since waiting for it
 /// inside the window procedure would hold back the very answer the first
-/// removal waits for. Any other call runs in place. If it needs the PnP lock
-/// the first removal holds, it waits until Windows stops waiting for the
-/// window's answer, and then both go on.</para>
+/// removal waits for. If any other call needs the PnP lock the first removal
+/// holds, it waits until Windows stops waiting for the window's answer, and
+/// then both go on.</para>
+///
+/// <para>The window procedure can also run while its thread holds one of the
+/// SDK's locks. On a thread of a single-threaded apartment the runtime's own
+/// waits (WaitHandle, Monitor, Thread.Join) dispatch sent messages, and a
+/// create makes such waits with the PnP lock held, as the one for hmswd.exe.
+/// A removal on another thread would wait for that lock, and this thread for
+/// the removal, for good. So a call made while the calling thread holds a
+/// lock of the SDK's (<see cref="HoldsLock"/>) runs in place, where the
+/// locks are the thread's own to take again, and where a guard against one
+/// of them, as Usbip.UsbipRemoval.Remove has, sees it held. Windows' question
+/// to a window of the thread then waits until Windows gives up on it.</para>
+///
+/// <para>So no lock is held across the wait, but for one. A create removes
+/// what a closed program left of its identity, the prior life of its parent
+/// and what it made itself before it failed, all while it holds the read side
+/// of OwnerSweep.CreateGate. No removal of a controller's devices takes that
+/// gate, nor does a Dispose that follows one, so those run on the other
+/// thread too (inCreate of <see cref="Run"/>). They must not begin to take
+/// it, not even for reading: a writer that waits for the create lets no new
+/// reader in.</para>
+///
+/// <para>What a removal counts on its thread for its caller, as
+/// DeviceManager.RemovalsLeftHere, is on the calling thread once the call
+/// returns (DeviceManager.RemovalTally).</para>
 /// </summary>
 internal static unsafe partial class WindowThread
 {
     /// <summary>The outermost wait in progress on this thread, or
     /// null.</summary>
     [ThreadStatic] private static Removal? t_outermost;
+
+    /// <summary>The locks this thread holds that no other test of
+    /// <see cref="HoldsLock"/> sees: the deploy lock, the registry ledger's
+    /// and those of a WinUSB bind.</summary>
+    [ThreadStatic] private static int t_locks;
+
+    /// <summary>This thread took a lock that another thread's removal can
+    /// wait for. <see cref="LockReleased"/> follows on the same
+    /// thread.</summary>
+    internal static void LockTaken() => t_locks++;
+
+    /// <inheritdoc cref="LockTaken"/>
+    internal static void LockReleased() => t_locks--;
+
+    /// <summary>True while the calling thread holds a lock of the SDK's that
+    /// a call on another thread would wait for. The create gate's read side
+    /// covers a create from its lease to its last write, with every lock it
+    /// takes and every wait it makes in between.</summary>
+    /// <param name="inCreate">True for a create's own removal, which the
+    /// read side of the create gate does not hold back.</param>
+    internal static bool HoldsLock(bool inCreate = false) =>
+        t_locks != 0
+        || DeviceManager.PnpGateHeldHere
+        || OwnerSweep.CreateGate.IsWriteLockHeld
+        || (!inCreate && OwnerSweep.CreateGate.IsReadLockHeld)
+        || Usbip.UsbipDriverInstaller.InstallLockHeldHere
+        || Usbip.UsbipDriverInstaller.TransportLockHeldHere
+        || DriverBuilder.ExtractLockHeldHere
+        || Uninstall.RemovalGate.HeldHere;
 
     /// <summary>Makes every call run in place, as it did before this class,
     /// for a probe that times both ways in one run.</summary>
@@ -55,9 +105,9 @@ internal static unsafe partial class WindowThread
     internal static long Wakes;
 
     /// <summary>Runs <paramref name="removal"/> to its end: on this thread
-    /// when it owns no window, else on a thread of its own while this one
-    /// answers sent messages. What it throws arrives here with its own
-    /// stack.</summary>
+    /// when it owns no window or holds a lock of the SDK's, else on a thread
+    /// of its own while this one answers sent messages. What it throws
+    /// arrives here with its own stack.</summary>
     /// <param name="removal">The work. It runs once.</param>
     /// <param name="mayFollow">True for a call that returns nothing: made
     /// from a window procedure that runs inside another call's wait on this
@@ -65,10 +115,12 @@ internal static unsafe partial class WindowThread
     /// before that call returns. An exception it throws then goes to the
     /// diag log, since its caller is gone. False once the process is
     /// exiting, when the outer call may never return.</param>
-    internal static void Run(Action removal, bool mayFollow = false)
+    /// <param name="inCreate">True for a create's own removal, made with the
+    /// read side of the create gate held and no other lock.</param>
+    internal static void Run(Action removal, bool mayFollow = false, bool inCreate = false)
     {
         if (mayFollow && t_outermost is { } outer && !ProcessExitSignal.Raised && outer.TryFollow(removal)) return;
-        if (InPlaceForTest || !OwnsWindow())
+        if (InPlaceForTest || HoldsLock(inCreate) || !OwnsWindow())
         {
             removal();
             return;
@@ -80,6 +132,8 @@ internal static unsafe partial class WindowThread
     {
         private readonly Queue<Action> _following = new();
         private readonly ManualResetEvent _ended = new(false);
+        private readonly DeviceManager.RemovalTally _before = DeviceManager.RemovalTally.Here;
+        private DeviceManager.RemovalTally _after;
         private ExceptionDispatchInfo? _failure;
         private bool _closed;
 
@@ -115,14 +169,18 @@ internal static unsafe partial class WindowThread
             {
                 if (outermost) t_outermost = null;
                 _ended.Dispose();
+                DeviceManager.RemovalTally.Add(_before, _after);
             }
             _failure?.Throw();
         }
 
         private void Work()
         {
+            DeviceManager.RemovalTally.Here = _before;
             try { first(); }
             catch (Exception e) { _failure = ExceptionDispatchInfo.Capture(e); }
+            // Before the disposes that follow, which are other calls'.
+            _after = DeviceManager.RemovalTally.Here;
             while (true)
             {
                 Action next;

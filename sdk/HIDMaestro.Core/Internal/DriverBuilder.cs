@@ -238,6 +238,11 @@ public static class DriverBuilder
     /// checks the files again under its pin.</para></summary>
     private static readonly object s_extractLock = new();
 
+    /// <summary>True when the calling thread is inside
+    /// <see cref="EnsureExtracted"/>, which another thread's extract waits
+    /// for.</summary>
+    internal static bool ExtractLockHeldHere => Monitor.IsEntered(s_extractLock);
+
     /// <summary>Return once no extract of this process is in flight. A
     /// removal calls it after it sets RemovalGate.RemovingHere, so every
     /// later extract refuses and none started earlier is still writing.</summary>

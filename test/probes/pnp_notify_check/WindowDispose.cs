@@ -11,7 +11,11 @@
 // window, that the wait answers sent messages and leaves posted ones, timers
 // and a quit in the queue, that exceptions arrive with their stack, and that
 // a Dispose the window procedure calls inside the wait ends without waiting
-// for the removal that waits for the window.
+// for the removal that waits for the window. Then the two ways a create and
+// the window meet. Each removal a create makes must let the window answer.
+// And a create waits while it holds the SDK's locks, with the runtime's own
+// waits, which on a thread of a single-threaded apartment hand the window
+// what is sent to it: a call its procedure makes then must return.
 //
 // window, elevated and through the bench: an amazon-luna-usb persona as the
 // software device it is, which Windows removes without asking, and under
@@ -23,12 +27,18 @@
 // it that reads a pad on the thread it disposes on (SDL's hidapi). The
 // times are printed. A check holds none of them to a quiet machine's time.
 using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using HIDMaestro;
 using HIDMaestro.Internal;
+using HIDMaestro.Internal.Uninstall;
+using HIDMaestro.Internal.Usbip;
 using Microsoft.Win32.SafeHandles;
 
 internal static class WindowDispose
@@ -83,15 +93,17 @@ internal static class WindowDispose
     }
 
     /// <summary>Runs one test on a thread of its own. Its windows go with
-    /// it.</summary>
-    static void OnThread(Action body, ApartmentState apartment = ApartmentState.MTA)
+    /// it. A thread that hangs keeps the locks it holds.</summary>
+    static void OnThread(Action body, ApartmentState apartment = ApartmentState.MTA, int boundMs = 60_000,
+                         [CallerArgumentExpression(nameof(body))] string test = "")
     {
         Exception? failure = null;
         var t = new Thread(() => { try { body(); } catch (Exception e) { failure = e; } }) { IsBackground = true };
         t.SetApartmentState(apartment);
         t.Start();
-        if (!t.Join(60_000)) { Check("the test's thread ends", false, "still running after 60 s: a deadlock"); return; }
-        if (failure != null) Check("the test's thread ends without an exception", false, failure.ToString());
+        string name = test.Length > 60 ? "the test's thread ends" : $"{test}: its thread ends";
+        if (!t.Join(boundMs)) { Check(name, false, $"still running after {boundMs / 1000} s: a deadlock"); return; }
+        if (failure != null) Check($"{name} without an exception", false, failure.ToString());
     }
 
     // ── Offline ──
@@ -139,6 +151,15 @@ internal static class WindowDispose
             WindowThread.Run(() => seen = flow.Value);
             Check("the caller's execution context reaches the removal's thread", seen == 7);
         });
+
+        foreach (var apartment in new[] { ApartmentState.MTA, ApartmentState.STA })
+            OnThread(() => CreatesRemovals(apartment), apartment);
+        OnThread(LocksKeepACallInPlace);
+        // Last, since a thread that hangs in one of these keeps its locks,
+        // and every later test that needs one would fail with it.
+        OnThread(CleanupInsideACreate, ApartmentState.STA, HangBoundMs);
+        OnThread(DisposeInsideACreate, ApartmentState.STA, HangBoundMs);
+        OnThread(ContextDisposeInsideACreate, ApartmentState.STA, HangBoundMs);
         return Result();
     }
 
@@ -318,6 +339,371 @@ internal static class WindowDispose
         DestroyWindow(w);
     }
 
+    // The removals a create makes, and what a window procedure calls while
+    // its thread is inside one.
+
+    // Each of these tests takes under three seconds.
+    const int HangBoundMs = 15_000;
+
+    sealed class Scope(Action end) : IDisposable
+    {
+        public void Dispose() => end();
+    }
+
+    static IDisposable CreateGate()
+    {
+        OwnerSweep.CreateGate.EnterReadLock();
+        return new Scope(OwnerSweep.CreateGate.ExitReadLock);
+    }
+
+    /// <summary>Windows' question to a window that registered a handle to
+    /// the device: a thread of Windows' sends it, and the removal's call
+    /// returns once the window has answered or Windows has given up. The
+    /// calling thread handles no message meanwhile.</summary>
+    static string Asks(IntPtr window)
+    {
+        string answer = "";
+        var windows = new Thread(() =>
+        {
+            // Windows checks the structure behind this message, and sends
+            // none without it.
+            var about = new DEV_BROADCAST_HANDLE { dbch_size = Marshal.SizeOf<DEV_BROADCAST_HANDLE>(), dbch_devicetype = 6 };
+            IntPtr data = Marshal.AllocHGlobal(about.dbch_size);
+            Marshal.StructureToPtr(about, data, false);
+            var clock = Stopwatch.StartNew();
+            bool sent = SendMessageTimeoutW(window, WM_DEVICECHANGE, DBT_DEVICEQUERYREMOVE, data, 0, 2000, out _) != 0;
+            int error = Marshal.GetLastWin32Error();
+            answer = sent ? "answered" : $"no answer in {clock.ElapsedMilliseconds} ms (Win32 error {error})";
+            Marshal.FreeHGlobal(data);
+        }) { IsBackground = true };
+        windows.Start();
+        while (windows.IsAlive) Sleep(5);
+        return answer;
+    }
+
+    /// <summary>A parent on the create's child path, the simulated machine's
+    /// one.</summary>
+    sealed class Rival(HeldRemoval.Machine machine) : DeviceManager.IRivalSource
+    {
+        internal const string Prefix = "1&5e1d&0";
+        public string[] Enumerators(string enumRoot) => enumRoot == "ROOT" ? new[] { "HIDCLASS" } : Array.Empty<string>();
+        public string[] Instances(string enumRoot, string enumerator) =>
+            enumRoot == "ROOT" ? new[] { HeldRemoval.Parent.Split('\\')[2] } : Array.Empty<string>();
+        public string? ParentIdPrefix(string instanceId) => Prefix;
+        public bool Live(string instanceId) => machine.Nodes[HeldRemoval.Parent].InTree;
+        public bool Owned(string instanceId) => true;
+        public OwnerCensus.Owner Classify(string instanceId) => OwnerCensus.Owner.Dead;
+        public void Remove(string instanceId) => RemoveParent();
+        public bool RecordExists(string instanceId) => machine.Nodes[HeldRemoval.Parent].Record;
+        public bool SetParentIdPrefix(string instanceId, string prefix) => true;
+    }
+
+    static bool RemoveParent() => DeviceManager.RemoveDevice(HeldRemoval.Parent, timeoutMs: 2000, fast: false, forceFallbacks: true);
+
+    /// <summary>Each removal a create makes, of a device under ROOT that a
+    /// window of its thread is registered for. The window procedure answers
+    /// Windows' question, and disposes another controller as it does.</summary>
+    static void CreatesRemovals(ApartmentState apartment)
+    {
+        IntPtr w = MakeWindow(HWND_MESSAGE);
+        int here = Environment.CurrentManagedThreadId, answeredOn = 0;
+        string disposed = "";
+        t_onMessage = (m, wParam, _) =>
+        {
+            if (m != WM_DEVICECHANGE || (int)wParam != DBT_DEVICEQUERYREMOVE) return null;
+            answeredOn = Environment.CurrentManagedThreadId;
+            disposed = "called";
+            WindowThread.Run(() =>
+            {
+                using var pnp = DeviceManager.HoldPnpLock();
+                disposed = "ended";
+            }, mayFollow: true);
+            return 1;
+        };
+        // create returns how far the other controller's Dispose was as the
+        // create went on.
+        void Removal(string what, Func<IDisposable> gate, Func<HeldRemoval.Machine, string> create)
+        {
+            string asked = "not asked", then;
+            answeredOn = 0;
+            disposed = "not called";
+            var machine = new HeldRemoval.Machine(holder: false);
+            machine.DuringQuery = () => asked = Asks(w);
+            using (gate()) then = HeldRemoval.Hooked(machine, () => create(machine));
+            var device = machine.Nodes[HeldRemoval.Parent];
+            Check($"{apartment}: a create removes {what} -> the window answers Windows' question about it, and a Dispose it calls then has ended as the create goes on",
+                  asked == "answered" && answeredOn == here && then == "ended" && !device.InTree,
+                  $"{asked}, the device {device}, the other controller's Dispose {then}");
+        }
+
+        string token = DeviceIdentity.ForIndex(15).Token;
+        var devices = new List<string> { HeldRemoval.Parent };
+        var swept = typeof(OwnerSweep).GetField("s_sessionSwept", BindingFlags.Static | BindingFlags.NonPublic)!;
+        object was = swept.GetValue(null)!;
+        var sweep = OwnerSweep.SessionSweep;
+        // No program holds a pipe, whatever runs on this machine.
+        MachineClaims.IsHeldHook = _ => false;
+        DeviceManager.InstallQueueHook = _ => 0;
+        try
+        {
+            Removal("what closed programs left, before a program's first create takes a lock", () => new Scope(() => { }), _ =>
+            {
+                swept.SetValue(null, 0);
+                OwnerSweep.SessionSweep = () => RemoveParent();
+                OwnerSweep.SessionSweepOnce();
+                return disposed;
+            });
+            Removal("what a closed program left of its identity", CreateGate, _ =>
+            {
+                string atSetup = "unknown, since the create did not go on";
+                HeldRemoval.CreateLease(_ =>
+                {
+                    atSetup = disposed;
+                    throw new InvalidOperationException("the check's setup makes no device");
+                }, _ => { }, new OwnerCensus.DeviceGroup(token, 15, devices, OwnerCensus.Owner.Dead, null));
+                return atSetup;
+            });
+            Removal("the device an earlier Dispose of its key left", CreateGate, _ =>
+            {
+                using var lease = HeldRemoval.OfflineLease(15);
+                lease.DevicesStayed = true;
+                var census = new OwnerCensus();
+                census.Devices.Add(new(token, 15, devices, OwnerCensus.Owner.Self, null));
+                return ControllerLease.ReleaseStayed(token, census) ? disposed : "unknown, since the lease stays";
+            });
+            Removal("the prior life of its parent", CreateGate, _ =>
+            {
+                using var hold = DeviceManager.EnterRegistrationGate(HeldRemoval.Parent, DeviceManager.RegistrationKind.Root,
+                    () => RemoveParent() ? DeviceManager.RemovalOutcome.Removed : DeviceManager.RemovalOutcome.NotGone, null, out var decision);
+                return hold != null ? disposed : $"unknown, since the gate says {decision}";
+            });
+            Removal("a parent whose child has the path of its own child", CreateGate, machine =>
+            {
+                DeviceManager.RivalSourceHook = new Rival(machine);
+                try { return DeviceManager.ClearParentIdPrefixRivals("ROOT", "HIDCLASS", token, Rival.Prefix) ? disposed : "unknown, since the rival stays"; }
+                finally { DeviceManager.RivalSourceHook = null; }
+            });
+            Removal("its own device, whose start failed", CreateGate, _ =>
+            {
+                HeldRemoval.CreateLease(created =>
+                {
+                    created?.Invoke(HeldRemoval.Parent);
+                    throw new InvalidOperationException("the check's device does not start");
+                }, id => { if (id != null) RemoveParent(); });
+                return disposed;
+            });
+
+            // Another program keeps the device, which the removal counts on
+            // the thread it runs on. The create reads the count on its own.
+            var held = new HeldRemoval.Machine(holder: true);
+            (bool Released, Exception? Thrown) kept;
+            using (CreateGate())
+                kept = HeldRemoval.Hooked(held, () => HeldRemoval.CreateLease(created =>
+                {
+                    created?.Invoke(HeldRemoval.Parent);
+                    throw new InvalidOperationException("the check's device does not start");
+                }, id => { if (id != null) RemoveParent(); }));
+            Check($"{apartment}: a create whose device does not start, and which another program then keeps -> the lease stays with it, as on a thread with no window",
+                  !kept.Released && held.Refusals == 1 && held.Nodes[HeldRemoval.Parent].InTree,
+                  $"the lease {(kept.Released ? "given back" : "kept")}, {held.Refusals} refusal, the device {held.Nodes[HeldRemoval.Parent]}");
+        }
+        finally
+        {
+            DeviceManager.InstallQueueHook = null;
+            MachineClaims.IsHeldHook = null;
+            OwnerSweep.SessionSweep = sweep;
+            swept.SetValue(null, was);
+            t_onMessage = null;
+        }
+        DestroyWindow(w);
+    }
+
+    /// <summary>Each lock of the SDK's that a call on another thread would
+    /// wait for keeps a call on the thread that holds it.</summary>
+    static void LocksKeepACallInPlace()
+    {
+        IntPtr w = MakeWindow(HWND_MESSAGE);
+        int here = Environment.CurrentManagedThreadId;
+        bool InPlace(bool inCreate)
+        {
+            int on = 0;
+            WindowThread.Run(() => on = Environment.CurrentManagedThreadId, inCreate: inCreate);
+            return on == here;
+        }
+        static FieldInfo Field(Type t, string name) => t.GetField(name, BindingFlags.Static | BindingFlags.NonPublic) ?? throw new MissingFieldException(t.Name, name);
+        static Func<IDisposable> Entered(Type t, string name) => () =>
+        {
+            object gate = Field(t, name).GetValue(null)!;
+            Monitor.Enter(gate);
+            return new Scope(() => Monitor.Exit(gate));
+        };
+        (string Name, Func<IDisposable> Take)[] locks =
+        {
+            ("PnP", DeviceManager.HoldPnpLock),
+            ("create gate, writing", () =>
+            {
+                OwnerSweep.CreateGate.EnterWriteLock();
+                return new Scope(OwnerSweep.CreateGate.ExitWriteLock);
+            }),
+            ("transport install", Entered(typeof(UsbipDriverInstaller), "s_lock")),
+            ("transport work", () =>
+            {
+                var holds = Field(typeof(UsbipDriverInstaller), "t_holdsTransportLock");
+                holds.SetValue(null, true);
+                return new Scope(() => holds.SetValue(null, false));
+            }),
+            ("payload extract", Entered(typeof(DriverBuilder), "s_extractLock")),
+            ("removal gate", () =>
+            {
+                var holder = Field(typeof(RemovalGate), "s_holder");
+                holder.SetValue(null, Environment.CurrentManagedThreadId);
+                return new Scope(() => holder.SetValue(null, 0));
+            }),
+            ("deploy", () =>
+            {
+                var deploy = new DriverDeploy.DeployLock(new Mutex(true));
+                return new Scope(() => { deploy.ReleaseMutex(); deploy.Dispose(); });
+            }),
+            ("registry ledger", () =>
+            {
+                var ledger = (LedgerLock)Activator.CreateInstance(typeof(LedgerLock), BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { new Mutex(true) }, null)!;
+                return new Scope(() => { ledger.ReleaseMutex(); ledger.Dispose(); });
+            }),
+        };
+        var wrong = new List<string>();
+        HeldRemoval.Hooked(new HeldRemoval.Machine(holder: false), () =>
+        {
+            foreach (var (name, take) in locks)
+            {
+                using (take())
+                    if (!InPlace(inCreate: false) || !InPlace(inCreate: true)) wrong.Add($"{name}: not in place");
+                if (InPlace(inCreate: false)) wrong.Add($"{name}: in place once released");
+            }
+            using (CreateGate())
+            {
+                if (!InPlace(inCreate: false)) wrong.Add("create gate, reading: not in place");
+                if (InPlace(inCreate: true)) wrong.Add("create gate, reading: a create's own removal in place");
+            }
+            if (InPlace(inCreate: false)) wrong.Add("create gate, reading: in place once released");
+            return true;
+        });
+        Check($"a call made with any of {locks.Length + 1} locks held runs on the thread that holds it, and on another once it is let go; a create's own removal runs on another under the create gate's read side",
+              wrong.Count == 0, wrong.Count == 0 ? string.Join(", ", locks.Select(l => l.Name)) + ", create gate, reading" : string.Join("; ", wrong));
+
+        // What a removal counts for its caller, and what the next one, a
+        // Dispose the window procedure called, counts for itself.
+        long left = DeviceManager.RemovalsLeftHere;
+        t_onMessage = (m, _, _) =>
+        {
+            if (m != WM_APP) return null;
+            WindowThread.Run(() => { for (int i = 0; i < 10; i++) DeviceManager.CountRemovalLeft(); }, mayFollow: true);
+            return 1;
+        };
+        WindowThread.Run(() =>
+        {
+            DeviceManager.CountRemovalLeft();
+            SendMessageTimeoutW(w, WM_APP, 0, 0, 0, 30_000, out _);
+        });
+        t_onMessage = null;
+        Check("a removal that left its device in place counts on the thread that called it, and one a Dispose behind it left does not",
+              DeviceManager.RemovalsLeftHere - left == 1, $"{DeviceManager.RemovalsLeftHere - left} counted");
+        DestroyWindow(w);
+    }
+
+    /// <summary>Runs <paramref name="called"/> in the window procedure while
+    /// this thread holds the lock <paramref name="take"/> takes, inside the
+    /// SDK's own wait for hmswd.exe, which a create makes with that lock.
+    /// The child here is a ping of two seconds, and the message is sent
+    /// 300 ms into it. False when the wait ended without the message.</summary>
+    static bool DuringACreatesWait(Func<IDisposable> take, Action called)
+    {
+        IntPtr w = MakeWindow(HWND_MESSAGE);
+        bool waiting = true, ran = false;
+        t_onMessage = (m, _, _) =>
+        {
+            if (m != WM_APP || !waiting) return null;
+            ran = true;
+            called();
+            return 1;
+        };
+        var ping = new ProcessStartInfo(System.IO.Path.Combine(Environment.SystemDirectory, "PING.EXE"), "-n 3 127.0.0.1")
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
+        };
+        using (take())
+        {
+            new Thread(() => { Sleep(300); SendMessageTimeoutW(w, WM_APP, 0, 0, 0, 30_000, out _); }) { IsBackground = true }.Start();
+            SwdDeviceFactory.Run(ping, "check", "no device", 30_000);
+        }
+        waiting = false;
+        t_onMessage = null;
+        DestroyWindow(w);
+        return ran;
+    }
+
+    /// <summary>A Dispose of another controller, called by the window
+    /// procedure while its thread waits for hmswd.exe with the PnP lock
+    /// held, which the removal needs too.</summary>
+    static void DisposeInsideACreate()
+    {
+        var machine = new HeldRemoval.Machine(holder: false);
+        int here = Environment.CurrentManagedThreadId, ranOn = 0;
+        bool seesLock = false, removed = false;
+        bool ran = HeldRemoval.Hooked(machine, () => DuringACreatesWait(DeviceManager.HoldPnpLock, () =>
+            WindowThread.Run(() =>
+            {
+                ranOn = Environment.CurrentManagedThreadId;
+                seesLock = DeviceManager.PnpGateHeldHere;
+                removed = DeviceManager.RemoveDevice(HeldRemoval.Parent, timeoutMs: 2000, fast: false, forceFallbacks: true);
+            }, mayFollow: true)));
+        Check("STA: a Dispose the window procedure calls while its thread waits inside a create with the PnP lock held removes its device and returns, on that thread, where the removal's own guards see the lock",
+              ran && removed && ranOn == here && seesLock,
+              $"message handled inside the wait: {ran}, removed: {removed}, on the {(ranOn == here ? "same" : "another")} thread, lock seen: {seesLock}");
+    }
+
+    /// <summary>The same for a context with several controllers, whose
+    /// Dispose spreads them over the thread pool.</summary>
+    static void ContextDisposeInsideACreate()
+    {
+        var spread = typeof(HMContext).GetMethod("DisposeConcurrently", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var controllers = Enumerable.Range(0, 6).Select(_ => (HMController)RuntimeHelpers.GetUninitializedObject(typeof(HMController))).ToArray();
+        int here = Environment.CurrentManagedThreadId;
+        var threads = new ConcurrentQueue<int>();
+        bool ran = HeldRemoval.Hooked(new HeldRemoval.Machine(holder: false), () => DuringACreatesWait(DeviceManager.HoldPnpLock, () =>
+            spread.Invoke(null, new object[] { controllers, (Action<HMController>)(_ =>
+            {
+                Sleep(20);
+                using var pnp = DeviceManager.HoldPnpLock();
+                threads.Enqueue(Environment.CurrentManagedThreadId);
+            }) })));
+        Check("STA: a context of six controllers disposed there -> each is removed on that thread, and the Dispose returns",
+              ran && threads.Count == 6 && threads.All(t => t == here), $"message handled inside the wait: {ran}, {threads.Count} removed, {threads.Count(t => t == here)} on that thread");
+    }
+
+    /// <summary>The full cleanup, which waits for every create of the
+    /// program to end, called from inside one.</summary>
+    static void CleanupInsideACreate()
+    {
+        int here = Environment.CurrentManagedThreadId, ranOn = 0;
+        Exception? thrown = null;
+        bool ran = DuringACreatesWait(CreateGate, () =>
+        {
+            try
+            {
+                WindowThread.Run(() =>
+                {
+                    ranOn = Environment.CurrentManagedThreadId;
+                    OwnerSweep.CreateGate.EnterWriteLock();
+                    OwnerSweep.CreateGate.ExitWriteLock();
+                });
+            }
+            catch (Exception e) { thrown = e; }
+        });
+        Check("STA: the full cleanup the window procedure calls while its thread is inside a create, which the cleanup would wait for, is refused at once",
+              ran && thrown is LockRecursionException && ranOn == here,
+              $"message handled inside the wait: {ran}, {thrown?.GetType().Name ?? "nothing thrown"}, on the {(ranOn == here ? "same" : "another")} thread");
+    }
+
     // ── Live ──
 
     static int HangMs => TimeoutScale.Apply(120_000);
@@ -469,7 +855,7 @@ internal static class WindowDispose
     [DllImport("user32.dll")] static extern IntPtr DispatchMessageW(ref MSG msg);
     [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern void PostQuitMessage(int code);
-    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr hwnd, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
+    [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SendMessageTimeoutW(IntPtr hwnd, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
     [DllImport("user32.dll")] static extern bool SendNotifyMessageW(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern IntPtr SetTimer(IntPtr hwnd, IntPtr id, uint ms, IntPtr proc);
     [DllImport("user32.dll")] static extern bool KillTimer(IntPtr hwnd, IntPtr id);

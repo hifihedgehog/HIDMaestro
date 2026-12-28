@@ -454,7 +454,9 @@ internal sealed class ControllerLease : IDisposable
         if (kept == null) return false;
         var stayed = census.Devices.Find(g => string.Equals(g.Key, token, StringComparison.OrdinalIgnoreCase));
         if (stayed?.LegacyHeldIndex() != null) return false;
-        if (stayed != null && !OwnerSweep.RemoveStayed(stayed, kept.TransportIndex)) return false;
+        bool gone = stayed == null;
+        if (!gone) WindowThread.Run(() => gone = OwnerSweep.RemoveStayed(stayed!, kept.TransportIndex), inCreate: true);
+        if (!gone) return false;
         DeviceOrchestrator.LogDiag($"    the device that kept {token} after its dispose is gone, so its lease goes back to this create");
         kept.Dispose();
         return true;
