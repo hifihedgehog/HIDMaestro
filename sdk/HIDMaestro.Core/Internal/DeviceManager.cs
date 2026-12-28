@@ -1573,12 +1573,18 @@ public static partial class DeviceManager
     /// most.</para></summary>
     /// <exception cref="UnauthorizedAccessException">The process is not
     /// elevated.</exception>
-    internal static Mutex? AcquirePnpLock(int timeoutMs)
+    internal static Mutex? AcquirePnpLock(int timeoutMs) =>
+        Acquire(new Mutex(false, AdminNamespace.Name(PnpMutexObject)), timeoutMs);
+
+    /// <summary>The wait for the lock, on a mutex the offline check can bring
+    /// itself. A window of this thread answers meanwhile
+    /// (<see cref="WindowThread.WaitOne"/>): the program that holds the lock
+    /// can be removing a device the window is asked about.</summary>
+    internal static Mutex? Acquire(Mutex m, int timeoutMs)
     {
-        var m = new Mutex(false, AdminNamespace.Name(PnpMutexObject));
         try
         {
-            if (!m.WaitOne(Math.Max(0, timeoutMs)))
+            if (!WindowThread.WaitOne(m, Math.Max(0, timeoutMs)))
             {
                 m.Dispose();
                 return null;
@@ -1744,18 +1750,54 @@ public static partial class DeviceManager
     /// queued behind it, whether stuck or a removal that slow. A take this
     /// bound refuses counts as refused (<see cref="HoldPnpLock"/>), so the
     /// record keeps its controller for the next sweep. Outside the exit, a
-    /// wait behind this process's own hold has no bound.</para></summary>
+    /// wait behind this process's own hold has no bound.</para>
+    ///
+    /// <para>A window of the waiting thread answers what is sent to it: the
+    /// holder in front can be a removal that Windows holds up until that
+    /// window has answered (<see cref="WindowThread"/>). A Dispose its
+    /// procedure calls waits for nothing there. It runs once the wait is
+    /// over, in a hold of its own, and then this take waits for its turn
+    /// again, within what is left of its bound.</para></summary>
     private static PnpLockHold? TakePnpLock(Func<long, long> leftTicks, long boundTicks, out long seenTicks)
+    {
+        PnpLockHold? hold = null;
+        Queue<Action>? disposes = null;
+        var wait = WindowThread.LockWait.Begin();
+        try { hold = AwaitPnpLock(leftTicks, boundTicks, out seenTicks); }
+        finally
+        {
+            disposes = wait.End();
+            if (disposes != null)
+            {
+                hold?.Dispose();
+                WindowThread.RunDisposes(disposes);
+            }
+        }
+        return disposes == null || hold == null ? hold : TakePnpLockAgain(leftTicks, boundTicks, ref seenTicks);
+    }
+
+    private static PnpLockHold? TakePnpLockAgain(Func<long, long> leftTicks, long boundTicks, ref long seenTicks)
+    {
+        long before = seenTicks;
+        var hold = TakePnpLock(seen => leftTicks(before + seen), boundTicks, out long more);
+        seenTicks = before + more;
+        return hold;
+    }
+
+    /// <summary>The wait of <see cref="TakePnpLock"/>.</summary>
+    private static PnpLockHold? AwaitPnpLock(Func<long, long> leftTicks, long boundTicks, out long seenTicks)
     {
         long freq = System.Diagnostics.Stopwatch.Frequency;
         long from = OtherProgramWaitTicks();
         long holdSeen = Volatile.Read(ref s_gateHolds);
         long behindSince = System.Diagnostics.Stopwatch.GetTimestamp(), seenAtBehind = 0;
         bool gated = false;
+        bool? answers = null;
         try
         {
             while (!(gated = Monitor.TryEnter(s_pnpGate, GateSliceMs)))
             {
+                if (answers ??= WindowThread.AnswersItself()) WindowThread.Answer();
                 // Only while the holder in front waits for another program:
                 // a wait that has lasted a millisecond is a hold, not a take
                 // of a free lock. Its own work is waited out. A holder that

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
@@ -57,6 +58,15 @@ namespace HIDMaestro.Internal;
 /// it, not even for reading: a writer that waits for the create lets no new
 /// reader in.</para>
 ///
+/// <para>A create also waits for the PnP lock itself, behind a removal on
+/// another thread or in another program, and Windows can be asking a window
+/// of this thread about that removal's device. The runtime's waits answer in a
+/// single-threaded apartment alone, so on any other thread that owns a window
+/// that wait answers sent messages too (DeviceManager.TakePnpLock,
+/// <see cref="WaitOne"/>). A Dispose the window procedure calls there would
+/// wait for the same lock, so it returns at once and runs when the wait is
+/// over, with the lock let go for it (<see cref="LockWait"/>).</para>
+///
 /// <para>What a removal counts on its thread for its caller, as
 /// DeviceManager.RemovalsLeftHere, is on the calling thread once the call
 /// returns (DeviceManager.RemovalTally).</para>
@@ -67,9 +77,15 @@ internal static unsafe partial class WindowThread
     /// null.</summary>
     [ThreadStatic] private static Removal? t_outermost;
 
-    /// <summary>True when the calling thread is inside such a wait, as a
-    /// window procedure that the wait runs is.</summary>
-    internal static bool WaitsHere => t_outermost != null;
+    /// <summary>True when the calling thread is inside such a wait, or
+    /// answers messages in its wait for the PnP lock, as a window procedure
+    /// that either wait runs is. A call with mayFollow
+    /// (<see cref="Run"/>) is put off there.</summary>
+    internal static bool WaitsHere => t_outermost != null || PutsOffHere;
+
+    // What a window procedure calls inside a wait for the PnP lock runs after
+    // it where this thread answers itself, and in place otherwise.
+    private static bool PutsOffHere => t_awaitsPnpLock && AnswersItself();
 
     /// <summary>The locks this thread holds that no other test of
     /// <see cref="HoldsLock"/> sees: the deploy lock, the registry ledger's
@@ -100,6 +116,12 @@ internal static unsafe partial class WindowThread
         || DriverBuilder.ExtractLockHeldHere
         || Uninstall.RemovalGate.HeldHere;
 
+    /// <summary>True while this thread waits for the PnP lock
+    /// (<see cref="LockWait"/>), and the disposes that run once it has
+    /// it.</summary>
+    [ThreadStatic] private static bool t_awaitsPnpLock;
+    [ThreadStatic] private static Queue<Action>? t_afterPnpLock;
+
     /// <summary>Makes every call run in place, as it did before this class,
     /// for a probe that times both ways in one run.</summary>
     internal static bool InPlaceForTest;
@@ -117,19 +139,171 @@ internal static unsafe partial class WindowThread
     /// from a window procedure that runs inside another call's wait on this
     /// thread, it returns at once and its work runs right after that call's,
     /// before that call returns. An exception it throws then goes to the
-    /// diag log, since its caller is gone. False once the process is
-    /// exiting, when the outer call may never return.</param>
+    /// diag log, since its caller is gone. The same holds inside a wait for
+    /// the PnP lock in which this thread answers messages itself
+    /// (<see cref="LockWait"/>). False once the process is exiting, when the
+    /// outer call may never return.</param>
     /// <param name="inCreate">True for a create's own removal, made with the
     /// read side of the create gate held and no other lock.</param>
     internal static void Run(Action removal, bool mayFollow = false, bool inCreate = false)
     {
-        if (mayFollow && t_outermost is { } outer && !ProcessExitSignal.Raised && outer.TryFollow(removal)) return;
+        if (mayFollow && !ProcessExitSignal.Raised)
+        {
+            if (t_outermost is { } outer && outer.TryFollow(removal)) return;
+            if (PutsOffHere)
+            {
+                (t_afterPnpLock ??= new()).Enqueue(removal);
+                return;
+            }
+        }
         if (InPlaceForTest || HoldsLock(inCreate) || !OwnsWindow())
         {
-            removal();
+            // To its end, the disposes it calls included, whatever this
+            // thread was waiting for.
+            bool awaits = t_awaitsPnpLock;
+            t_awaitsPnpLock = false;
+            try { removal(); }
+            finally { t_awaitsPnpLock = awaits; }
             return;
         }
         new Removal(removal).RunAndWait();
+    }
+
+    // ── This thread's wait for the PnP lock ──
+
+    /// <summary>One wait of this thread for the PnP lock. Its holder can be a
+    /// removal that waits for the answer of a window of this thread. So where
+    /// this thread answers itself (<see cref="AnswersItself"/>), a Dispose
+    /// the window procedure calls is left for the wait's end, as one inside
+    /// <see cref="Run"/>'s wait is. In a single-threaded apartment it runs in
+    /// place, in the runtime's wait.</summary>
+    internal readonly struct LockWait
+    {
+        private readonly bool _outer;
+        private readonly Queue<Action>? _outerDisposes;
+
+        private LockWait(bool outer, Queue<Action>? outerDisposes) => (_outer, _outerDisposes) = (outer, outerDisposes);
+
+        internal static LockWait Begin()
+        {
+            var wait = new LockWait(t_awaitsPnpLock, t_afterPnpLock);
+            t_awaitsPnpLock = true;
+            t_afterPnpLock = null;
+            return wait;
+        }
+
+        /// <summary>Ends the wait. What it returns goes to
+        /// <see cref="RunDisposes"/> once the lock is let go, and is null when
+        /// no window procedure called a Dispose.</summary>
+        internal Queue<Action>? End()
+        {
+            var disposes = t_afterPnpLock;
+            t_awaitsPnpLock = _outer;
+            t_afterPnpLock = _outerDisposes;
+            return disposes;
+        }
+    }
+
+    /// <summary>Runs the disposes a wait for the PnP lock left behind, with
+    /// that lock let go. A Dispose takes the create gate no more than a
+    /// create's own removal does, so each runs as one (inCreate of
+    /// <see cref="Run"/>). What it counts is its own, not the count of the
+    /// call that waited.</summary>
+    internal static void RunDisposes(Queue<Action> disposes)
+    {
+        var (awaits, after, tally) = (t_awaitsPnpLock, t_afterPnpLock, DeviceManager.RemovalTally.Here);
+        t_awaitsPnpLock = false;
+        t_afterPnpLock = null;
+        try
+        {
+            while (disposes.TryDequeue(out var next))
+            {
+                try { Run(next, inCreate: true); }
+                catch (Exception e) { LogFollower(e); }
+            }
+        }
+        finally
+        {
+            t_awaitsPnpLock = awaits;
+            t_afterPnpLock = after;
+            DeviceManager.RemovalTally.Here = tally;
+        }
+    }
+
+    private static void LogFollower(Exception e) =>
+        DeviceOrchestrator.LogDiag($"    a dispose a window procedure called inside another call's wait failed: {e.GetType().Name}: {e.Message}");
+
+    /// <summary>True when this thread has to answer its windows' messages
+    /// itself while it waits: it owns a window, and is not in a
+    /// single-threaded apartment, where the runtime's own waits dispatch
+    /// them.</summary>
+    internal static bool AnswersItself() =>
+        Thread.CurrentThread.GetApartmentState() != ApartmentState.STA && OwnsWindow();
+
+    /// <summary>Dispatches the messages sent to this thread's windows and
+    /// takes nothing out of its queue.</summary>
+    internal static void Answer() => PeekMessageW(out _, IntPtr.Zero, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+
+    /// <summary>Mutex.WaitOne, which answers sent messages meanwhile on a
+    /// thread that has to do so itself (<see cref="AnswersItself"/>). A free
+    /// mutex is taken before anything is asked about the thread. An abandoned
+    /// one is taken, with or without WaitOne's exception.</summary>
+    internal static bool WaitOne(Mutex mutex, int timeoutMs)
+    {
+        if (mutex.WaitOne(0)) return true;
+        if (timeoutMs == 0) return false;
+        if (!AnswersItself()) return mutex.WaitOne(timeoutMs);
+        uint r = AwaitAnswering(mutex.SafeWaitHandle.DangerousGetHandle(), timeoutMs);
+        GC.KeepAlive(mutex);
+        return r switch
+        {
+            WAIT_OBJECT_0 or WAIT_ABANDONED_0 => true,
+            WAIT_TIMEOUT => false,
+            // A wait Windows refused goes on without messages.
+            _ => mutex.WaitOne(timeoutMs),
+        };
+    }
+
+    /// <summary>Waits for <paramref name="handle"/> and answers sent messages
+    /// meanwhile. Returns what the wait for it returned: WAIT_OBJECT_0,
+    /// WAIT_ABANDONED_0, WAIT_TIMEOUT once <paramref name="timeoutMs"/>, which
+    /// may be Timeout.Infinite, has passed in full, or another value when
+    /// Windows refused the wait.</summary>
+    private static uint AwaitAnswering(IntPtr handle, int timeoutMs)
+    {
+        long freq = Stopwatch.Frequency;
+        long until = timeoutMs == Timeout.Infinite ? long.MaxValue : Stopwatch.GetTimestamp() + timeoutMs * freq / 1000;
+        // Sent before this wait, and perhaps seen by a GetQueueStatus of the
+        // program's, which a wait for new input would not return for.
+        Answer();
+        int quick = 0;
+        long since = Environment.TickCount64;
+        while (true)
+        {
+            uint left = Infinite;
+            if (timeoutMs != Timeout.Infinite)
+                left = (uint)Math.Clamp(((until - Stopwatch.GetTimestamp()) * 1000 + freq - 1) / freq, 0, int.MaxValue);
+            uint r = MsgWaitForMultipleObjectsEx(1, &handle, left, QS_SENDMESSAGE, MWMO_INPUTAVAILABLE);
+            // A wait can return a timer tick before its time.
+            if (r == WAIT_TIMEOUT && left != 0) continue;
+            if (r != WAIT_OBJECT_0 + 1) return r;
+            Interlocked.Increment(ref Wakes);
+            Answer();
+            // The wait also returns for a system event no sent message goes
+            // with (Learn), and PeekMessage limited to sent messages may leave
+            // that one pending. A hundred returns within 100 ms put a
+            // millisecond between the next ones, so no such event keeps a core
+            // busy.
+            if (++quick < 100) continue;
+            long now = Environment.TickCount64;
+            if (now - since < 100)
+            {
+                r = WaitForSingleObject(handle, 1);
+                if (r is WAIT_OBJECT_0 or WAIT_ABANDONED_0) return r;
+            }
+            else quick = 0;
+            since = now;
+        }
     }
 
     private sealed class Removal(Action first)
@@ -198,7 +372,7 @@ internal static unsafe partial class WindowThread
                     next = _following.Dequeue();
                 }
                 try { next(); }
-                catch (Exception e) { DeviceOrchestrator.LogDiag($"    a dispose a window procedure called inside another call's wait failed: {e.GetType().Name}: {e.Message}"); }
+                catch (Exception e) { LogFollower(e); }
             }
             _ended.Set();
         }
@@ -210,45 +384,13 @@ internal static unsafe partial class WindowThread
         {
             IntPtr ended = _ended.SafeWaitHandle.DangerousGetHandle();
             bool done = false;
-            try
-            {
-                // Sent before this wait, and perhaps seen by a GetQueueStatus
-                // of the program's, which a wait for new input would not
-                // return for.
-                Answer();
-                int quick = 0;
-                long since = Environment.TickCount64;
-                while (!done)
-                {
-                    uint r = MsgWaitForMultipleObjectsEx(1, &ended, Infinite, QS_SENDMESSAGE, MWMO_INPUTAVAILABLE);
-                    if (r != WAIT_OBJECT_0 + 1)
-                    {
-                        // The end, or a wait Windows refused, which the
-                        // finally below waits out without messages.
-                        done = r == WAIT_OBJECT_0;
-                        break;
-                    }
-                    Interlocked.Increment(ref Wakes);
-                    Answer();
-                    // The wait also returns for a system event no sent
-                    // message goes with (Learn), and PeekMessage limited to
-                    // sent messages may leave that one pending. A hundred
-                    // returns within 100 ms put a millisecond between the
-                    // next ones, so no such event keeps a core busy.
-                    if (++quick < 100) continue;
-                    long now = Environment.TickCount64;
-                    if (now - since < 100) done = WaitForSingleObject(ended, 1) == WAIT_OBJECT_0;
-                    else quick = 0;
-                    since = now;
-                }
-            }
+            try { done = AwaitAnswering(ended, Timeout.Infinite) == WAIT_OBJECT_0; }
             finally
             {
+                // A wait Windows refused goes on without messages.
                 if (!done) WaitForSingleObject(ended, Infinite);
             }
         }
-
-        private static void Answer() => PeekMessageW(out _, IntPtr.Zero, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
     }
 
     // ── Whether this thread owns a window ──
@@ -298,7 +440,7 @@ internal static unsafe partial class WindowThread
         return 0;
     }
 
-    private const uint Infinite = 0xFFFFFFFF, WAIT_OBJECT_0 = 0;
+    private const uint Infinite = 0xFFFFFFFF, WAIT_OBJECT_0 = 0, WAIT_ABANDONED_0 = 0x80, WAIT_TIMEOUT = 0x102;
     private const uint QS_SENDMESSAGE = 0x0040, MWMO_INPUTAVAILABLE = 0x0004;
     private const uint PM_NOREMOVE = 0x0000, PM_QS_SENDMESSAGE = QS_SENDMESSAGE << 16;
     private const int ERROR_INVALID_WINDOW_HANDLE = 1400;

@@ -546,13 +546,14 @@ public sealed class HMContext : IDisposable
     /// to its windows.
     ///
     /// <para>A window procedure can call it while its thread is inside
-    /// another call. When that call is waiting for a removal and answers
-    /// messages, this one returns at once. The held keys go up first. The
-    /// controllers go right after that removal, before the other call
-    /// returns, and each callback runs then, on another thread, once its
-    /// controller is gone. Inside a create that holds one of the SDK's locks,
-    /// it disposes them on its own thread, one after another, and
-    /// returns when they are gone.</para>
+    /// another call. When that call is waiting for a removal, its own or one
+    /// it has to wait its turn behind, and answers messages, this one returns
+    /// at once. The held keys go up first. The controllers go right after
+    /// that removal, before the other call returns, and each callback runs
+    /// then, once its controller is gone, on another thread unless the other
+    /// call holds one of the SDK's locks. In any other wait of a create that
+    /// holds one of those locks, it disposes them on its own thread, one
+    /// after another, and returns when they are gone.</para>
     ///
     /// <para>An exception <paramref name="perControllerCallback"/> throws
     /// stops nothing: every controller is disposed and the orphan sweep runs,

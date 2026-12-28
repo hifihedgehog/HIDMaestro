@@ -140,10 +140,7 @@ internal static class OwnerSweep
     internal static void RegisterExitCleanup()
     {
         if (Interlocked.Exchange(ref s_exitHookRegistered, 1) != 0) return;
-        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
-        {
-            try { RemoveOwnDevicesAtExit(); } catch { }
-        };
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => CleanUpAtExit();
         // The devices stay as a killed program's do: on UMDF2 for the next
         // sweep, and on USB/IP they go with the process. This runs on the
         // thread that threw, which still holds every lock it held, so the
@@ -153,6 +150,35 @@ internal static class OwnerSweep
             if (!e.IsTerminating) return;
             try { HMController.ReleaseAll(removing: true, lockMs: CrashLockMs); } catch { }
         };
+    }
+
+    /// <summary>What the exit handler runs, for the offline check to stand
+    /// in for.</summary>
+    internal static Action ExitRemoval = RemoveOwnDevicesAtExit;
+
+    /// <summary>The exit handler. Under NativeAOT it runs on the thread that
+    /// called Environment.Exit, which can own a window, and Windows asks that
+    /// window before it removes a device the window is registered for. So the
+    /// removal then runs on a thread of its own while this one answers
+    /// (<see cref="WindowThread.Run"/>), and its bounds count from its start
+    /// there. It runs in place where it would wait for this thread: inside a
+    /// create, whose hold of <see cref="CreateGate"/> it then sees and gives
+    /// up, and inside a submit.
+    ///
+    /// <para>Under .NET the handler's thread is the finalizer's, which owns no
+    /// window. The exiting thread waits for it in the runtime
+    /// (FinalizerThread::RaiseShutdownEvents), and that wait answers sent
+    /// messages in a single-threaded apartment alone. In any other, a window
+    /// of that thread holds up a removal Windows asks it about until Windows
+    /// stops waiting.</para></summary>
+    internal static void CleanUpAtExit()
+    {
+        try
+        {
+            if (HMController.SubmitsHere) ExitRemoval();
+            else WindowThread.Run(ExitRemoval);
+        }
+        catch { }
     }
 
     // How long a program that ends on an unhandled exception waits for one
@@ -198,8 +224,8 @@ internal static class OwnerSweep
     /// NativeAOT on the thread that called Environment.Exit or returned from
     /// Main. So a create or the phantom cleanup can be in flight here. The
     /// handler waits for both through <see cref="CreateGate"/> within
-    /// <see cref="ExitWaitMs"/>, then removes this process's devices on its
-    /// own thread to the end of that removal, and holds back the next create
+    /// <see cref="ExitWaitMs"/>, then removes this process's devices, on one
+    /// thread and to the end of that removal, and holds back the next create
     /// until it is done. When a create or the cleanup holds the gate past the
     /// bound, the handler removes nothing and keeps the record, which names
     /// every device of the process, the ones a create in flight may still

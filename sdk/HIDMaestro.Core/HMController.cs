@@ -2475,6 +2475,21 @@ public sealed partial class HMController : IDisposable
         if (removing) foreach (var c in all) c.AwaitInputRead();
     }
 
+    /// <summary>True on a thread inside a submit of a controller that
+    /// <see cref="ReleaseAll(bool, int)"/> waits for. A lock that submit
+    /// waits for can run a window procedure there, on a thread of a
+    /// single-threaded apartment.</summary>
+    internal static bool SubmitsHere
+    {
+        get
+        {
+            lock (s_deliverEvery)
+                foreach (var c in s_deliverEvery)
+                    if (Monitor.IsEntered(c._submitLock)) return true;
+            return false;
+        }
+    }
+
     /// <summary>The same for the controllers a context disposes together, so
     /// the waits of <see cref="AwaitInputRead"/> run side by side however
     /// few threads dispose them.</summary>
@@ -3240,10 +3255,12 @@ public sealed partial class HMController : IDisposable
     /// input, timers and paints stay in the queue. A Dispose the window
     /// procedure calls meanwhile returns at once, and its device is gone
     /// when the first call returns. A create on such a thread answers
-    /// messages the same way while it removes an older device. In a WPF or
-    /// Windows Forms program the runtime's own waits also run the window
-    /// procedure inside a create, and a Dispose it calls then removes its
-    /// device on that thread before it returns.</para></summary>
+    /// messages the same way while it removes an older device, and on a
+    /// thread outside a single-threaded apartment also while it waits its
+    /// turn behind another removal. In a WPF or Windows Forms program the
+    /// runtime's own waits run the window procedure inside a create, and a
+    /// Dispose it calls then removes its device on that thread before it
+    /// returns.</para></summary>
     public void Dispose()
     {
         if (_disposed) return;

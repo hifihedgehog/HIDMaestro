@@ -11,8 +11,10 @@
 // window, that the wait answers sent messages and leaves posted ones, timers
 // and a quit in the queue, that exceptions arrive with their stack, and that
 // a Dispose the window procedure calls inside the wait ends without waiting
-// for the removal that waits for the window. Then the two ways a create and
-// the window meet. Each removal a create makes must let the window answer.
+// for the removal that waits for the window. Then the ways a create and the
+// window meet. Each removal a create makes must let the window answer, and so
+// must its wait for the PnP lock behind another removal. The exit's removal,
+// called on the window's thread as NativeAOT calls it, must too.
 // And a create waits while it holds the SDK's locks, with the runtime's own
 // waits, which on a thread of a single-threaded apartment hand the window
 // what is sent to it: a call its procedure makes then must return.
@@ -151,6 +153,15 @@ internal static class WindowDispose
             WindowThread.Run(() => seen = flow.Value);
             Check("the caller's execution context reaches the removal's thread", seen == 7);
         });
+
+        foreach (var apartment in new[] { ApartmentState.MTA, ApartmentState.STA })
+        {
+            OnThread(() => WaitsForTheLock(apartment), apartment);
+            OnThread(() => Exits(apartment), apartment);
+        }
+        OnThread(WaitsForAnotherProgram);
+        OnThread(WaitRunsOut);
+        OnThread(SecondWaitRunsOut);
 
         foreach (var apartment in new[] { ApartmentState.MTA, ApartmentState.STA })
             OnThread(() => CreatesRemovals(apartment), apartment);
@@ -342,6 +353,301 @@ internal static class WindowDispose
         DestroyWindow(w);
     }
 
+    // A create's wait for the PnP lock, behind a removal of another thread or
+    // of another program whose device a window of the create's thread is asked
+    // about, and the exit's removal. A window that is not answered for fails
+    // its check after AskedMs, and one that is takes no time that matters.
+    const int AskedMs = 20_000;
+
+    /// <summary>The PnP lock's machine-wide half as the SDK takes it, on a
+    /// mutex of this process, and another program that holds it.</summary>
+    sealed class OtherProgram : IDisposable
+    {
+        readonly string _name = $@"Local\HMWindowDispose{Environment.ProcessId}.{Environment.TickCount64}";
+        readonly Mutex _keeps;
+        Thread? _holder;
+
+        internal OtherProgram()
+        {
+            _keeps = new Mutex(false, _name);
+            DeviceManager.PnpLockTryHook = ms => DeviceManager.Acquire(new Mutex(false, _name), ms) is { } m
+                ? new Scope(() => { m.ReleaseMutex(); m.Dispose(); })
+                : null;
+        }
+
+        /// <summary>Holds the mutex on a thread of its own from before this
+        /// returns until <paramref name="work"/> has ended. Then it lets go,
+        /// or ends with the mutex held, as a killed program does.</summary>
+        internal void Hold(Action work, bool abandons = false)
+        {
+            using var held = new ManualResetEventSlim();
+            _holder = new Thread(() =>
+            {
+                var m = new Mutex(false, _name);
+                m.WaitOne();
+                held.Set();
+                work();
+                if (!abandons) m.ReleaseMutex();
+            }) { IsBackground = true };
+            _holder.Start();
+            held.Wait();
+        }
+
+        internal void Join() => _holder?.Join();
+
+        public void Dispose()
+        {
+            DeviceManager.PnpLockTryHook = null;
+            Join();
+            _keeps.Dispose();
+        }
+    }
+
+    /// <summary>A window whose procedure answers Windows' question, and calls
+    /// <paramref name="called"/> as it does.</summary>
+    static IntPtr AskedWindow(Action called)
+    {
+        t_onMessage = (m, wParam, _) =>
+        {
+            if (m != WM_DEVICECHANGE || (int)wParam != DBT_DEVICEQUERYREMOVE) return null;
+            called();
+            return 1;
+        };
+        return MakeWindow(HWND_MESSAGE);
+    }
+
+    /// <summary>Whether a thread that holds nothing gets the PnP lock at
+    /// once.</summary>
+    static bool LockIsFree()
+    {
+        bool got = false;
+        var t = new Thread(() =>
+        {
+            try { using var hold = DeviceManager.TryHoldPnpLock(0, out _); got = hold != null; }
+            catch (Exception e) { Console.WriteLine($"  {e}"); }
+        });
+        t.Start();
+        t.Join();
+        return got && !DeviceManager.PnpGateHeldHere;
+    }
+
+    /// <summary>Behind another thread of the program. In a single-threaded
+    /// apartment the runtime's wait answers, and a Dispose called there runs
+    /// in place, so none is called.</summary>
+    static void WaitsForTheLock(ApartmentState apartment)
+    {
+        bool sta = apartment == ApartmentState.STA;
+        Check($"{apartment}: a thread with no window answers nothing itself", !WindowThread.AnswersItself());
+        int here = Environment.CurrentManagedThreadId, ranOn = 0;
+        string disposed = "called", asked = "not asked";
+        var order = new ConcurrentQueue<string>();
+        IntPtr w = AskedWindow(() =>
+        {
+            order.Enqueue("answer");
+            if (sta) { disposed = "ended"; return; }
+            WindowThread.Run(() =>
+            {
+                using var pnp = DeviceManager.HoldPnpLock();
+                ranOn = Environment.CurrentManagedThreadId;
+                for (int i = 0; i < 10; i++) DeviceManager.CountRemovalLeft();
+                disposed = "ended";
+                order.Enqueue("dispose");
+            }, mayFollow: true);
+            // To its end inside the procedure, with the dispose it calls.
+            WindowThread.Run(() =>
+            {
+                WindowThread.Run(() => order.Enqueue("inner"), mayFollow: true);
+                order.Enqueue("outer");
+            });
+        });
+        Check($"{apartment}: a thread with a window answers itself {(sta ? "in no wait, since the runtime's do" : "")}".TrimEnd(), WindowThread.AnswersItself() == !sta);
+        PostMessageW(w, WM_APP + 1, 0, 0);
+        string then = "";
+        bool holds = false, free = false;
+        long left = DeviceManager.RemovalsLeftHere;
+        HeldRemoval.Hooked(new HeldRemoval.Machine(holder: false), () =>
+        {
+            using var held = new ManualResetEventSlim();
+            var remover = new Thread(() =>
+            {
+                using var pnp = DeviceManager.HoldPnpLock();
+                held.Set();
+                asked = Asks(w, AskedMs);
+                order.Enqueue("removal");
+            }) { IsBackground = true };
+            remover.Start();
+            held.Wait();
+            using (CreateGate())
+            using (DeviceManager.HoldPnpLock())
+            {
+                then = disposed;
+                holds = DeviceManager.PnpGateHeldHere;
+                order.Enqueue("create");
+            }
+            remover.Join();
+            free = LockIsFree();
+            return true;
+        });
+        string got = string.Join(", ", order), want = sta ? "answer, removal, create" : "answer, inner, outer, removal, dispose, create";
+        Check($"{apartment}: a create waits for the PnP lock behind another thread's removal -> its window answers Windows' question{(sta ? "" : ", and a Dispose it calls then has ended, on another thread, as the create goes on")}",
+              asked == "answered" && then == "ended" && holds && free && got == want && (sta || ranOn != here),
+              $"{asked}, {got}");
+        Check($"{apartment}: what that Dispose left counts for itself, and a posted message stays in the queue",
+              DeviceManager.RemovalsLeftHere == left && PeekMessageW(out MSG queued, w, WM_APP + 1, WM_APP + 1, 1) != 0 && queued.message == WM_APP + 1);
+        t_onMessage = null;
+        DestroyWindow(w);
+    }
+
+    /// <summary>Behind another program, which lets go or ends with the lock
+    /// held.</summary>
+    static void WaitsForAnotherProgram()
+    {
+        foreach (bool abandons in new[] { false, true })
+        {
+            string disposed = "called", asked = "not asked", then = "";
+            IntPtr w = AskedWindow(() => WindowThread.Run(() =>
+            {
+                using var pnp = DeviceManager.HoldPnpLock();
+                disposed = "ended";
+            }, mayFollow: true));
+            using (var other = new OtherProgram())
+            {
+                other.Hold(() => asked = Asks(w, AskedMs), abandons);
+                using (CreateGate())
+                using (DeviceManager.HoldPnpLock())
+                    then = disposed;
+                Check($"a create waits for the PnP lock behind another program's removal, which then {(abandons ? "ends with the lock held" : "lets go")} -> the window answers, and a Dispose it calls has ended as the create goes on",
+                      asked == "answered" && then == "ended" && LockIsFree(), $"{asked}, the Dispose {then}");
+            }
+            t_onMessage = null;
+            DestroyWindow(w);
+        }
+    }
+
+    /// <summary>A take whose bound passes while the window's thread
+    /// answers.</summary>
+    static void WaitRunsOut()
+    {
+        const int BoundMs = 300;
+        bool ran = false, during = false;
+        IntPtr w = AskedWindow(() =>
+        {
+            WindowThread.Run(() => ran = true, mayFollow: true);
+            during = ran;
+        });
+        using var end = new ManualResetEventSlim();
+        using (var other = new OtherProgram())
+        {
+            string asked = "";
+            other.Hold(() =>
+            {
+                asked = Asks(w, AskedMs);
+                for (int i = 0; i < 200; i++) SendNotifyMessageW(w, WM_APP, 0, 0);
+                end.Wait();
+            });
+            long start = Stopwatch.GetTimestamp();
+            var hold = DeviceManager.TryHoldPnpLock(BoundMs, out long waited);
+            double passed = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            bool refused = hold == null && !DeviceManager.PnpGateHeldHere;
+            hold?.Dispose();
+            end.Set();
+            other.Join();
+            Check($"a take with {BoundMs} ms to wait answers messages, gives up no earlier, runs the Dispose the window called, and leaves the lock free",
+                  asked == "answered" && refused && ran && !during && passed >= BoundMs && waited >= BoundMs * Stopwatch.Frequency / 1000 && LockIsFree(),
+                  $"{asked}, {(refused ? "refused" : "taken")} after {passed:F0} ms, {waited * 1000.0 / Stopwatch.Frequency:F0} ms counted, the Dispose {(ran ? "ran" : "did not run")}");
+        }
+        t_onMessage = null;
+        DestroyWindow(w);
+    }
+
+    /// <summary>The take after the Dispose finds the lock held again, for
+    /// longer than its bound has left. The Dispose here makes the other
+    /// program take it.</summary>
+    static void SecondWaitRunsOut()
+    {
+        const int BoundMs = 1000;
+        IntPtr w = 0;
+        using var end = new ManualResetEventSlim();
+        using (var other = new OtherProgram())
+        {
+            string asked = "not asked";
+            int disposes = 0;
+            w = AskedWindow(() => WindowThread.Run(() =>
+            {
+                disposes++;
+                other.Hold(end.Wait);
+            }, mayFollow: true));
+            other.Hold(() => asked = Asks(w, AskedMs));
+            long refusals = DeviceManager.LockTakesRefusedHere, from = DeviceManager.OtherProgramWaitTicks();
+            Exception? thrown = null;
+            bool wentOn = false, locked;
+            using (CreateGate())
+            using (DeviceManager.BoundPnpLockWaits(BoundMs))
+            {
+                try { using (DeviceManager.HoldPnpLock()) wentOn = true; }
+                catch (Exception e) { thrown = e; }
+                locked = DeviceManager.PnpGateHeldHere;
+            }
+            double waited = (DeviceManager.OtherProgramWaitTicks() - from) * 1000.0 / Stopwatch.Frequency;
+            refusals = DeviceManager.LockTakesRefusedHere - refusals;
+            end.Set();
+            other.Join();
+            Check("another program takes the lock again before the create's second take, for longer than the bound has left -> the create is refused once, as for any take past its bound, and nothing stays locked",
+                  asked == "answered" && disposes == 1 && !wentOn && thrown is DeviceManager.PnpLockBusyException && refusals == 1 && !locked && LockIsFree(),
+                  $"{asked}, {thrown?.GetType().Name ?? "taken"}, {refusals} refusal, {waited:F0} ms waited of {BoundMs}");
+            Check("both takes together wait the bound once", waited >= BoundMs - 1, $"{waited:F0} ms");
+        }
+        t_onMessage = null;
+        DestroyWindow(w);
+    }
+
+    /// <summary>The exit handler on the thread that owns the window, where
+    /// NativeAOT runs it. The removal is the check's, and asks the
+    /// window.</summary>
+    static void Exits(ApartmentState apartment)
+    {
+        int here = Environment.CurrentManagedThreadId, ranOn = 0;
+        string asked = "not asked";
+        IntPtr w = AskedWindow(() => { });
+        var removal = OwnerSweep.ExitRemoval;
+        try
+        {
+            OwnerSweep.ExitRemoval = () =>
+            {
+                ranOn = Environment.CurrentManagedThreadId;
+                asked = Asks(w, AskedMs);
+                throw new InvalidOperationException("the check's removal");
+            };
+            OwnerSweep.CleanUpAtExit();
+            Check($"{apartment}: the exit's removal on the thread that owns the window -> the window answers Windows' question, and what the removal throws ends there",
+                  asked == "answered" && ranOn != here, $"{asked}, on {(ranOn == here ? "the window's" : "another")} thread");
+
+            OwnerSweep.ExitRemoval = () => ranOn = Environment.CurrentManagedThreadId;
+            using (CreateGate()) OwnerSweep.CleanUpAtExit();
+            bool inCreate = ranOn == here;
+
+            const BindingFlags Private = BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic;
+            var controller = (HMController)RuntimeHelpers.GetUninitializedObject(typeof(HMController));
+            var submits = new object();
+            typeof(HMController).GetField("_submitLock", Private)!.SetValue(controller, submits);
+            var sendsAll = (HashSet<HMController>)typeof(HMController).GetField("s_deliverEvery", Private)!.GetValue(null)!;
+            lock (sendsAll) sendsAll.Add(controller);
+            bool inSubmit, after;
+            try
+            {
+                lock (submits) { OwnerSweep.CleanUpAtExit(); inSubmit = ranOn == here; }
+                OwnerSweep.CleanUpAtExit();
+                after = ranOn != here;
+            }
+            finally { lock (sendsAll) sendsAll.Remove(controller); }
+            Check($"{apartment}: an exit called inside a create or inside a submit, which its removal would wait for, runs it on that thread",
+                  inCreate && inSubmit && after, $"inside a create: {(inCreate ? "in place" : "not")}, inside a submit: {(inSubmit ? "in place" : "not")}, else on {(after ? "another thread" : "the same")}");
+        }
+        finally { OwnerSweep.ExitRemoval = removal; }
+        t_onMessage = null;
+        DestroyWindow(w);
+    }
+
     // The removals a create makes, and what a window procedure calls while
     // its thread is inside one.
 
@@ -363,7 +669,7 @@ internal static class WindowDispose
     /// the device: a thread of Windows' sends it, and the removal's call
     /// returns once the window has answered or Windows has given up. The
     /// calling thread handles no message meanwhile.</summary>
-    static string Asks(IntPtr window)
+    static string Asks(IntPtr window, int timeoutMs = 2000)
     {
         string answer = "";
         var windows = new Thread(() =>
@@ -374,7 +680,7 @@ internal static class WindowDispose
             IntPtr data = Marshal.AllocHGlobal(about.dbch_size);
             Marshal.StructureToPtr(about, data, false);
             var clock = Stopwatch.StartNew();
-            bool sent = SendMessageTimeoutW(window, WM_DEVICECHANGE, DBT_DEVICEQUERYREMOVE, data, 0, 2000, out _) != 0;
+            bool sent = SendMessageTimeoutW(window, WM_DEVICECHANGE, DBT_DEVICEQUERYREMOVE, data, 0, (uint)timeoutMs, out _) != 0;
             int error = Marshal.GetLastWin32Error();
             answer = sent ? "answered" : $"no answer in {clock.ElapsedMilliseconds} ms (Win32 error {error})";
             Marshal.FreeHGlobal(data);
@@ -618,12 +924,14 @@ internal static class WindowDispose
         (o.GetType().GetField(field, BindingFlags.Instance | BindingFlags.NonPublic) ?? throw new MissingFieldException(o.GetType().Name, field)).SetValue(o, value);
 
     /// <summary>DisposeControllersInParallel, called by the window procedure
-    /// as it answers Windows' question about a device the create removes. The
+    /// as it answers Windows' question about a device the create removes, or
+    /// another thread does while the create waits for the PnP lock. The
     /// controllers have no device: each is one on USB/IP whose handle was
     /// never made, on an index nothing uses, and the context lists it until
     /// its Dispose has run.</summary>
     static void SetDisposedDuringARemoval()
     {
+        foreach (bool inLockWait in new[] { false, true })
         foreach (int count in new[] { 1, 3 })
         {
             IntPtr w = MakeWindow(HWND_MESSAGE);
@@ -670,18 +978,33 @@ internal static class WindowDispose
             };
             string asked = "not asked";
             int atReturn = -1;
-            var machine = new HeldRemoval.Machine(holder: false) { DuringQuery = () => asked = Asks(w) };
+            var machine = new HeldRemoval.Machine(holder: false) { DuringQuery = () => asked = Asks(w, AskedMs) };
             using (CreateGate())
                 HeldRemoval.Hooked(machine, () =>
                 {
+                    if (inLockWait)
+                    {
+                        using var held = new ManualResetEventSlim();
+                        var remover = new Thread(() =>
+                        {
+                            using var pnp = DeviceManager.HoldPnpLock();
+                            held.Set();
+                            RemoveParent();
+                        }) { IsBackground = true };
+                        remover.Start();
+                        held.Wait();
+                        using (DeviceManager.HoldPnpLock()) atReturn = listed.Count;
+                        remover.Join();
+                        return true;
+                    }
                     WindowThread.Run(() => RemoveParent(), inCreate: true);
                     atReturn = listed.Count;
                     return true;
                 });
             t_onMessage = null;
             DestroyWindow(w);
-            string what = count == 1 ? "one controller" : $"{count} controllers";
-            Check($"DisposeControllersInParallel of {what} from the window procedure while the create removes a device -> each callback comes once its controller is gone, all before the create goes on",
+            string what = $"{(count == 1 ? "one controller" : $"{count} controllers")} from the window procedure while the create {(inLockWait ? "waits for the PnP lock behind a removal" : "removes a device")}";
+            Check($"DisposeControllersInParallel of {what} -> each callback comes once its controller is gone, all before the create goes on",
                   asked == "answered" && calls == count && early == 0 && there == 0 && atReturn == 0,
                   $"{asked}, {calls} callbacks, {early} before the call returned, {there} with the controller still there, {atReturn} controllers left as the create goes on");
             Check($"{what}: the keys are up when the call returns, and what the callbacks throw later is in the diagnostic log, not in the window procedure",
