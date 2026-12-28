@@ -29,13 +29,24 @@ internal static partial class Program
         private int _port;
         private int _attaches;
 
-        public VhciClient.StandIn StandIn => new(Attach, (_, _) => Take(), (_, _) => { lock (_lock) return _import != null ? _port : 0; });
+        public VhciClient.StandIn StandIn => new(Attach, (_, _) => Take(), (_, _) => Port);
 
         /// <summary>How many attaches were asked for, the refused ones
         /// included.</summary>
         public int Attaches => Volatile.Read(ref _attaches);
         public volatile string? AttachThread;
         public volatile bool Refuses;
+        /// <summary>Refuses the device once the server has answered its
+        /// import.</summary>
+        public volatile bool RefusesAnswered;
+        /// <summary>How many it refused that way.</summary>
+        public int Answered => Volatile.Read(ref _answered);
+        private int _answered;
+        /// <summary>Runs in an attach before it connects. False is a request
+        /// that was canceled.</summary>
+        public volatile Func<bool>? Before;
+        /// <summary>The port the device is on, or 0.</summary>
+        public int Port { get { lock (_lock) return _import != null ? _port : 0; } }
         public Socket Import { get { lock (_lock) return _import!; } }
 
         private int Attach(int port, string busid)
@@ -43,6 +54,7 @@ internal static partial class Program
             Interlocked.Increment(ref _attaches);
             AttachThread = Thread.CurrentThread.Name;
             if (Refuses) throw new InvalidOperationException("The attach gate is held.");
+            if (Before is { } before && !before()) return 0;
             var s = Connect(port);
             SendImport(s, busid);
             var reply = ReadOrNull(s, 8, Hang);
@@ -52,6 +64,12 @@ internal static partial class Program
                 throw new Win32Exception(170, "The server refused the import.");
             }
             ReadOrNull(s, UsbipProtocol.UsbipUsbDeviceSize, Hang);
+            if (RefusesAnswered)
+            {
+                s.Dispose();
+                Interlocked.Increment(ref _answered);
+                throw new Win32Exception(170, "The host controller has no port free.");
+            }
             lock (_lock)
             {
                 _import = s;
@@ -73,6 +91,9 @@ internal static partial class Program
         }
     }
 
+    /// <summary>The event of a removal by another program.</summary>
+    static EventWaitHandle Theirs() => new(false, EventResetMode.ManualReset, AdminNamespace.Name(UsbipBackend.EvictionObject));
+
     static void Replugs(HMContext ctx, UsbipServer server)
     {
         Console.WriteLine("\n-- The plug-in after an import ended --");
@@ -85,7 +106,6 @@ internal static partial class Program
         bool Logged(string text) => log.Any(l => l.Contains(text));
         bool Served() => server.Serves(device);
         void PlugIn() { if (!Served()) device.SetVhciPortIfAttached(VhciClient.Attach("127.0.0.1", server.Port, device.BusId)); }
-        EventWaitHandle Theirs() => new(false, EventResetMode.ManualReset, AdminNamespace.Name(UsbipBackend.EvictionObject));
         try
         {
             DeviceOrchestrator.DiagTap = line => { if (line.Contains($"usbip {device.BusId}:")) log.Enqueue(line); };
@@ -259,11 +279,13 @@ internal static partial class Program
             SharedMemoryIO.DestroyController(Index + 21);
         }
         LiveServerNotListed();
+        GiveUps(ctx, server);
     }
 
     /// <summary>The event of a removal by this process: other programs see
     /// it from the first hold to a second after the last plug-out of one of
-    /// their devices, and this process does not go by it.</summary>
+    /// their devices, and this process does not go by it. The removal waits
+    /// that second out, since the event goes when its process ends.</summary>
     static void Evictions()
     {
         static bool Exists()
@@ -283,14 +305,20 @@ internal static partial class Program
         Check("and says nothing to the program that holds it", own);
 
         var hold = UsbipBackend.HoldEviction();
-        typeof(UsbipBackend).GetField("s_othersPluggedOut", Private | System.Reflection.BindingFlags.Static)!.SetValue(null, Environment.TickCount64);
         var sw = Stopwatch.StartNew();
+        typeof(UsbipBackend).GetField("s_othersPluggedOut", Private | System.Reflection.BindingFlags.Static)!.SetValue(null, Environment.TickCount64);
+        // Seen gone, which is never sooner than it went.
+        long gone = 0;
+        var sees = new Thread(() => { while (Exists()) Thread.Sleep(1); gone = sw.ElapsedMilliseconds; });
+        sees.Start();
         hold.Dispose();
         long took = sw.ElapsedMilliseconds;
-        bool stays = Exists() || sw.ElapsedMilliseconds >= UsbipBackend.EvictionStaysMs;
-        bool gone = WaitUntil(() => !Exists(), Hang);
-        Check("after a plug-out of another program's device it stays for a second, off the caller's thread", took < UsbipBackend.EvictionStaysMs && stays && gone,
-              $"the caller waited {took} ms, the event was gone after {sw.ElapsedMilliseconds} ms");
+        bool stands = Exists();
+        sees.Join();
+        // Two ticks of Windows' clock less, which the second is counted in.
+        const int Second = UsbipBackend.EvictionStaysMs - 32;
+        Check("after a plug-out of another program's device a removal ends a second later, and its event with it", took >= Second && gone >= Second && !stands,
+              $"the removal took {took} ms more, and the event was gone after {gone} ms");
     }
 
     /// <summary>A live server that the TCP table leaves out.</summary>

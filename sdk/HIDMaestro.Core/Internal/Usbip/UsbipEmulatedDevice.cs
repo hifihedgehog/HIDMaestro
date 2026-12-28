@@ -167,10 +167,10 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
     /// <summary>The device is being taken off for good. No step of a re-plug
     /// starts from here on, and the one that runs has ended when this
     /// returns, so the unplug that follows finds what it plugged in. An
-    /// attach waits up to 30 s for a hub restart and then for the host
-    /// controller (<see cref="VhciClient.Attach"/>), so this waits 45 s,
-    /// scaled as that is, before the teardown goes on beside it. A second
-    /// call returns.</summary>
+    /// attach gives up its waits within 250 ms (<see cref="VhciClient.Attach"/>).
+    /// An unplug can wait for <see cref="VhciClient.PlugoutWaitMs"/>, so this
+    /// waits 45 s, scaled as that is, before the teardown goes on beside it.
+    /// A second call returns.</summary>
     internal void Retire()
     {
         Volatile.Write(ref _retired, true);

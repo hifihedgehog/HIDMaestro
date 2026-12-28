@@ -1,4 +1,5 @@
-﻿using System.Threading;
+﻿using System.Collections.Generic;
+using System.Threading;
 
 namespace HIDMaestro.Internal.Usbip;
 
@@ -26,6 +27,19 @@ internal sealed partial class UsbipEmulatedDevice
     internal bool TryTakeReplugTurn() => Monitor.TryEnter(_replugTurn);
 
     internal void EndReplugTurn() => Monitor.Exit(_replugTurn);
+
+    /// <summary><see cref="Retire"/> for all of them. Each is told before the
+    /// first is waited for, so their steps end side by side.</summary>
+    internal static void RetireAll(IReadOnlyCollection<UsbipEmulatedDevice> devices)
+    {
+        foreach (var device in devices) Volatile.Write(ref device._retired, true);
+        foreach (var device in devices) device.Retire();
+    }
+
+    /// <summary>When the first of the attaches that have failed since one
+    /// worked began, a Stopwatch timestamp, or 0. Used inside
+    /// <see cref="UnlessRetired"/>.</summary>
+    internal long FailsSince;
 
     // One thread at a time plugs the device in again. What asks for a plug-in
     // while one runs leaves its reason, and that thread looks once more

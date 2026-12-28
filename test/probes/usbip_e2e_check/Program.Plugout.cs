@@ -1,7 +1,8 @@
 // --plugout [cycles]: a DualSense with sound and an Xbox 360 pad on USB/IP,
 // created, streamed and disposed again and again while a program writes to
-// them. Then a dropped connection, after which the device comes back. The
-// host controller's ports are listed before and after.
+// them. Then a dropped connection, after which the device comes back, and
+// attaches that end early (Program.Held.cs). The host controller's ports are
+// listed before and after.
 
 using System;
 using System.Collections.Generic;
@@ -136,6 +137,7 @@ internal static partial class Program
             long since = 0;
             Check("Windows has it again, as a new arrival", Wait(() => (since = Arrival()) > arrived && Path() != null, 30_000), $"{sw.ElapsedMilliseconds} ms, arrived {(since - arrived) / 10_000} ms after the arrival before");
         }
+        HeldAttaches(ctx);
         after = VhciClient.GetImportedDevices();
         Check("the ports are as before", after.Count == before.Count, $"after: {PortList()}");
         Console.WriteLine($"\n=== {s_total - s_failures}/{s_total} checks passed ===");

@@ -80,7 +80,8 @@ internal static partial class VhciClient
     /// off by itself once its connection has ended, and the attach comes
     /// after that. <paramref name="own"/> is the port of the attach, and
     /// <paramref name="giveUp"/> ends the wait early. Returns whether the
-    /// list was clear.
+    /// list was clear. The attach asks <paramref name="giveUp"/> again before
+    /// its request (<see cref="AttachRequest"/>).
     ///
     /// <para>The TCP table can leave out a live listener, as it does on the
     /// ARM64 test PC, so a server it does not list is asked by a connect
@@ -155,6 +156,63 @@ internal static partial class VhciClient
         }
     }
 
+    /// <summary>Run one request that waits behind the ones ahead of it, and
+    /// ask <paramref name="cancels"/> every 250 ms, on a timer's thread. Once
+    /// it says so the request is canceled. One that still waits, or connects
+    /// to its server, then fails with ERROR_OPERATION_ABORTED. One that is
+    /// further along ends as it would have (vhci_ioctl.cpp
+    /// <c>plugin_hardware</c>).</summary>
+    private static bool Watched(Func<bool> request, Func<bool> cancels, out int error)
+    {
+        IntPtr thread = OpenThread(1 /* THREAD_TERMINATE, which CancelSynchronousIo asks for */, false, GetCurrentThreadId());
+        var gate = new object();
+        bool done = false;
+        using var watch = new Timer(_ =>
+        {
+            if (!Monitor.TryEnter(gate)) return;
+            try { if (!done && cancels() && thread != IntPtr.Zero) CancelSynchronousIo(thread); }
+            catch { /* the request goes on */ }
+            finally { Monitor.Exit(gate); }
+        }, null, 250, 250);
+        try
+        {
+            bool ok = request();
+            error = ok ? 0 : Marshal.GetLastWin32Error();
+            return ok;
+        }
+        finally
+        {
+            lock (gate) done = true;
+            if (thread != IntPtr.Zero) CloseHandle(thread);
+        }
+    }
+
+    /// <summary>Run one attach request. <paramref name="giveUp"/> is asked
+    /// before it and while it waits, and ends it with an
+    /// <see cref="OperationCanceledException"/>. The connections of programs
+    /// that have exited are ended meanwhile, as for a plug-out. Without
+    /// <paramref name="giveUp"/>, as in a create, the request runs
+    /// unwatched.</summary>
+    private static bool AttachRequest(string busid, Func<bool>? giveUp, Func<bool> request, out int error)
+    {
+        if (giveUp == null)
+        {
+            bool plugged = request();
+            error = plugged ? 0 : Marshal.GetLastWin32Error();
+            return plugged;
+        }
+        error = 0;
+        bool gaveUp = giveUp();
+        bool ok = !gaveUp && Watched(request, () =>
+        {
+            if (gaveUp |= giveUp()) return true;
+            EndAttachesOfExitedPrograms();
+            return false;
+        }, out error);
+        if (!ok && (gaveUp || giveUp())) throw new OperationCanceledException($"The attach of {busid} was given up before the host controller plugged it in.");
+        return ok;
+    }
+
     /// <summary>How long a plug-out waits for the requests ahead of
     /// it.</summary>
     internal const int PlugoutWaitMs = 30_000;
@@ -166,30 +224,15 @@ internal static partial class VhciClient
     /// and the exception names what is ahead of it.</summary>
     internal static void BoundedPlugout(string what, int budgetMs, Func<bool> request, Action endExited)
     {
-        IntPtr thread = OpenThread(1 /* THREAD_TERMINATE, which CancelSynchronousIo asks for */, false, GetCurrentThreadId());
-        var gate = new object();
-        bool done = false, late = false;
         var sw = Stopwatch.StartNew();
         string? holder = null;
-        using var watch = new Timer(_ =>
+        bool ok = Watched(request, () =>
         {
-            if (!Monitor.TryEnter(gate)) return;
-            try
-            {
-                if (done) return;
-                if (sw.ElapsedMilliseconds < budgetMs) { endExited(); return; }
-                holder ??= QueueHolder();
-                late = true;
-                if (thread != IntPtr.Zero) CancelSynchronousIo(thread);
-            }
-            catch { /* the request goes on */ }
-            finally { Monitor.Exit(gate); }
-        }, null, 250, 250);
-        bool ok = request();
-        int error = ok ? 0 : Marshal.GetLastWin32Error();
-        lock (gate) done = true;
-        if (thread != IntPtr.Zero) CloseHandle(thread);
-        if (!ok && late && error == 995 /* ERROR_OPERATION_ABORTED */)
+            if (sw.ElapsedMilliseconds < budgetMs) { endExited(); return false; }
+            holder ??= QueueHolder();
+            return true;
+        }, out int error);
+        if (!ok && holder != null && error == 995 /* ERROR_OPERATION_ABORTED */)
             throw new HMResourceInUseException(
                 $"The USB/IP host controller did not take the {what} within {budgetMs / 1000} s: {holder}.", "USB/IP host controller", null);
     }

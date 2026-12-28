@@ -90,9 +90,10 @@ internal sealed partial class UsbipServer
     private sealed class Again { public readonly Queue<long> Times = new(); public bool Told; }
     private readonly Dictionary<UsbipEmulatedDevice, Again> _again = new();
 
-    /// <summary>How many plug-ins in a minute a device gets this way. An
-    /// import that keeps ending is left to the host controller's own
-    /// attempts after that.</summary>
+    /// <summary>How many plug-ins in a minute a device gets this way. After
+    /// that it is left to the host controller, which tries a dropped
+    /// connection again 30 s after its end. A device that someone keeps
+    /// detaching stays off, since a plug-out has no such try.</summary>
     internal const int PlugInsAMinute = 5;
 
     /// <summary>The import of <paramref name="device"/> ended, and nobody
@@ -163,6 +164,24 @@ internal sealed partial class UsbipServer
     private void ForgetPlugIns(UsbipEmulatedDevice device)
     {
         lock (_again) _again.Remove(device);
+    }
+
+    /// <summary>Take the ends from <paramref name="from"/> to
+    /// <paramref name="to"/>, Stopwatch timestamps, out of the count: those of
+    /// attaches that failed. The host controller can refuse a device whose
+    /// import the server has answered, for want of a free port, and that
+    /// import ends like one that drops.</summary>
+    internal void ForgetPlugIns(UsbipEmulatedDevice device, long from, long to)
+    {
+        lock (_again)
+        {
+            if (!_again.TryGetValue(device, out var again)) return;
+            for (int i = again.Times.Count; i > 0; i--)
+            {
+                long time = again.Times.Dequeue();
+                if (time < from || time >= to) again.Times.Enqueue(time);
+            }
+        }
     }
 
     internal sealed partial class Connection

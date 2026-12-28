@@ -307,13 +307,22 @@ internal static partial class VhciClient
     /// connected to the server, completed the import handshake, and
     /// plugged the UDE device in. Returns the vhci port for detach.
     ///
-    /// <para>A re-plug passes <paramref name="giveUp"/>, which is asked while
-    /// the attach still waits for others, and ends it with an
-    /// <see cref="OperationCanceledException"/>. Dispose waits for a re-plug's
-    /// step, and so not for theirs. The re-plug logs its own failures.</para></summary>
+    /// <para>A re-plug passes <paramref name="giveUp"/>, which ends the attach
+    /// with an <see cref="OperationCanceledException"/>. It is asked every
+    /// 250 ms while the attach waits for its turn, for the imports of
+    /// programs that are gone, and for the requests ahead of it, so a Dispose
+    /// that waits for the re-plug's step does not wait for other programs. A
+    /// request the host controller has taken up by then can still plug the
+    /// device in, and its port is returned. The re-plug logs its own
+    /// failures.</para></summary>
     public static int Attach(string host, int port, string busid, Func<bool>? giveUp = null)
     {
-        if (HostControllerForProbe is { } probe) return probe.Attach(port, busid);
+        if (HostControllerForProbe is { } probe)
+        {
+            int at = 0;
+            AttachRequest(busid, giveUp, () => (at = probe.Attach(port, busid)) > 0, out _);
+            return at;
+        }
         // Never onto a root hub that a restart for its filter is taking away
         // (UsbipDriverInstaller.HoldHubRestartGate). A program killed inside
         // an earlier attach's handshake holds the host controller's attach
@@ -342,10 +351,9 @@ internal static partial class VhciClient
         // refused request, the probe, and the attach on the layout it finds.
         Layout? kept = Volatile.Read(ref s_layout);
         var layout = kept ?? Keep(Probe(h.Handle, out _, out _));
-        byte[] buf;
-        while (!TryPlugin(h.Handle, layout, host, port, busid, out buf))
+        byte[] buf = [];
+        while (!AttachRequest(busid, giveUp, () => TryPlugin(h.Handle, layout, host, port, busid, out buf), out int error))
         {
-            int error = Marshal.GetLastWin32Error();
             Layout probed = kept == null ? layout : Keep(Probe(h.Handle, out _, out _));
             if (ReferenceEquals(probed, layout))
                 throw AttachFailed(error, layout.Name, busid, host, port, log: giveUp == null);
