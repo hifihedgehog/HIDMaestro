@@ -8,6 +8,7 @@
   "manufacturerString": "CH Products, Inc.",
   "type": "joystick",
   "connection": "usb",
+  "versionNumber": 0,
   "descriptor": null,
   "inputReportSize": null,
   "notes": "VID/PID confirmed from Linux USB database / kernel sources / SDL. Descriptor requires physical hardware capture."

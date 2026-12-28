@@ -8,6 +8,7 @@
   "manufacturerString": "PXN",
   "type": "wheel",
   "connection": "usb",
+  "versionNumber": 25,
   "descriptor": null,
   "inputReportSize": null,
   "notes": "From universal-pidff hid-ids.h."

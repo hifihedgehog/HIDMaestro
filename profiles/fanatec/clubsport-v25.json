@@ -8,6 +8,7 @@
   "manufacturerString": "Endor AG",
   "type": "wheel",
   "connection": "usb",
+  "versionNumber": 1681,
   "descriptor": null,
   "inputReportSize": null,
   "notes": "Requires physical hardware dump."

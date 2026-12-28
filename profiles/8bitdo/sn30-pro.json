@@ -8,6 +8,7 @@
   "manufacturerString": "8BitDo",
   "type": "gamepad",
   "connection": "usb",
+  "versionNumber": 1,
   "descriptor": null,
   "inputReportSize": null,
   "notes": "PID 0x6001 is USB wired D-Input mode. Bluetooth D-Input: 0x6101. SN30 Pro+ uses PID 0x6002 (wired). In XInput/Switch modes, VID changes to Microsoft/Nintendo."

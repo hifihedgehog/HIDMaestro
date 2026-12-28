@@ -239,8 +239,9 @@ internal sealed class Program
             Check("DS4 USB versionNumber = null/0x0100 default",
                   !ds4UsbVer.HasValue || ds4UsbVer.Value == 0x0100,
                   $"got {(ds4UsbVer.HasValue ? $"0x{ds4UsbVer.Value:X4}" : "null")}");
-            Check("DS5 BT versionNumber unchanged (null/default)",
-                  !ds5BtVer.HasValue || ds5BtVer.Value == 0x0100,
+            // Windows gives every Bluetooth Classic HID device version 0.
+            Check("DS5 BT versionNumber = 0",
+                  ds5BtVer == 0,
                   $"got {(ds5BtVer.HasValue ? $"0x{ds5BtVer.Value:X4}" : "null")}");
         }
         Console.WriteLine();

@@ -8,6 +8,7 @@
   "manufacturerString": "Lite Star",
   "type": "wheel",
   "connection": "usb",
+  "versionNumber": 61,
   "descriptor": null,
   "inputReportSize": null,
   "notes": "VID/PID confirmed. Descriptor requires physical hardware capture."

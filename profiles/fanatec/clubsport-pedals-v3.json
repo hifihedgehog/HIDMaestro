@@ -8,6 +8,7 @@
   "manufacturerString": "Endor AG",
   "type": "pedals",
   "connection": "usb",
+  "versionNumber": 1,
   "descriptor": null,
   "inputReportSize": null,
   "notes": "Requires physical hardware dump."

@@ -6,6 +6,7 @@
 # from two records:
 #   identity_fidelity_check record: backend Umdf2, 10.0.26100.0, X64, session 0, SDL 3.4.18 SDL-release-3.4.18-0-g829a65d76 (libsdl.org)
 #   The UMDF2 lines that 2.4.4 changed are the USB/IP record's, read live on UMDF2 on 10.0.26200.0.
+#   The versions of the profiles that took their device's own number in 2.4.4 are the profiles' versionNumber.
 #   identity_fidelity_check record: backend Usbip, 10.0.26100.0, X64, session 0, SDL 3.4.18 SDL-release-3.4.18-0-g829a65d76 (libsdl.org)
 
 8bitdo-retro-mechanical-keyboard
@@ -24,18 +25,18 @@ amazon-luna-ble
   chrome rawinput: Luna Controller (Vendor: 0171 Product: 0419)
 
 amazon-luna-usb
-  hid 1949:0419 version 0100 usage 0001:0005 product "Luna Controller" bus USB
+  hid 1949:0419 version 0101 usage 0001:0005 product "Luna Controller" bus USB
   wgi "HID-compliant game controller" 1949:0419 wired gamepad no buttons 12 axes 6 switches 1
-  sdl "Amazon Luna Controller" 1949:0419 version 0100 bus USB driver h type 1 gamepad standard/standard connection wired
+  sdl "Amazon Luna Controller" 1949:0419 version 0101 bus USB driver h type 1 gamepad standard/standard connection wired
   chrome rawinput: Luna Controller (Vendor: 1949 Product: 0419)
 
 apple-keyboard-a1243
   hid 05AC:0250 version 0074 usage 0001:0006 product "Apple Keyboard" bus USB
 
 apple-magic-keyboard-a1644
-  hid 05AC:0267 version 0100 usage 0001:0006 product "Apple Magic Keyboard A1644" bus USB
-  hid 05AC:0267 version 0100 usage 000C:0001 product "Apple Magic Keyboard A1644" bus USB
-  hid 05AC:0267 version 0100 usage FF00:0006 product "Apple Magic Keyboard A1644" bus USB
+  hid 05AC:0267 version 0851 usage 0001:0006 product "Apple Magic Keyboard A1644" bus USB
+  hid 05AC:0267 version 0851 usage 000C:0001 product "Apple Magic Keyboard A1644" bus USB
+  hid 05AC:0267 version 0851 usage FF00:0006 product "Apple Magic Keyboard A1644" bus USB
 
 apple-magic-keyboard-touch-id-numeric
   hid 05AC:029F version 0420 usage 0001:0006 product "Magic Keyboard with Touch ID and Numeric Keypad" bus USB
@@ -43,12 +44,12 @@ apple-magic-keyboard-touch-id-numeric
   hid 05AC:029F version 0420 usage FF00:0006 product "Magic Keyboard with Touch ID and Numeric Keypad" bus USB
 
 apple-pro-mouse
-  hid 05AC:0302 version 0100 usage 0001:0002 product "Apple Pro Mouse M5769" bus USB
+  hid 05AC:0302 version 0106 usage 0001:0002 product "Apple Pro Mouse M5769" bus USB
 
 apple-wireless-keyboard
-  hid 05AC:0256 version 0100 usage 0001:0006 product "Apple Wireless Keyboard" bus Bluetooth
-  hid 05AC:0256 version 0100 usage 000C:0001 product "Apple Wireless Keyboard" bus Bluetooth
-  hid 05AC:0256 version 0100 usage 000C:0001 product "Apple Wireless Keyboard" bus Bluetooth
+  hid 05AC:0256 version 0000 usage 0001:0006 product "Apple Wireless Keyboard" bus Bluetooth
+  hid 05AC:0256 version 0000 usage 000C:0001 product "Apple Wireless Keyboard" bus Bluetooth
+  hid 05AC:0256 version 0000 usage 000C:0001 product "Apple Wireless Keyboard" bus Bluetooth
 
 asus-rog-gladius
   hid 0B05:181A version 2902 usage 0001:0002 product "ROG GLADIUS" bus USB
@@ -60,10 +61,10 @@ cherry-g83-rs6000
   hid 046A:0011 version 0100 usage 0001:0006 product "G83 (RS 6000) Keyboard" bus USB
 
 cherry-kc-6000-slim
-  hid 046A:0113 version 0100 usage 0001:0006 product "CHERRY KC 6000 Slim Keyboard" bus USB
+  hid 046A:0113 version 0120 usage 0001:0006 product "CHERRY KC 6000 Slim Keyboard" bus USB
 
 cherry-strait-3
-  hid 046A:0180 version 0100 usage 0001:0006 product "CHERRY Strait 3.0" bus USB
+  hid 046A:0180 version 0103 usage 0001:0006 product "CHERRY Strait 3.0" bus USB
 
 circuitpython-gamepad
   hid 239A:80F4 version 0100 usage 0001:0005 product "CircuitPython HID" bus USB
@@ -92,9 +93,9 @@ corsair-k70-rgb-rapidfire
   hid 1B1C:1B38 version 0205 usage 0001:0006 product "Corsair Gaming K70 RGB RAPIDFIRE Keyboard" bus USB
 
 corsair-k95-rgb-platinum-xt
-  hid 1B1C:1B89 version 0100 usage 0001:0006 product "K95 RGB Platinum XT" bus USB
-  hid 1B1C:1B89 version 0100 usage 0001:0080 product "K95 RGB Platinum XT" bus USB
-  hid 1B1C:1B89 version 0100 usage 000C:0001 product "K95 RGB Platinum XT" bus USB
+  hid 1B1C:1B89 version 040B usage 0001:0006 product "K95 RGB Platinum XT" bus USB
+  hid 1B1C:1B89 version 040B usage 0001:0080 product "K95 RGB Platinum XT" bus USB
+  hid 1B1C:1B89 version 040B usage 000C:0001 product "K95 RGB Platinum XT" bus USB
 
 corsair-m65-rgb-ultra
   hid 1B1C:1B9E version 0110 usage 0001:0002 product "CORSAIR M65 RGB ULTRA Gaming Mouse" bus USB
@@ -134,19 +135,19 @@ dell-ms116
   hid 413C:301A version 0100 usage 0001:0002 product "Dell optical mouse MS116t1" bus USB
 
 dragonrise-0006
-  hid 0079:0006 version 0100 usage 0001:0004 product "PC TWIN SHOCK Gamepad" bus USB
+  hid 0079:0006 version 0101 usage 0001:0004 product "PC TWIN SHOCK Gamepad" bus USB
   wgi "HID-compliant game controller" 0079:0006 wired gamepad no buttons 10 axes 5 switches 1
   sdl "DragonRise Inc. PC TWIN SHOCK Gamepad" 0079:0006 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: PC TWIN SHOCK Gamepad (Vendor: 0079 Product: 0006)
 
 dragonrise-dvtech-js19
-  hid 0079:0011 version 0100 usage 0001:0004 product "Gamepad" bus USB
+  hid 0079:0011 version 0106 usage 0001:0004 product "Gamepad" bus USB
   wgi "HID-compliant game controller" 0079:0011 wired gamepad no buttons 10 axes 2 switches 0
   sdl "DragonRise Inc. Gamepad" 0079:0011 version 0000 bus USB driver 0x00 type 1 gamepad standard/standard connection unknown
   chrome rawinput: Gamepad (STANDARD GAMEPAD Vendor: 0079 Product: 0011)
 
 dragonrise-twin-shock-0006
-  hid 0079:0006 version 0100 usage 0001:0004 product "Generic   USB  Joystick  " bus USB
+  hid 0079:0006 version 0101 usage 0001:0004 product "Generic   USB  Joystick  " bus USB
   wgi "HID-compliant game controller" 0079:0006 wired gamepad no buttons 10 axes 5 switches 1
   sdl "DragonRise Inc. Generic USB Joystick" 0079:0006 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: Generic   USB  Joystick   (Vendor: 0079 Product: 0006)
@@ -164,15 +165,15 @@ dualsense
   chrome rawinput: DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)
 
 dualsense-bt
-  hid 054C:0CE6 version 0100 usage 0001:0005 product "Wireless Controller" bus Bluetooth
+  hid 054C:0CE6 version 0000 usage 0001:0005 product "Wireless Controller" bus Bluetooth
   wgi "HID-compliant game controller" 054C:0CE6 wired gamepad no buttons 14 axes 6 switches 1
-  sdl "DualSense Wireless Controller" 054C:0CE6 version 0100 bus Bluetooth driver h type 1 gamepad ps5/ps5 connection wireless
+  sdl "DualSense Wireless Controller" 054C:0CE6 version 0000 bus Bluetooth driver h type 1 gamepad ps5/ps5 connection wireless
   chrome rawinput: Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)
 
 dualsense-bt-full
-  hid 054C:0CE6 version 0100 usage 0001:0005 product "DualSense Wireless Controller" bus Bluetooth
+  hid 054C:0CE6 version 0000 usage 0001:0005 product "DualSense Wireless Controller" bus Bluetooth
   wgi "HID-compliant game controller" 054C:0CE6 wired gamepad no buttons 14 axes 6 switches 1
-  sdl "DualSense Wireless Controller" 054C:0CE6 version 0100 bus Bluetooth driver h type 1 gamepad ps5/ps5 connection wireless
+  sdl "DualSense Wireless Controller" 054C:0CE6 version 0000 bus Bluetooth driver h type 1 gamepad ps5/ps5 connection wireless
   chrome rawinput: DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)
 
 dualsense-composite
@@ -192,9 +193,9 @@ dualsense-edge
   chrome rawinput: DualSense Edge Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0df2)
 
 dualsense-edge-bt
-  hid 054C:0DF2 version 0100 usage 0001:0005 product "DualSense Edge Wireless Controller" bus Bluetooth
+  hid 054C:0DF2 version 0000 usage 0001:0005 product "DualSense Edge Wireless Controller" bus Bluetooth
   wgi "HID-compliant game controller" 054C:0DF2 wired gamepad no buttons 14 axes 6 switches 1
-  sdl "DualSense Edge Wireless Controller" 054C:0DF2 version 0100 bus Bluetooth driver h type 1 gamepad ps5/ps5 connection wireless
+  sdl "DualSense Edge Wireless Controller" 054C:0DF2 version 0000 bus Bluetooth driver h type 1 gamepad ps5/ps5 connection wireless
   chrome rawinput: DualSense Edge Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0df2)
 
 dualsense-edge-composite
@@ -270,7 +271,7 @@ gamecube-adapter-hid
   create fails its start, problem code 10
 
 generic-dinput-gamepad
-  hid 0079:0006 version 0100 usage 0001:0005 product "USB Gamepad" bus USB
+  hid 0079:0006 version 0107 usage 0001:0005 product "USB Gamepad" bus USB
   wgi "HID-compliant game controller" 0079:0006 wired gamepad no buttons 32 axes 4 switches 1
   sdl "Generic USB Gamepad" 0079:0006 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: USB Gamepad (Vendor: 0079 Product: 0006)
@@ -289,17 +290,17 @@ genesis-nso-usb
   chrome rawinput: MD/Gen Control Pad (Vendor: 057e Product: 201e)
 
 genius-gila
-  hid 0458:0138 version 0100 usage 0001:0002 product "Genius Gila Gaming Mouse" bus USB
-  hid 0458:0138 version 0100 usage 0001:0080 product "Genius Gila Gaming Mouse" bus USB
-  hid 0458:0138 version 0100 usage 000C:0001 product "Genius Gila Gaming Mouse" bus USB
-  hid 0458:0138 version 0100 usage FF00:0001 product "Genius Gila Gaming Mouse" bus USB
-  hid 0458:0138 version 0100 usage FF01:0001 product "Genius Gila Gaming Mouse" bus USB
+  hid 0458:0138 version 0038 usage 0001:0002 product "Genius Gila Gaming Mouse" bus USB
+  hid 0458:0138 version 0038 usage 0001:0080 product "Genius Gila Gaming Mouse" bus USB
+  hid 0458:0138 version 0038 usage 000C:0001 product "Genius Gila Gaming Mouse" bus USB
+  hid 0458:0138 version 0038 usage FF00:0001 product "Genius Gila Gaming Mouse" bus USB
+  hid 0458:0138 version 0038 usage FF01:0001 product "Genius Gila Gaming Mouse" bus USB
 
 genius-imperator
-  hid 0458:4018 version 0100 usage 0001:0006 product "Imperator" bus USB
+  hid 0458:4018 version 0116 usage 0001:0006 product "Imperator" bus USB
 
 glorious-gmmk-pro
-  hid 320F:5044 version 0100 usage 0001:0006 product "Glorious GMMK Pro ANSI" bus USB
+  hid 320F:5044 version 0001 usage 0001:0006 product "Glorious GMMK Pro ANSI" bus USB
 
 heusinkveld-ultimate-pedals
   hid 30B7:1003 version 0100 usage 0001:0004 product "Ultimate Pedals" bus USB
@@ -330,13 +331,13 @@ hori-horipad-steam
   chrome rawinput: HORIPAD Steam (Vendor: 0f0d Product: 0196)
 
 hori-horipad-switch
-  hid 0F0D:00C1 version 0100 usage 0001:0005 product "HORIPAD for Nintendo Switch" bus USB
+  hid 0F0D:00C1 version 0572 usage 0001:0005 product "HORIPAD for Nintendo Switch" bus USB
   wgi "HID-compliant game controller" 0F0D:00C1 wired gamepad no buttons 14 axes 4 switches 1
-  sdl "HORIPAD for Nintendo Switch" 0F0D:00C1 version 0100 bus USB driver h type 1 gamepad switchpro/switchpro connection wired
+  sdl "HORIPAD for Nintendo Switch" 0F0D:00C1 version 0572 bus USB driver h type 1 gamepad switchpro/switchpro connection wired
   chrome rawinput: HORIPAD for Nintendo Switch (STANDARD GAMEPAD Vendor: 0f0d Product: 00c1)
 
 hori-pcengine-mini
-  hid 0F0D:0138 version 0100 usage 0001:0005 product "PCEngine PAD" bus USB
+  hid 0F0D:0138 version 0109 usage 0001:0005 product "PCEngine PAD" bus USB
   wgi "HID-compliant game controller" 0F0D:0138 wired gamepad no buttons 14 axes 4 switches 1
   sdl "HORI PCEngine PAD" 0F0D:0138 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: PCEngine PAD (Vendor: 0f0d Product: 0138)
@@ -348,16 +349,16 @@ hori-pokken-controller
   chrome rawinput: POKKEN CONTROLLER (Vendor: 0f0d Product: 0092)
 
 hp-usb-keyboard
-  hid 03F0:354A version 0100 usage 0001:0006 product "HP USB keyboard" bus USB
+  hid 03F0:354A version 0122 usage 0001:0006 product "HP USB keyboard" bus USB
 
 hyperx-alloy-elite-rgb
-  hid 0951:16BE version 0100 usage 0001:0006 product "HyperX Alloy Elite RGB" bus USB
+  hid 0951:16BE version 0109 usage 0001:0006 product "HyperX Alloy Elite RGB" bus USB
 
 hyperx-pulsefire-dart
-  hid 0951:16E2 version 0100 usage 0001:0002 product "HyperX Pulsefire Dart" bus USB
+  hid 0951:16E2 version 1108 usage 0001:0002 product "HyperX Pulsefire Dart" bus USB
 
 hyperx-pulsefire-dart-receiver
-  hid 0951:16E1 version 0100 usage 0001:0002 product "HyperX Pulsefire Dart" bus USB
+  hid 0951:16E1 version 4104 usage 0001:0002 product "HyperX Pulsefire Dart" bus USB
 
 ibuffalo-snes
   hid 0583:2060 version 0100 usage 0001:0004 product "USB,2-axis 8-button gamepad" bus USB
@@ -423,7 +424,7 @@ joypad-generic-hid
   chrome rawinput: Joypad (Vendor: 2563 Product: 0576)
 
 joypad-steam-input
-  hid 2E8A:10C6 version 0100 usage 0001:0005 product "Joypad (SInput)" bus USB
+  hid 2E8A:10C6 version 0250 usage 0001:0005 product "Joypad (SInput)" bus USB
   wgi "HID-compliant game controller" 2E8A:10C6 wired gamepad no buttons 32 axes 11 switches 0
   sdl "Joypad (SInput)" 2E8A:10C6 version 2175 bus USB driver h type 1 gamepad standard/standard connection wired
   chrome rawinput: Joypad (SInput) (Vendor: 2e8a Product: 10c6)
@@ -435,25 +436,25 @@ joypad-xac
   chrome rawinput: Joypad (XAC) (Vendor: 2563 Product: 0576)
 
 kensington-slimblade
-  hid 047D:2041 version 0100 usage 0001:0002 product "Kensington Slimblade Trackball" bus USB
+  hid 047D:2041 version 0109 usage 0001:0002 product "Kensington Slimblade Trackball" bus USB
 
 keychron-q6
   hid 3434:0160 version 0100 usage 0001:0006 product "Keychron Q6" bus USB
 
 lenovo-thinkpad-compact-bluetooth-keyboard
-  hid 17EF:6048 version 0100 usage 0001:0002 product "ThinkPad Compact Bluetooth Keyboard with TrackPoint" bus Bluetooth
-  hid 17EF:6048 version 0100 usage 0001:0006 product "ThinkPad Compact Bluetooth Keyboard with TrackPoint" bus Bluetooth
-  hid 17EF:6048 version 0100 usage 0001:000C product "ThinkPad Compact Bluetooth Keyboard with TrackPoint" bus Bluetooth
-  hid 17EF:6048 version 0100 usage 0001:0080 product "ThinkPad Compact Bluetooth Keyboard with TrackPoint" bus Bluetooth
-  hid 17EF:6048 version 0100 usage 000C:0001 product "ThinkPad Compact Bluetooth Keyboard with TrackPoint" bus Bluetooth
-  hid 17EF:6048 version 0100 usage 000C:0001 product "ThinkPad Compact Bluetooth Keyboard with TrackPoint" bus Bluetooth
-  hid 17EF:6048 version 0100 usage FF00:0001 product "ThinkPad Compact Bluetooth Keyboard with TrackPoint" bus Bluetooth
-  hid 17EF:6048 version 0100 usage FF01:0001 product "ThinkPad Compact Bluetooth Keyboard with TrackPoint" bus Bluetooth
-  hid 17EF:6048 version 0100 usage FF02:0001 product "ThinkPad Compact Bluetooth Keyboard with TrackPoint" bus Bluetooth
-  hid 17EF:6048 version 0100 usage FF10:0001 product "ThinkPad Compact Bluetooth Keyboard with TrackPoint" bus Bluetooth
+  hid 17EF:6048 version 0000 usage 0001:0002 product "ThinkPad Compact Bluetooth Keyboard with TrackPoint" bus Bluetooth
+  hid 17EF:6048 version 0000 usage 0001:0006 product "ThinkPad Compact Bluetooth Keyboard with TrackPoint" bus Bluetooth
+  hid 17EF:6048 version 0000 usage 0001:000C product "ThinkPad Compact Bluetooth Keyboard with TrackPoint" bus Bluetooth
+  hid 17EF:6048 version 0000 usage 0001:0080 product "ThinkPad Compact Bluetooth Keyboard with TrackPoint" bus Bluetooth
+  hid 17EF:6048 version 0000 usage 000C:0001 product "ThinkPad Compact Bluetooth Keyboard with TrackPoint" bus Bluetooth
+  hid 17EF:6048 version 0000 usage 000C:0001 product "ThinkPad Compact Bluetooth Keyboard with TrackPoint" bus Bluetooth
+  hid 17EF:6048 version 0000 usage FF00:0001 product "ThinkPad Compact Bluetooth Keyboard with TrackPoint" bus Bluetooth
+  hid 17EF:6048 version 0000 usage FF01:0001 product "ThinkPad Compact Bluetooth Keyboard with TrackPoint" bus Bluetooth
+  hid 17EF:6048 version 0000 usage FF02:0001 product "ThinkPad Compact Bluetooth Keyboard with TrackPoint" bus Bluetooth
+  hid 17EF:6048 version 0000 usage FF10:0001 product "ThinkPad Compact Bluetooth Keyboard with TrackPoint" bus Bluetooth
 
 lenovo-ultraslim-wireless-combo
-  hid 17EF:60D0 version 0100 usage 0001:0006 product "Lenovo Ultraslim Wireless Combo Keyboard and Mouse" bus USB
+  hid 17EF:60D0 version 0104 usage 0001:0006 product "Lenovo Ultraslim Wireless Combo Keyboard and Mouse" bus USB
 
 logitech-bolt-receiver-keyboard
   hid 046D:C548 version 0501 usage 0001:0006 product "USB Receiver" bus USB
@@ -464,31 +465,31 @@ logitech-bolt-receiver-mouse
   hid 046D:C548 version 0501 usage 000C:0001 product "USB Receiver" bus USB
 
 logitech-driving-force
-  hid 046D:C294 version 0100 usage 0001:0004 product "Logitech Driving Force" bus USB
+  hid 046D:C294 version 2000 usage 0001:0004 product "Logitech Driving Force" bus USB
   wgi "HID-compliant game controller" 046D:C294 wired gamepad no buttons 12 axes 2 switches 1
   sdl "Logitech Driving Force" 046D:C294 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
   chrome rawinput: Logitech Driving Force (Vendor: 046d Product: c294)
 
 logitech-driving-force-gt
-  hid 046D:C29A version 0100 usage 0001:0004 product "Driving Force GT" bus USB
+  hid 046D:C29A version 1322 usage 0001:0004 product "Driving Force GT" bus USB
   wgi "Logitech Driving Force" 046D:C29A wired gamepad no buttons 21 axes 3 switches 1
   sdl "Logitech Driving Force GT" 046D:C29A version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
   chrome rawinput: Driving Force GT (Vendor: 046d Product: c29a)
 
 logitech-driving-force-pro
-  hid 046D:C298 version 0100 usage 0001:0004 product "Logitech Driving Force Pro" bus USB
+  hid 046D:C298 version 1106 usage 0001:0004 product "Logitech Driving Force Pro" bus USB
   wgi "Logitech Driving Force Pro" 046D:C298 wired gamepad no buttons 14 axes 2 switches 1
   sdl "Logitech Driving Force Pro" 046D:C298 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
   chrome rawinput: Logitech Driving Force Pro (Vendor: 046d Product: c298)
 
 logitech-f310
-  hid 046D:C216 version 0100 usage 0001:0005 product "Logitech Dual Action" bus USB
+  hid 046D:C216 version 0300 usage 0001:0005 product "Logitech Dual Action" bus USB
   wgi "HID-compliant game controller" 046D:C216 wired gamepad no buttons 12 axes 4 switches 1
   sdl "Logitech Dual Action" 046D:C216 version 0000 bus USB driver 0x00 type 1 gamepad standard/standard connection unknown
   chrome rawinput: Logitech Dual Action (STANDARD GAMEPAD Vendor: 046d Product: c216)
 
 logitech-f710
-  hid 046D:C219 version 0100 usage 0001:0005 product "Logitech Wireless Gamepad F710" bus USB
+  hid 046D:C219 version 0305 usage 0001:0005 product "Logitech Wireless Gamepad F710" bus USB
   wgi "HID-compliant game controller" 046D:C219 wired gamepad no buttons 12 axes 4 switches 1
   sdl "Logitech Wireless Gamepad F710" 046D:C219 version 0000 bus USB driver 0x00 type 1 gamepad standard/standard connection unknown
   chrome rawinput: Logitech Wireless Gamepad F710 (STANDARD GAMEPAD Vendor: 046d Product: c219)
@@ -500,73 +501,73 @@ logitech-formula-vibration
   chrome rawinput: Formula Vibration Feedback Wheel (Vendor: 046d Product: ca04)
 
 logitech-g-pro-ps
-  hid 046D:C268 version 0100 usage 0001:0004 product "G PRO Racing Wheel" bus USB
+  hid 046D:C268 version 3306 usage 0001:0004 product "G PRO Racing Wheel" bus USB
   wgi "HID-compliant game controller" 046D:C268 wired gamepad no buttons 92 axes 8 switches 1
   sdl "Logitech G PRO Racing Wheel" 046D:C268 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
   chrome rawinput: G PRO Racing Wheel (Vendor: 046d Product: c268)
 
 logitech-g-pro-xbox
-  hid 046D:C272 version 0100 usage 0001:0004 product "G PRO Racing Wheel" bus USB
+  hid 046D:C272 version 3303 usage 0001:0004 product "G PRO Racing Wheel" bus USB
   wgi "HID-compliant game controller" 046D:C272 wired gamepad no buttons 92 axes 8 switches 1
   sdl "Logitech G PRO Racing Wheel" 046D:C272 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
   chrome rawinput: G PRO Racing Wheel (Vendor: 046d Product: c272)
 
 logitech-g25
-  hid 046D:C299 version 0100 usage 0001:0004 product "G25 Racing Wheel" bus USB
+  hid 046D:C299 version 1222 usage 0001:0004 product "G25 Racing Wheel" bus USB
   wgi "Logitech G25" 046D:C299 wired gamepad no buttons 19 axes 4 switches 1
   sdl "Logitech G25 Racing Wheel" 046D:C299 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
   chrome rawinput: G25 Racing Wheel (Vendor: 046d Product: c299)
 
 logitech-g27
-  hid 046D:C29B version 0100 usage 0001:0004 product "G27 Racing Wheel" bus USB
+  hid 046D:C29B version 1238 usage 0001:0004 product "G27 Racing Wheel" bus USB
   wgi "Logitech G27" 046D:C29B wired gamepad no buttons 23 axes 4 switches 1
   sdl "Logitech G27 Racing Wheel" 046D:C29B version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
   chrome rawinput: G27 Racing Wheel (Vendor: 046d Product: c29b)
 
 logitech-g29
-  hid 046D:C24F version 0100 usage 0001:0004 product "G29 Driving Force Racing Wheel" bus USB
+  hid 046D:C24F version 8900 usage 0001:0004 product "G29 Driving Force Racing Wheel" bus USB
   wgi "Logitech G29" 046D:C24F wired gamepad no buttons 25 axes 4 switches 1
   sdl "Logitech G29 Driving Force Racing Wheel" 046D:C24F version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
   chrome rawinput: G29 Driving Force Racing Wheel (Vendor: 046d Product: c24f)
 
 logitech-g29-ps4
-  hid 046D:C260 version 0100 usage 0001:0004 product "G29 Driving Force Racing Wheel" bus USB
-  hid 046D:C260 version 0100 usage FFF0:0040 product "G29 Driving Force Racing Wheel" bus USB
+  hid 046D:C260 version 8900 usage 0001:0004 product "G29 Driving Force Racing Wheel" bus USB
+  hid 046D:C260 version 8900 usage FFF0:0040 product "G29 Driving Force Racing Wheel" bus USB
   wgi "Logitech G29" 046D:C260 wired gamepad no buttons 14 axes 6 switches 1
   sdl "Logitech G29 Driving Force Racing Wheel" 046D:C260 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
   chrome rawinput: G29 Driving Force Racing Wheel (Vendor: 046d Product: c260)
 
 logitech-g403-hero
-  hid 046D:C08F version 0100 usage 0001:0002 product "Logitech G403 HERO Gaming Mouse" bus USB
+  hid 046D:C08F version 4501 usage 0001:0002 product "Logitech G403 HERO Gaming Mouse" bus USB
 
 logitech-g5
   hid 046D:C049 version 5200 usage 0001:0002 product "USB Gaming Mouse" bus USB
 
 logitech-g500s
-  hid 046D:C24E version 0100 usage 0001:0002 product "Logitech G500s Laser Gaming Mouse" bus USB
+  hid 046D:C24E version 8401 usage 0001:0002 product "Logitech G500s Laser Gaming Mouse" bus USB
 
 logitech-g502-hero
-  hid 046D:C08B version 0100 usage 0001:0002 product "Logitech G502 HERO Gaming Mouse" bus USB
+  hid 046D:C08B version 2703 usage 0001:0002 product "Logitech G502 HERO Gaming Mouse" bus USB
 
 logitech-g502-x
-  hid 046D:C099 version 0100 usage 0001:0002 product "Logitech G502 X" bus USB
+  hid 046D:C099 version 6000 usage 0001:0002 product "Logitech G502 X" bus USB
 
 logitech-g710
-  hid 046D:C24D version 0100 usage 0001:0006 product "G710" bus USB
+  hid 046D:C24D version 8001 usage 0001:0006 product "G710" bus USB
 
 logitech-g810
   hid 046D:C337 version 0214 usage 0001:0006 product "Gaming Keyboard G810" bus USB
 
 logitech-g815
-  hid 046D:C33F version 0100 usage 0001:0006 product "G815 RGB MECHANICAL GAMING KEYBOARD" bus USB
+  hid 046D:C33F version 3102 usage 0001:0006 product "G815 RGB MECHANICAL GAMING KEYBOARD" bus USB
 
 logitech-g903-lightspeed
-  hid 046D:C091 version 0100 usage 0001:0002 product "Logitech G903 LIGHTSPEED Wireless Gaming Mouse" bus USB
+  hid 046D:C091 version 2301 usage 0001:0002 product "Logitech G903 LIGHTSPEED Wireless Gaming Mouse" bus USB
 
 logitech-g920
-  hid 046D:C262 version 0100 usage 0001:0004 product "G920 Driving Force Racing Wheel" bus USB
-  hid 046D:C262 version 0100 usage FF43:0602 product "G920 Driving Force Racing Wheel" bus USB
-  hid 046D:C262 version 0100 usage FF43:0604 product "G920 Driving Force Racing Wheel" bus USB
+  hid 046D:C262 version 9603 usage 0001:0004 product "G920 Driving Force Racing Wheel" bus USB
+  hid 046D:C262 version 9603 usage FF43:0602 product "G920 Driving Force Racing Wheel" bus USB
+  hid 046D:C262 version 9603 usage FF43:0604 product "G920 Driving Force Racing Wheel" bus USB
   wgi "HID-compliant game controller" 046D:C262 wired gamepad no buttons 23 axes 4 switches 1
   sdl "Logitech G920 Driving Force Racing Wheel" 046D:C262 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
   sdl "Logitech G920 Driving Force Racing Wheel" 046D:C262 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
@@ -574,15 +575,15 @@ logitech-g920
   chrome rawinput: G920 Driving Force Racing Wheel (Vendor: 046d Product: c262)
 
 logitech-g923-ps
-  hid 046D:C266 version 0100 usage 0001:0004 product "G923 Racing Wheel for PlayStation 4 and PC" bus USB
+  hid 046D:C266 version 3800 usage 0001:0004 product "G923 Racing Wheel for PlayStation 4 and PC" bus USB
   wgi "HID-compliant game controller" 046D:C266 wired gamepad no buttons 25 axes 4 switches 1
   sdl "Logitech G923 Racing Wheel for PlayStation 4 and PC" 046D:C266 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
   chrome rawinput: G923 Racing Wheel for PlayStation 4 and PC (Vendor: 046d Product: c266)
 
 logitech-g923-xbox
-  hid 046D:C26E version 0100 usage 0001:0004 product "G923 Racing Wheel for Xbox One and PC" bus USB
-  hid 046D:C26E version 0100 usage FF43:0602 product "G923 Racing Wheel for Xbox One and PC" bus USB
-  hid 046D:C26E version 0100 usage FF43:0604 product "G923 Racing Wheel for Xbox One and PC" bus USB
+  hid 046D:C26E version 3901 usage 0001:0004 product "G923 Racing Wheel for Xbox One and PC" bus USB
+  hid 046D:C26E version 3901 usage FF43:0602 product "G923 Racing Wheel for Xbox One and PC" bus USB
+  hid 046D:C26E version 3901 usage FF43:0604 product "G923 Racing Wheel for Xbox One and PC" bus USB
   wgi "HID-compliant game controller" 046D:C26E wired gamepad no buttons 23 axes 4 switches 1
   sdl "Logitech G923 Racing Wheel for Xbox One and PC" 046D:C26E version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
   sdl "Logitech G923 Racing Wheel for Xbox One and PC" 046D:C26E version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
@@ -590,21 +591,21 @@ logitech-g923-xbox
   chrome rawinput: G923 Racing Wheel for Xbox One and PC (Vendor: 046d Product: c26e)
 
 logitech-gaming-mouse-g502
-  hid 046D:C332 version 0100 usage 0001:0002 product "Logitech Gaming Mouse G502" bus USB
+  hid 046D:C332 version 0302 usage 0001:0002 product "Logitech Gaming Mouse G502" bus USB
 
 logitech-gt-force
-  hid 046D:C293 version 0100 usage 0001:0004 product "WingMan Formula Force GP" bus USB
+  hid 046D:C293 version 0101 usage 0001:0004 product "WingMan Formula Force GP" bus USB
   wgi "HID-compliant game controller" 046D:C293 wired gamepad no buttons 6 axes 2 switches 0
   sdl "Logitech WingMan Formula Force GP" 046D:C293 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: WingMan Formula Force GP (Vendor: 046d Product: c293)
 
 logitech-m557
-  hid 046D:B010 version 0100 usage 0001:0002 product "Logitech Bluetooth Wireless Mouse" bus Bluetooth
-  hid 046D:B010 version 0100 usage 0001:0006 product "Logitech Bluetooth Wireless Mouse" bus Bluetooth
-  hid 046D:B010 version 0100 usage 000C:0001 product "Logitech Bluetooth Wireless Mouse" bus Bluetooth
-  hid 046D:B010 version 0100 usage 000C:0001 product "Logitech Bluetooth Wireless Mouse" bus Bluetooth
-  hid 046D:B010 version 0100 usage FF00:0001 product "Logitech Bluetooth Wireless Mouse" bus Bluetooth
-  hid 046D:B010 version 0100 usage FF00:0002 product "Logitech Bluetooth Wireless Mouse" bus Bluetooth
+  hid 046D:B010 version 0000 usage 0001:0002 product "Logitech Bluetooth Wireless Mouse" bus Bluetooth
+  hid 046D:B010 version 0000 usage 0001:0006 product "Logitech Bluetooth Wireless Mouse" bus Bluetooth
+  hid 046D:B010 version 0000 usage 000C:0001 product "Logitech Bluetooth Wireless Mouse" bus Bluetooth
+  hid 046D:B010 version 0000 usage 000C:0001 product "Logitech Bluetooth Wireless Mouse" bus Bluetooth
+  hid 046D:B010 version 0000 usage FF00:0001 product "Logitech Bluetooth Wireless Mouse" bus Bluetooth
+  hid 046D:B010 version 0000 usage FF00:0002 product "Logitech Bluetooth Wireless Mouse" bus Bluetooth
 
 logitech-momo-force
   hid 046D:C295 version 0100 usage 0001:0004 product "MOMO Racing" bus USB
@@ -613,7 +614,7 @@ logitech-momo-force
   chrome rawinput: MOMO Racing (Vendor: 046d Product: c295)
 
 logitech-momo-racing
-  hid 046D:CA03 version 0100 usage 0001:0004 product "MOMO Racing" bus USB
+  hid 046D:CA03 version 0019 usage 0001:0004 product "MOMO Racing" bus USB
   wgi "Logitech MOMO" 046D:CA03 wired gamepad no buttons 10 axes 2 switches 0
   sdl "Logitech MOMO Racing" 046D:CA03 version 0000 bus USB driver 0x00 type 2 gamepad no connection unknown
   chrome rawinput: MOMO Racing (Vendor: 046d Product: ca03)
@@ -651,19 +652,19 @@ logitech-usb-optical-mouse
   hid 046D:C077 version 7200 usage 0001:0002 product "USB Optical Mouse" bus USB
 
 logitech-usb-receiver-c52e-keyboard
-  hid 046D:C52E version 0100 usage 0001:0006 product "Logitech USB Receiver" bus USB
+  hid 046D:C52E version 1500 usage 0001:0006 product "Logitech USB Receiver" bus USB
 
 logitech-usb-trackball
-  hid 046D:C408 version 0100 usage 0001:0002 product "Logitech USB Trackball" bus USB
+  hid 046D:C408 version 1400 usage 0001:0002 product "Logitech USB Trackball" bus USB
 
 logitech-wingman-formula-gp
-  hid 046D:C20E version 0100 usage 0001:0004 product "WingMan Formula GP" bus USB
+  hid 046D:C20E version 00A0 usage 0001:0004 product "WingMan Formula GP" bus USB
   wgi "HID-compliant game controller" 046D:C20E wired gamepad no buttons 6 axes 2 switches 0
   sdl "Logitech WingMan Formula GP" 046D:C20E version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: WingMan Formula GP (Vendor: 046d Product: c20e)
 
 microsoft-classic-intellimouse
-  hid 045E:0823 version 0100 usage 0001:0002 product "Classic IntelliMouse" bus USB
+  hid 045E:0823 version 0040 usage 0001:0002 product "Classic IntelliMouse" bus USB
 
 microsoft-designer-keyboard
   hid 045E:0806 version 0100 usage 0001:0006 product "Designer Keyboard" bus Bluetooth LE
@@ -674,21 +675,21 @@ microsoft-natural-ergonomic-4000
   hid 045E:00DB version 0173 usage 0001:0006 product "Natural Ergonomic Keyboard 4000" bus USB
 
 microsoft-notebook-optical-mouse
-  hid 045E:007D version 0100 usage 0001:0002 product "Microsoft Notebook Optical Mouse" bus USB
+  hid 045E:007D version 0200 usage 0001:0002 product "Microsoft Notebook Optical Mouse" bus USB
 
 microsoft-optical-mouse-tilt-wheel
-  hid 045E:00D1 version 0100 usage 0001:0002 product "Microsoft Optical Mouse with Tilt Wheel" bus USB
-  hid 045E:00D1 version 0100 usage 000C:0001 product "Microsoft Optical Mouse with Tilt Wheel" bus USB
+  hid 045E:00D1 version 0120 usage 0001:0002 product "Microsoft Optical Mouse with Tilt Wheel" bus USB
+  hid 045E:00D1 version 0120 usage 000C:0001 product "Microsoft Optical Mouse with Tilt Wheel" bus USB
 
 microsoft-sculpt-touch-mouse
-  hid 045E:077C version 0100 usage 0001:0002 product "Microsoft Sculpt Touch Mouse" bus Bluetooth
-  hid 045E:077C version 0100 usage 0001:0006 product "Microsoft Sculpt Touch Mouse" bus Bluetooth
-  hid 045E:077C version 0100 usage 000C:0001 product "Microsoft Sculpt Touch Mouse" bus Bluetooth
-  hid 045E:077C version 0100 usage 000C:0001 product "Microsoft Sculpt Touch Mouse" bus Bluetooth
+  hid 045E:077C version 0000 usage 0001:0002 product "Microsoft Sculpt Touch Mouse" bus Bluetooth
+  hid 045E:077C version 0000 usage 0001:0006 product "Microsoft Sculpt Touch Mouse" bus Bluetooth
+  hid 045E:077C version 0000 usage 000C:0001 product "Microsoft Sculpt Touch Mouse" bus Bluetooth
+  hid 045E:077C version 0000 usage 000C:0001 product "Microsoft Sculpt Touch Mouse" bus Bluetooth
 
 microsoft-transceiver-v9-mouse
-  hid 045E:07A5 version 0100 usage 0001:0002 product "2.4GHz Transceiver v9.0" bus USB
-  hid 045E:07A5 version 0100 usage 000C:0001 product "2.4GHz Transceiver v9.0" bus USB
+  hid 045E:07A5 version 0797 usage 0001:0002 product "2.4GHz Transceiver v9.0" bus USB
+  hid 045E:07A5 version 0797 usage 000C:0001 product "2.4GHz Transceiver v9.0" bus USB
 
 microsoft-wired-keyboard-600
   hid 045E:0750 version 0110 usage 0001:0006 product "Wired Keyboard 600" bus USB
@@ -727,15 +728,15 @@ obins-anne-pro-2
   hid 04D9:A293 version 0100 usage 0001:0006 product "AnnePro2" bus USB
 
 p5general-activtor
-  hid 2B81:0101 version 0100 usage 0001:0005 product "P5General" bus USB
-  hid 2B81:0101 version 0100 usage FFF0:0040 product "P5General" bus USB
+  hid 2B81:0101 version 0001 usage 0001:0005 product "P5General" bus USB
+  hid 2B81:0101 version 0001 usage FFF0:0040 product "P5General" bus USB
   wgi "HID-compliant game controller" 2B81:0101 wired gamepad no buttons 14 axes 6 switches 1
   sdl "Activtor P5General" 2B81:0101 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   sdl "Activtor P5General" 2B81:0101 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: P5General (Vendor: 2b81 Product: 0101)
 
 phoenixrc-pxrc
-  hid 1781:0898 version 0100 usage 0001:0004 product "PXRC Flight Controller" bus USB
+  hid 1781:0898 version 0000 usage 0001:0004 product "PXRC Flight Controller" bus USB
   wgi "HID-compliant game controller" 1781:0898 wired gamepad no buttons 0 axes 8 switches 0
   sdl "PhoenixRC PXRC Flight Controller" 1781:0898 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: PXRC Flight Controller (Vendor: 1781 Product: 0898)
@@ -747,9 +748,9 @@ ps-classic
   chrome rawinput: Controller (Vendor: 054c Product: 0cda)
 
 ps-move
-  hid 054C:03D5 version 0100 usage 0001:0005 product "Motion Controller" bus USB
-  hid 054C:03D5 version 0100 usage FF02:0020 product "Motion Controller" bus USB
-  hid 054C:03D5 version 0100 usage FF03:0020 product "Motion Controller" bus USB
+  hid 054C:03D5 version 0460 usage 0001:0005 product "Motion Controller" bus USB
+  hid 054C:03D5 version 0460 usage FF02:0020 product "Motion Controller" bus USB
+  hid 054C:03D5 version 0460 usage FF03:0020 product "Motion Controller" bus USB
   wgi "HID-compliant game controller" 054C:03D5 wired gamepad no buttons 24 axes 4 switches 0
   sdl "Sony Computer Entertainment Motion Controller" 054C:03D5 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   sdl "Sony Computer Entertainment Motion Controller" 054C:03D5 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
@@ -763,13 +764,13 @@ ps3-alt-gamepad
   chrome rawinput: Gamepad (Vendor: 10c4 Product: 82c0)
 
 ps3-remote
-  hid 054C:0306 version 0100 usage 0001:0005 product "BD Remote Control" bus Bluetooth
+  hid 054C:0306 version 0000 usage 0001:0005 product "BD Remote Control" bus Bluetooth
   wgi "HID-compliant game controller" 054C:0306 wired gamepad no buttons 24 axes 0 switches 0
   sdl "Sony BD Remote Control" 054C:0306 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: BD Remote Control (Vendor: 054c Product: 0306)
 
 pulsar-xlite-wireless
-  hid 25A7:FA7C version 0100 usage 0001:0002 product "Pulsar Xlite Wireless" bus USB
+  hid 25A7:FA7C version 1332 usage 0001:0002 product "Pulsar Xlite Wireless" bus USB
 
 pxn-vd6
   hid 36E6:400F version 0100 usage FF00:0001 product "PXN VD6" bus USB
@@ -782,10 +783,10 @@ rapoo-m50-plus-silent
   hid 24AE:2015 version 0100 usage FF00:000E product "Rapoo M50 Plus Silent" bus USB
 
 raspberry-pi-400-keyboard
-  hid 04D9:0007 version 0100 usage 0001:0006 product "Raspberry Pi Internal Keyboard" bus USB
+  hid 04D9:0007 version 0161 usage 0001:0006 product "Raspberry Pi Internal Keyboard" bus USB
 
 razer-basilisk-v2
-  hid 1532:0085 version 0100 usage 0001:0002 product "Razer Basilisk V2" bus USB
+  hid 1532:0085 version 0200 usage 0001:0002 product "Razer Basilisk V2" bus USB
 
 razer-basilisk-v3-pro
   hid 1532:00AA version 0100 usage 0001:0002 product "Razer Basilisk V3 Pro" bus USB
@@ -852,53 +853,53 @@ razer-viper-v3-pro
   hid 1532:00C1 version 0101 usage 0001:0002 product "Razer Viper V3 Pro" bus USB
 
 razer-wolverine-v3-pro
-  hid 1532:0A3F version 0100 usage 000C:0001 product "Razer Wolverine V3 Pro" bus USB
-  hid 1532:0A3F version 0100 usage FF00:0001 product "Razer Wolverine V3 Pro" bus USB
+  hid 1532:0A3F version 0101 usage 000C:0001 product "Razer Wolverine V3 Pro" bus USB
+  hid 1532:0A3F version 0101 usage FF00:0001 product "Razer Wolverine V3 Pro" bus USB
 
 realforce-108us
-  hid 0853:0148 version 0100 usage 0001:0006 product "Topre REALFORCE 108 US" bus USB
+  hid 0853:0148 version 0001 usage 0001:0006 product "Topre REALFORCE 108 US" bus USB
 
 realforce-rgb
   hid 0853:013A version 0001 usage 0001:0006 product "BackLightKB" bus USB
 
 redragon-m690-pro
-  hid 258A:002E version 0100 usage 0001:0002 product "Redragon M690 PRO" bus USB
+  hid 258A:002E version 0119 usage 0001:0002 product "Redragon M690 PRO" bus USB
 
 retrolink-snes-0011
-  hid 0079:0011 version 0100 usage 0001:0004 product "Gamepad" bus USB
+  hid 0079:0011 version 0106 usage 0001:0004 product "Gamepad" bus USB
   wgi "HID-compliant game controller" 0079:0011 wired gamepad no buttons 10 axes 2 switches 0
   sdl "DragonRise Inc. Gamepad" 0079:0011 version 0000 bus USB driver 0x00 type 1 gamepad standard/standard connection unknown
   chrome rawinput: Gamepad (STANDARD GAMEPAD Vendor: 0079 Product: 0011)
 
 royuan-gamakay-lk67
-  hid 0461:4002 version 0100 usage 0001:0006 product "ROYUAN GamaKay LK67 Keyboard" bus USB
+  hid 0461:4002 version 0202 usage 0001:0006 product "ROYUAN GamaKay LK67 Keyboard" bus USB
 
 saitek-x52
-  hid 06A3:075C version 0100 usage 0001:0004 product "Saitek X52 Flight Control System" bus USB
+  hid 06A3:075C version 0110 usage 0001:0004 product "Saitek X52 Flight Control System" bus USB
   wgi "HID-compliant game controller" 06A3:075C wired gamepad no buttons 34 axes 9 switches 1
   sdl "Saitek X52 Flight Control System" 06A3:075C version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: Saitek X52 Flight Control System (Vendor: 06a3 Product: 075c)
 
 sega-astro-city-mini
-  hid 0CA3:0027 version 0100 usage 0001:0004 product "6B Controller" bus USB
+  hid 0CA3:0027 version 0207 usage 0001:0004 product "6B Controller" bus USB
   wgi "HID-compliant game controller" 0CA3:0027 wired gamepad no buttons 10 axes 5 switches 0
   sdl "Sega 6B Controller" 0CA3:0027 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: 6B Controller (Vendor: 0ca3 Product: 0027)
 
 sega-mega-drive-mini
-  hid 0CA3:0024 version 0100 usage 0001:0004 product "MEGA DRIVE mini GAMEPAD" bus USB
+  hid 0CA3:0024 version 0206 usage 0001:0004 product "MEGA DRIVE mini GAMEPAD" bus USB
   wgi "HID-compliant game controller" 0CA3:0024 wired gamepad no buttons 10 axes 5 switches 0
   sdl "SEGA CORP. MEGA DRIVE mini GAMEPAD" 0CA3:0024 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: MEGA DRIVE mini GAMEPAD (Vendor: 0ca3 Product: 0024)
 
 shanwan-gioteck-ps3
-  hid 25F0:C131 version 0100 usage 0001:0004 product "PS(R) Controller" bus USB
+  hid 25F0:C131 version 0200 usage 0001:0004 product "PS(R) Controller" bus USB
   wgi "HID-compliant game controller" 25F0:C131 wired gamepad no buttons 12 axes 4 switches 1
   sdl "ShanWan PS(R) Controller" 25F0:C131 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: PS(R) Controller (Vendor: 25f0 Product: c131)
 
 sidewinder-force-feedback-2
-  hid 045E:001B version 0100 usage 0001:0004 product "SideWinder Force Feedback 2 Joystick" bus USB
+  hid 045E:001B version 0A00 usage 0001:0004 product "SideWinder Force Feedback 2 Joystick" bus USB
   wgi "HID-compliant game controller" 045E:001B wired gamepad no buttons 8 axes 4 switches 1
   sdl "Microsoft SideWinder Force Feedback 2 Joystick" 045E:001B version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: SideWinder Force Feedback 2 Joystick (Vendor: 045e Product: 001b)
@@ -922,7 +923,7 @@ snes-nso-usb
   chrome rawinput: SNES Controller (Vendor: 057e Product: 2017)
 
 snk-neogeo-mini
-  hid 20BC:5500 version 0100 usage 0001:0005 product "Neo Geo Mini Pad" bus USB
+  hid 20BC:5500 version 0200 usage 0001:0005 product "Neo Geo Mini Pad" bus USB
   wgi "HID-compliant game controller" 20BC:5500 wired gamepad no buttons 15 axes 6 switches 1
   sdl "SNK Neo Geo Mini Pad" 20BC:5500 version 0000 bus USB driver 0x00 type 1 gamepad ps3/ps3 connection unknown
   chrome rawinput: Neo Geo Mini Pad (Vendor: 20bc Product: 5500)
@@ -959,7 +960,7 @@ steam-controller-composite
   usbip:sdl "Steam Controller" 28DE:1102 version 0100 bus USB driver h type 1 gamepad steam/steam connection wired
 
 steam-deck
-  hid 28DE:1205 version 0100 usage 0001:0005 product "Steam Deck" bus USB
+  hid 28DE:1205 version 0300 usage 0001:0005 product "Steam Deck" bus USB
   wgi "HID-compliant game controller" 28DE:1205 wired gamepad no buttons 21 axes 6 switches 1
   sdl "Valve Software Steam Deck" 28DE:1205 version 0000 bus USB driver 0x00 type 1 gamepad no connection unknown
   chrome rawinput: Steam Deck (Vendor: 28de Product: 1205)
@@ -1001,7 +1002,7 @@ switch-pro-usb
   chrome rawinput: Pro Controller (STANDARD GAMEPAD Vendor: 057e Product: 2009)
 
 switch2-pro-controller
-  hid 057E:2069 version 0100 usage 0001:0005 product "Pro Controller" bus USB
+  hid 057E:2069 version 0101 usage 0001:0005 product "Pro Controller" bus USB
   wgi "HID-compliant game controller" 057E:2069 wired gamepad no buttons 21 axes 4 switches 0
   sdl "Pro Controller" 057E:2069 version 0000 bus USB driver 0x00 type 1 gamepad no connection unknown
   chrome rawinput: Pro Controller (Vendor: 057e Product: 2069)
@@ -1017,7 +1018,7 @@ switch2-pro-controller-composite
   usbip:chrome rawinput: Unknown Gamepad (Vendor: 057e Product: 2069)
 
 taito-egret-ii-mini
-  hid 0AE4:0702 version 0100 usage 0001:0004 product "TAITO USB Control Pad" bus USB
+  hid 0AE4:0702 version 0001 usage 0001:0004 product "TAITO USB Control Pad" bus USB
   wgi "HID-compliant game controller" 0AE4:0702 wired gamepad no buttons 12 axes 2 switches 0
   sdl "TAITO USB Control Pad" 0AE4:0702 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: TAITO USB Control Pad (Vendor: 0ae4 Product: 0702)
@@ -1037,7 +1038,7 @@ thrustmaster-t-flight-hotas-one
   chrome rawinput: T.Flight Hotas One (Vendor: 044f Product: b68d)
 
 thrustmaster-t-rudder-pedals
-  hid 044F:B679 version 0100 usage 0001:0004 product "T-Rudder Pedals" bus USB
+  hid 044F:B679 version 0110 usage 0001:0004 product "T-Rudder Pedals" bus USB
   wgi "HID-compliant game controller" 044F:B679 wired gamepad no buttons 0 axes 3 switches 0
   sdl "Thrustmaster T-Rudder Pedals" 044F:B679 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: T-Rudder Pedals (Vendor: 044f Product: b679)
@@ -1049,7 +1050,7 @@ thrustmaster-t150
   chrome rawinput: T150 Racing Wheel (Vendor: 044f Product: b677)
 
 thrustmaster-t16000m
-  hid 044F:B10A version 0100 usage 0001:0004 product "T.16000M Joystick" bus USB
+  hid 044F:B10A version 0500 usage 0001:0004 product "T.16000M Joystick" bus USB
   wgi "HID-compliant game controller" 044F:B10A wired gamepad no buttons 16 axes 4 switches 1
   sdl "Thrustmaster T.16000M Joystick" 044F:B10A version 0000 bus USB driver 0x00 type 4 gamepad no connection unknown
   chrome rawinput: T.16000M Joystick (Vendor: 044f Product: b10a)
@@ -1087,8 +1088,8 @@ thrustmaster-t500rs
   chrome rawinput: Thrustmaster T500 RS (Vendor: 044f Product: b65e)
 
 thrustmaster-t80
-  hid 044F:B668 version 0100 usage 0001:0005 product "T80 Racing Wheel" bus USB
-  hid 044F:B668 version 0100 usage FFF0:0040 product "T80 Racing Wheel" bus USB
+  hid 044F:B668 version 0101 usage 0001:0005 product "T80 Racing Wheel" bus USB
+  hid 044F:B668 version 0101 usage FFF0:0040 product "T80 Racing Wheel" bus USB
   wgi "HID-compliant game controller" 044F:B668 wired gamepad no buttons 14 axes 6 switches 1
   sdl "Thrustmaster T80 Racing Wheel" 044F:B668 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   sdl "Thrustmaster T80 Racing Wheel" 044F:B668 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
@@ -1101,7 +1102,7 @@ thrustmaster-th8a-shifter
   chrome rawinput: Thrustmaster TH8A (Vendor: 044f Product: b660)
 
 thrustmaster-ts-pc-racer
-  hid 044F:B689 version 0100 usage 0001:0004 product "Thrustmaster TS-PC Racer" bus USB
+  hid 044F:B689 version 0700 usage 0001:0004 product "Thrustmaster TS-PC Racer" bus USB
   wgi "Thrustmaster TS-PC" 044F:B689 wired gamepad no buttons 13 axes 4 switches 1
   sdl "Thrustmaster TS-PC Racer" 044F:B689 version 0000 bus USB driver 0x00 type 0 gamepad no connection unknown
   chrome rawinput: Thrustmaster TS-PC Racer (Vendor: 044f Product: b689)
@@ -1341,8 +1342,8 @@ xbox-series-xs-bt
   chrome wgi: HID-compliant game controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)
 
 xiaomi-mi-wireless-mouse
-  hid 2717:003B version 0100 usage 0001:0002 product "MI Dongle MI Wireless Mouse" bus USB
-  hid 2717:003B version 0100 usage 000C:0001 product "MI Dongle MI Wireless Mouse" bus USB
+  hid 2717:003B version 0001 usage 0001:0002 product "MI Dongle MI Wireless Mouse" bus USB
+  hid 2717:003B version 0001 usage 000C:0001 product "MI Dongle MI Wireless Mouse" bus USB
 
 zowie-gaming-mouse
-  hid 1AF3:0001 version 0100 usage 0001:0002 product "ZOWIE Gaming mouse" bus USB
+  hid 1AF3:0001 version 0001 usage 0001:0002 product "ZOWIE Gaming mouse" bus USB

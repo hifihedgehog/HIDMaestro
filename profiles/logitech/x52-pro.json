@@ -8,6 +8,7 @@
   "manufacturerString": "Saitek",
   "type": "hotas",
   "connection": "usb",
+  "versionNumber": 48,
   "descriptor": null,
   "inputReportSize": null,
   "notes": "Uses Saitek VID 0x06A3 (now Logitech-owned). Non-Pro X52 uses PID 0x075C. X52 variant 2 uses PID 0x0255."

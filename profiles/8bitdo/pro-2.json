@@ -8,6 +8,7 @@
   "manufacturerString": "8BitDo",
   "type": "gamepad",
   "connection": "usb",
+  "versionNumber": 1,
   "descriptor": null,
   "inputReportSize": null,
   "notes": "PID 0x6003 is USB wired D-Input mode. Bluetooth D-Input: 0x6006. In XInput mode reports as Microsoft (VID 0x045E). In Switch mode reports as Nintendo Pro Controller (VID 0x057E:0x2009)."

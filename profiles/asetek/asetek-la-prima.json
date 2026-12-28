@@ -8,6 +8,7 @@
   "manufacturerString": "Asetek SimSports",
   "type": "wheel",
   "connection": "usb",
+  "versionNumber": 512,
   "descriptor": null,
   "inputReportSize": null,
   "notes": "PID-compliant. From universal-pidff hid-ids.h."

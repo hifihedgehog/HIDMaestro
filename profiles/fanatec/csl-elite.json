@@ -8,6 +8,7 @@
   "manufacturerString": "Endor AG",
   "type": "wheel",
   "connection": "usb",
+  "versionNumber": 1622,
   "descriptor": null,
   "inputReportSize": null,
   "notes": "133-byte descriptor reported by lsusb. Requires physical hardware dump. Linux driver hid-fanatecff injects PID FFB collection at runtime."

@@ -8,6 +8,7 @@
   "manufacturerString": "Voyetra Turtle Beach, Inc.",
   "type": "wheel",
   "connection": "usb",
+  "versionNumber": 376,
   "descriptor": null,
   "inputReportSize": null,
   "notes": "VID/PID confirmed from Linux USB database / kernel sources / SDL. Descriptor requires physical hardware capture."

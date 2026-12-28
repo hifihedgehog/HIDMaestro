@@ -8,6 +8,7 @@
   "manufacturerString": "Cammus",
   "type": "wheel",
   "connection": "usb",
+  "versionNumber": 512,
   "descriptor": null,
   "inputReportSize": null,
   "notes": "Same structure as C5."

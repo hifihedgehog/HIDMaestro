@@ -8,6 +8,7 @@
   "manufacturerString": "Thrustmaster",
   "type": "pedals",
   "connection": "usb",
+  "versionNumber": 272,
   "descriptor": null,
   "inputReportSize": null,
   "notes": null

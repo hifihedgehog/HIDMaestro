@@ -8,6 +8,7 @@
   "manufacturerString": "Thrustmaster",
   "type": "hotas",
   "connection": "usb",
+  "versionNumber": 256,
   "descriptor": null,
   "inputReportSize": null,
   "notes": null

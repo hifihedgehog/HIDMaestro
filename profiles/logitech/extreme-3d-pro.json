@@ -8,6 +8,7 @@
   "manufacturerString": "Logitech",
   "type": "joystick",
   "connection": "usb",
+  "versionNumber": 516,
   "descriptor": null,
   "inputReportSize": null,
   "notes": "Classic joystick. Twist axis for rudder, 12 buttons, hat switch, throttle slider."
