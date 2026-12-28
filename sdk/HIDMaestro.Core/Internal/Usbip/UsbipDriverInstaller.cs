@@ -98,8 +98,9 @@ internal static partial class UsbipDriverInstaller
             // finished for.
             string? list = VhciClient.InterfaceList();
             StampOwnerHardwareIdOnChange(list);
-            AttachHubFilterOnChange(list);
-            return true;
+            // The transport work it can wait for may have left no host
+            // controller.
+            if (!AttachHubFilterOnChange(list) || IsInstalled) return true;
         }
 
         // The wait below can be for another program's move, which ends only
@@ -771,6 +772,7 @@ internal static partial class UsbipDriverInstaller
         {
             return new(unfinished ? MoveEnd.Unfinished : MoveEnd.LeftAlone, "another program's attach or a hub restart did not end in time");
         }
+        Volatile.Write(ref s_moveGateAt, Stopwatch.GetTimestamp());
         MoveResult result;
         VhciClient.HandleLook look = VhciClient.HandleLook.Nothing;
         using (gate)

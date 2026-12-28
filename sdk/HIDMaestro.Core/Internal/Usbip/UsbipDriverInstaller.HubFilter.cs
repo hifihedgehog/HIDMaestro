@@ -81,6 +81,19 @@ internal static partial class UsbipDriverInstaller
     /// create found every hub of filtered for, or null.</summary>
     private static string? s_hubFilteredFor;
 
+    /// <summary>The interface list with which a create last waited the full
+    /// <see cref="HubFilterWaitMs"/>, or null. No create waits with it
+    /// again.</summary>
+    private static string? s_hubWaitedFor;
+
+    /// <summary>How long a create waits for the end of other transport work
+    /// while a root hub runs no filter, unscaled.</summary>
+    private const int HubFilterWaitMs = 30_000;
+
+    /// <summary>When the move that runs in this process took the hub restart
+    /// gate.</summary>
+    private static long s_moveGateAt;
+
     /// <summary>Has the next pass look at every hub again. The list is the
     /// same before and after a move off an older host controller, whose hub
     /// the passes left alone.</summary>
@@ -99,23 +112,68 @@ internal static partial class UsbipDriverInstaller
     /// list is the one a pass found every hub filtered for. A host
     /// controller added, reinstalled or removed changes the list, and the
     /// pass runs again. Under the transport lock taken with no wait
-    /// (<see cref="WithTransportLockNow"/>), as the owner stamp is: when
-    /// another program holds it, or this process's own removal runs, nothing
-    /// is written and a later create runs the pass. <paramref name="list"/>
-    /// is the create's one read of the interface list, which the owner stamp
-    /// shares.</summary>
-    private static void AttachHubFilterOnChange(string? list)
+    /// (<see cref="WithTransportLockNow"/>), as the owner stamp is: while
+    /// this process's own removal runs, nothing is written and a later create
+    /// runs the pass. <paramref name="list"/> is the create's one read of the
+    /// interface list, which the owner stamp shares.
+    ///
+    /// <para>When another program holds the lock and every root hub runs a
+    /// filter, a later create runs the pass as well. A hub without one can be
+    /// the hub of an install under way there: its host controller answers
+    /// before the filter is on, and a device attached in between keeps the
+    /// hub from the restart that loads it, so every speaker stream on that
+    /// hub came in 20 ms pairs until Windows started the hub again. The
+    /// create then waits up to <see cref="HubFilterWaitMs"/> for that work to
+    /// end, with its own handle to the host controller closed, and runs the
+    /// pass before it attaches. True when it waited.</para></summary>
+    private static bool AttachHubFilterOnChange(string? list)
     {
-        if (list != null && string.Equals(list, Volatile.Read(ref s_hubFilteredFor), StringComparison.Ordinal)) return;
+        if (list != null && string.Equals(list, Volatile.Read(ref s_hubFilteredFor), StringComparison.Ordinal)) return false;
         try
         {
-            WithTransportLockNow(() => RunHubFilterPass(list));
+            if (WithTransportLockNow(() => RunHubFilterPass(list)) || Uninstall.RemovalGate.RemovingHere
+                || string.Equals(list, Volatile.Read(ref s_hubWaitedFor), StringComparison.Ordinal) || HubsRunFilter()) return false;
         }
         catch (Exception ex)
         {
             DeviceOrchestrator.LogDiag($"UsbipDriverInstaller: root hub filter not checked: {ex.GetType().Name}: {ex.Message}");
+            return false;
         }
+        VhciClient.CloseHeld();
+        var sw = Stopwatch.StartNew();
+        string end = "ended";
+        try
+        {
+            if (!WithTransportLock(TimeoutScale.Apply(HubFilterWaitMs), () => RunHubFilterPass(VhciClient.InterfaceList())))
+            {
+                Volatile.Write(ref s_hubWaitedFor, list);
+                end = "still runs";
+            }
+        }
+        catch (Exception ex) { end = $"ended, and the root hub filter was not checked: {ex.GetType().Name}: {ex.Message}"; }
+        DeviceOrchestrator.LogDiag($"UsbipDriverInstaller: waited {sw.ElapsedMilliseconds} ms for other work on the USB/IP host controller, which {end}.");
+        return true;
     }
+
+    /// <summary>True when the root hub of every driven host controller is
+    /// started and runs a usbip filter. Reads alone, under no lock.</summary>
+    private static bool HubsRunFilter()
+    {
+        foreach (uint controller in DrivenHostControllerNodes())
+        {
+            if (CM_Get_Child(out uint hub, controller, 0) != CR_SUCCESS || !IsStarted(hub)) return false;
+            string[] stack = GetStackProperty(hub);
+            if (!Array.Exists(stack, IsOwnFilterDriver) && !Array.Exists(stack, IsVendorFilterDriver)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>How long the pass of a move waits for the PnP lock, scaled:
+    /// until 20 s after the move took the hub restart gate, and two seconds at
+    /// least. The programs that wait for the gate give up 30 s after they
+    /// began to.</summary>
+    private static int PnpWaitInMove() => (int)Math.Max(TimeoutScale.Apply(2_000),
+        TimeoutScale.Apply(20_000) - Stopwatch.GetElapsedTime(Volatile.Read(ref s_moveGateAt)).TotalMilliseconds);
 
     /// <summary>The pass inside the work of a host controller's install or
     /// of a move, which holds the transport lock: the new root hub carries
@@ -361,12 +419,13 @@ internal static partial class UsbipDriverInstaller
     ///
     /// <para>In a move the caller holds the gate already
     /// (<paramref name="gateHeld"/>), and the programs that wait for it
-    /// attach as soon as it opens. So this waits two seconds for the PnP
-    /// lock, and up to a minute for the restart's end.</para></summary>
+    /// attach as soon as it opens. So this waits for the PnP lock
+    /// (<see cref="PnpWaitInMove"/>), and up to a minute for the restart's
+    /// end.</para></summary>
     private static HubFilterState AttachHubFilter(uint controller, uint hub, bool gateHeld)
     {
         string id = hub != 0 ? DeviceIdOf(hub) : DeviceIdOf(controller) + @"\root hub";
-        using var pnp = DeviceManager.TryHoldPnpLock(gateHeld ? TimeoutScale.Apply(2_000) : 0, out _);
+        using var pnp = DeviceManager.TryHoldPnpLock(gateHeld ? PnpWaitInMove() : 0, out _);
         if (pnp == null) return HubFilterState.NotChecked;
 
         // The hub's restart on its own thread, in the steps of the host

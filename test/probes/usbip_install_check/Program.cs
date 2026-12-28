@@ -21,9 +21,11 @@
 //               install goes ahead from the SDK's own package, the planted
 //               uninstaller never runs, and the entry is left as it was.
 //   C. together Two programs create their first composite at the same
-//               moment on a clean machine. One installs, the other waits for
-//               it under the transport lock: one host controller, and both
-//               composites appear.
+//               moment on a clean machine, and a third the moment the host
+//               controller answers, before its root hub has the filter. One
+//               installs, the others wait for it: one host controller, all
+//               three composites appear, and the hub runs the filter with
+//               them attached.
 //   E. e2e      With A's install, S45's probe (usbip_e2e_check: HID input,
 //               output, feature, audio render and the microphone stream) and
 //               S65's (switch2_composite_check: a HID and WinUSB composite, its
@@ -907,8 +909,12 @@ internal static partial class Program
     const string DoneEvent = @"Global\HIDMaestroS73Done";
     const string ReadyEvent = @"Global\HIDMaestroS73Ready";
 
-    /// <summary>Two programs, each this binary with --create-composite, wait
-    /// on one event and create their first composite when it fires.</summary>
+    // The programs of Together.
+    const int Creators = 3;
+
+    /// <summary>Three programs, each this binary with --create-composite,
+    /// wait on one event. Two create their first composite when it fires, and
+    /// the last once the host controller answers.</summary>
     static void Together(string results)
     {
         var driver = Stopwatch.StartNew();
@@ -917,12 +923,12 @@ internal static partial class Program
             setup.LoadDefaultProfiles();
             setup.InstallDriver();
         }
-        Note(FormattableString.Invariant($"together: the driver install before the two programs took {driver.Elapsed.TotalSeconds:F1} s"));
+        Note(FormattableString.Invariant($"together: the driver install before the programs took {driver.Elapsed.TotalSeconds:F1} s"));
         using var go = new EventWaitHandle(false, EventResetMode.ManualReset, GoEvent);
         using var done = new EventWaitHandle(false, EventResetMode.ManualReset, DoneEvent);
         var children = new List<Process>();
         var ready = new List<EventWaitHandle>();
-        for (int i = 0; i < 2; i++)
+        for (int i = 0; i < Creators; i++)
         {
             ready.Add(new EventWaitHandle(false, EventResetMode.ManualReset, ReadyEvent + i));
             var psi = new ProcessStartInfo(Environment.ProcessPath!)
@@ -938,19 +944,19 @@ internal static partial class Program
             }
             children.Add(Process.Start(psi)!);
         }
-        // Both start the SDK and wait on the go event, and each says so
-        // just before it waits. The event releases them together once both
+        // They start the SDK and wait on the go event, and each says so
+        // just before it waits. The event releases them together once all
         // wait, or after the 5 s a fixed wait gave them before.
-        bool bothWaiting = WaitHandle.WaitAll(ready.ToArray(), 5000);
+        bool allWaiting = WaitHandle.WaitAll(ready.ToArray(), 5000);
         foreach (var r in ready) r.Dispose();
-        Note($"together: both programs waited on the go event before it was set: {bothWaiting}");
+        Note($"together: the programs waited on the go event before it was set: {allWaiting}");
         go.Set();
 
         var sw = Stopwatch.StartNew();
-        string[] answers = new string[2];
+        string[] answers = new string[Creators];
         while (sw.ElapsedMilliseconds < 600_000)
         {
-            for (int i = 0; i < 2; i++)
+            for (int i = 0; i < Creators; i++)
             {
                 string f = Path.Combine(results, $"child{i}.txt");
                 try { if (answers[i] == null && File.Exists(f)) answers[i] = File.ReadAllText(f).Trim(); } catch { }
@@ -958,18 +964,24 @@ internal static partial class Program
             if (answers.All(a => a != null)) break;
             Thread.Sleep(500);
         }
-        Record("together: both programs' first composite creates", answers.All(a => a?.StartsWith("created", StringComparison.Ordinal) == true),
+        Record("together: each program's first composite creates", answers.All(a => a?.StartsWith("created", StringComparison.Ordinal) == true),
                string.Join(" / ", answers.Select(a => a ?? "no answer")));
         int controllers = Pnp.WithHardwareId(UdeHardwareId);
         Record("together: the host controller was installed once: one host controller", controllers == 1, $"{controllers} host controller(s)");
         var paths = new List<string>();
         var wait = Stopwatch.StartNew();
-        while (paths.Count < 2 && wait.ElapsedMilliseconds < 30_000)
+        while (paths.Count < Creators && wait.ElapsedMilliseconds < 30_000)
         {
             paths = Hid.Paths(0x054C, 0x0CE6);
-            if (paths.Count < 2) Thread.Sleep(250);
+            if (paths.Count < Creators) Thread.Sleep(250);
         }
-        Record("together: both composites' HID interfaces appear", paths.Count == 2, $"{paths.Count} interface(s)");
+        Record("together: the composites' HID interfaces appear", paths.Count == Creators, $"{paths.Count} interface(s)");
+        // The last one's create came between the host controller's first
+        // answer and the filter.
+        var hubs = Pnp.RootHubs().Where(id => Pnp.Present(id) && Pnp.UpperFilters(id).Contains(OwnFilter, StringComparer.OrdinalIgnoreCase)).ToList();
+        Record($"together: the root hub runs {OwnFilter} with the composites attached",
+               hubs.Count == 1 && Pnp.Stack(hubs[0]).Contains(@"\Driver\" + OwnFilter, StringComparer.OrdinalIgnoreCase),
+               hubs.Count == 0 ? "no root hub lists it" : string.Join(", ", hubs.Select(h => $"{h}: stack {string.Join(" <- ", Pnp.Stack(h))}")));
         done.Set();
         foreach (var c in children)
         {
@@ -978,8 +990,9 @@ internal static partial class Program
         }
     }
 
-    /// <summary>One of the two programs: create a composite when the go
-    /// event fires, report, and keep it until the done event.</summary>
+    /// <summary>One of the programs: create a composite when the go event
+    /// fires, the last one once the host controller answers, report, and keep
+    /// it until the done event.</summary>
     static int CreateComposite(string key, string answer, string slot)
     {
         try
@@ -990,6 +1003,8 @@ internal static partial class Program
             using var done = EventWaitHandle.OpenExisting(DoneEvent);
             using (var ready = EventWaitHandle.OpenExisting(ReadyEvent + slot)) ready.Set();
             go.WaitOne(120_000);
+            var answers = Stopwatch.StartNew();
+            while (slot == "2" && !HMContext.IsUsbipBackendAvailable && answers.ElapsedMilliseconds < 120_000) Thread.Sleep(2);
             DiagLog.Note($"probe: {key} (pid {Environment.ProcessId}) released by the go event, creating");
             var create = Stopwatch.StartNew();
             HMController c;
@@ -1014,7 +1029,7 @@ internal static partial class Program
     }
 
     /// <summary>B, C and A in one sandbox. B plants usbip-win2's uninstall
-    /// entry, C's two programs install the host controller on that machine,
+    /// entry, C's programs install the host controller on that machine,
     /// B's checks read what the install did to the entry, the planted entry
     /// goes, and A's checks read the install and a composite this process
     /// creates over it. E follows in the same sandbox once this program has
@@ -1042,7 +1057,7 @@ internal static partial class Program
         var gone = Stopwatch.StartNew();
         while (Hid.Paths(0x054C, 0x0CE6).Count > 0 && gone.ElapsedMilliseconds < 30_000) Thread.Sleep(250);
         int left = Hid.Paths(0x054C, 0x0CE6).Count;
-        Record("together: both composites are gone once their programs dispose them", left == 0, $"{left} interface(s) left");
+        Record("together: the composites are gone once their programs dispose them", left == 0, $"{left} interface(s) left");
 
         part.Restart();
         using (var ctx = new HMContext())

@@ -651,11 +651,15 @@ internal static partial class UsbipDriverInstaller
     /// another program holds the lock or this process's own removal runs:
     /// the caller leaves the work to a later call. A removal that starts
     /// after the caller's claim waits for the lock or finds this done.</summary>
-    internal static bool WithTransportLockNow(Action write)
+    internal static bool WithTransportLockNow(Action write) => WithTransportLock(0, write);
+
+    /// <summary>The same after a wait of up to <paramref name="waitMs"/>
+    /// (already scaled) for the lock.</summary>
+    private static bool WithTransportLock(int waitMs, Action write)
     {
         using var m = new Mutex(false, AdminNamespace.Name(TransportMutexObject));
         bool held;
-        try { held = m.WaitOne(0); }
+        try { held = WindowThread.WaitOne(m, waitMs); }
         catch (AbandonedMutexException) { held = true; }
         if (!held) return false;
         try
