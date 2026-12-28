@@ -123,11 +123,18 @@ internal static partial class Program
             var device = c.UsbipHandle!.Device;
             var server = UsbipServer.Current!;
             var connection = typeof(UsbipEmulatedDevice).GetField("_connection", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(device) as UsbipServer.Connection;
+            // A device that is back at once can be gone for less time than a
+            // look takes. A connection that ended stays ended, and Windows
+            // notes when a device arrived, so both show it afterward.
+            long Arrival() => CM_Locate_DevNodeW(out uint dn, device.Descriptors.UsbInstanceId!, 0) == 0 ? PropertyTime(dn, LastArrivalKey) : 0;
+            long arrived = Arrival();
+            Check("Windows has the time it arrived", arrived > 0, $"{arrived}");
             var sw = Stopwatch.StartNew();
             connection!.Close();
-            Check("it leaves", Wait(() => !server.Serves(device), 5_000), $"{sw.ElapsedMilliseconds} ms");
-            Check("and is plugged in again", Wait(() => server.Serves(device) && VhciClient.FindLocation("127.0.0.1", server.Port, device.BusId) > 0, 20_000), $"{sw.ElapsedMilliseconds} ms, ports {PortList()}");
-            Check("Windows has it again", Wait(() => Path() != null, 10_000), $"{sw.ElapsedMilliseconds} ms");
+            Check("it leaves", Wait(() => connection.Served == null, 30_000), $"{sw.ElapsedMilliseconds} ms");
+            Check("and is plugged in again", Wait(() => connection.Served == null && server.Serves(device) && VhciClient.FindLocation("127.0.0.1", server.Port, device.BusId) > 0, 30_000), $"{sw.ElapsedMilliseconds} ms, ports {PortList()}");
+            long since = 0;
+            Check("Windows has it again, as a new arrival", Wait(() => (since = Arrival()) > arrived && Path() != null, 30_000), $"{sw.ElapsedMilliseconds} ms, arrived {(since - arrived) / 10_000} ms after the arrival before");
         }
         after = VhciClient.GetImportedDevices();
         Check("the ports are as before", after.Count == before.Count, $"after: {PortList()}");

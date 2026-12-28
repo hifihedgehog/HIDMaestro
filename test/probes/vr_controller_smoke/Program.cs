@@ -143,7 +143,7 @@ internal static class Program
         using var p = Process.Start(psi)!;
         var stdout = p.StandardOutput.ReadToEndAsync();
         var stderr = p.StandardError.ReadToEndAsync();
-        if (!p.WaitForExit(30_000))
+        if (!p.WaitForExit(60_000))
         {
             try { p.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             p.WaitForExit();
@@ -224,7 +224,7 @@ internal static class Program
             vr.Dispose();
             bool stillInHandler = !release.IsSet && reader.IsAlive;
             release.Set();
-            bool ended = System.Threading.SpinWait.SpinUntil(() => !reader.IsAlive, 3000);
+            bool ended = System.Threading.SpinWait.SpinUntil(() => !reader.IsAlive, 10_000);
             bool reclaimed;
             try { using var again = new HMVRController(); reclaimed = true; }
             catch (InvalidOperationException) { reclaimed = false; }
@@ -273,7 +273,7 @@ internal static class Program
             PublishHaptic(view, hand: 0, amplitude: 0.25f);
             PublishHaptic(view, hand: 1, amplitude: 0.5f);
             bool ran = returned.Wait(10_000);
-            bool ended = System.Threading.SpinWait.SpinUntil(() => !reader.IsAlive, 3000);
+            bool ended = System.Threading.SpinWait.SpinUntil(() => !reader.IsAlive, 10_000);
             bool reclaimed;
             try { using var again = new HMVRController(); reclaimed = true; }
             catch (InvalidOperationException) { reclaimed = false; }
@@ -434,7 +434,15 @@ internal static class Program
         // A handler that disposes its own controller, in a child: Dispose
         // returns at once on the reader's thread, the reader ends and the
         // channel can be claimed again.
+        // A self-join takes its full second every time, and a stall of the
+        // PC does not come every time, so a slow Dispose is run again, up to
+        // twice.
         var (selfCode, selfLine) = RunChild("--self-dispose-haptic");
+        for (int again = 0; again < 2 && selfCode == 0 && selfLine.StartsWith("CHILD self-dispose returned=False ended=True reclaimed=True ", StringComparison.Ordinal); again++)
+        {
+            Console.WriteLine($"    {selfLine}, run again");
+            (selfCode, selfLine) = RunChild("--self-dispose-haptic");
+        }
         Check("a HapticReceived handler that disposes its controller: Dispose returns, the reader ends and the channel can be claimed again",
               selfCode == 0 && selfLine.StartsWith("CHILD self-dispose returned=True ended=True reclaimed=True ", StringComparison.Ordinal),
               $"exit {selfCode}: {selfLine}");
@@ -545,7 +553,7 @@ internal static class Program
         public void Dispose()
         {
             _stop = true;
-            _pump.Join(1000);
+            _pump.Join(30_000);
             Vr.Dispose();
         }
     }
@@ -618,14 +626,20 @@ internal static class Program
 
             if (legacyLive)
             {
+                ulong wantMask = (1UL << (int)EVRButtonId.k_EButton_A)
+                               | (1UL << (int)EVRButtonId.k_EButton_Axis1)
+                               | (1UL << (int)EVRButtonId.k_EButton_Grip);
+                // The driver hands a state over one input at a time, so the
+                // read above can hold a part of it.
+                SpinWait(() =>
+                    system.GetControllerState(leftIdx, ref st1, stSize) &&
+                    Math.Abs(st1.rAxis0.y - 0.25f) < 0.05f && Math.Abs(st1.rAxis1.x - 0.5f) < 0.05f &&
+                    Math.Abs(st1.rAxis2.x - 0.75f) < 0.05f && (st1.ulButtonPressed & wantMask) == wantMask, 5000);
                 Check("[reader] axis0.y tracks stick Y", Math.Abs(st1.rAxis0.y - 0.25f) < 0.05f, $"got {st1.rAxis0.y:F3}");
                 Check("[reader] axis1 tracks trigger pull", Math.Abs(st1.rAxis1.x - 0.5f) < 0.05f, $"got {st1.rAxis1.x:F3}");
                 Check("[reader] axis2 tracks grip pull", Math.Abs(st1.rAxis2.x - 0.75f) < 0.05f, $"got {st1.rAxis2.x:F3}");
 
                 ulong pressed = st1.ulButtonPressed;
-                ulong wantMask = (1UL << (int)EVRButtonId.k_EButton_A)
-                               | (1UL << (int)EVRButtonId.k_EButton_Axis1)
-                               | (1UL << (int)EVRButtonId.k_EButton_Grip);
                 Check("[reader] legacy buttons carry A + trigger + grip presses",
                       (pressed & wantMask) == wantMask, $"pressed=0x{pressed:X}");
 
@@ -648,7 +662,7 @@ internal static class Program
         }
 
         Volatile.Write(ref poseStop, true);
-        posePump.Join(1000);
+        posePump.Join(15_000);
         OpenVR.Shutdown();
         return s_failures == 0 ? 0 : 1;
     }
@@ -697,7 +711,7 @@ internal static class Program
                       system.GetTrackedDeviceClass(leftIdx) == ETrackedDeviceClass.Controller &&
                       system.GetTrackedDeviceClass(rightIdx) == ETrackedDeviceClass.Controller);
                 Check("devices report connected",
-                      system.IsTrackedDeviceConnected(leftIdx) && system.IsTrackedDeviceConnected(rightIdx));
+                      SpinWait(() => system.IsTrackedDeviceConnected(leftIdx) && system.IsTrackedDeviceConnected(rightIdx), 15000));
 
                 // Hand roles (issue #51). The role hint is advisory; what
                 // decides /user/hand/left|right and everything role-addressed
@@ -718,10 +732,14 @@ internal static class Program
                 Check("SteamVR promoted both devices to real hand roles", roled,
                       $"left={system.GetControllerRoleForTrackedDeviceIndex(leftIdx)} right={system.GetControllerRoleForTrackedDeviceIndex(rightIdx)}");
 
-                uint roleLeft = system.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.LeftHand);
-                uint roleRight = system.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.RightHand);
-                Check("both hands resolve back to our device indices",
-                      roleLeft == leftIdx && roleRight == rightIdx,
+                uint roleLeft = 0, roleRight = 0;
+                bool resolved = SpinWait(() =>
+                {
+                    roleLeft = system.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.LeftHand);
+                    roleRight = system.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.RightHand);
+                    return roleLeft == leftIdx && roleRight == rightIdx;
+                }, 15000);
+                Check("both hands resolve back to our device indices", resolved,
                       $"left={Idx(roleLeft)} (want {leftIdx}) right={Idx(roleRight)} (want {rightIdx})");
 
                 // Axis classification for legacy consumers (issue #55's

@@ -56,11 +56,13 @@ internal static partial class Program
 
         // One of Windows' own tasks, with the times this PC has for it.
         var (b, e) = UsbipStartupTask.LastRunOf(@"Microsoft\Windows\.NET Framework\.NET Framework NGEN v4.0.30319 64");
-        Check("a task of this PC has its last run in the registry", b != null && e != null && e >= b && b < DateTime.UtcNow, $"{b:o} to {e:o}");
+        // A task that runs now began after its last run ended.
+        bool Past(DateTime? t) => t > new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc) && t < DateTime.UtcNow;
+        Check("a task of this PC has its last run in the registry", Past(b) && Past(e), $"{b:o} to {e:o}");
         Check("a task that is not there has none", UsbipStartupTask.LastRunOf("HIDMaestro has no such task") == (null, null));
 
         var sw = Stopwatch.StartNew();
         UsbipStartupTask.WaitOnce();
-        Check("on this PC the first attach does not wait", sw.ElapsedMilliseconds < 500 || Environment.TickCount64 < UsbipStartupTask.SettledAfterMs + 1000, $"{sw.ElapsedMilliseconds} ms");
+        Check("on this PC the first attach does not wait", sw.ElapsedMilliseconds < UsbipStartupTask.SettledAfterMs || Environment.TickCount64 < 2 * UsbipStartupTask.SettledAfterMs, $"{sw.ElapsedMilliseconds} ms");
     }
 }

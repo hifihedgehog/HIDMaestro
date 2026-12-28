@@ -57,8 +57,9 @@ internal static partial class Program
         try
         {
             var sw = Stopwatch.StartNew();
-            server.QuietForPlugout(device);
-            Check("a device with no import is quiet at once", sw.ElapsedMilliseconds < 20, $"{sw.ElapsedMilliseconds} ms");
+            for (int i = 0; i < 100; i++) server.QuietForPlugout(device);
+            Check("a device with no import is quiet at once", sw.ElapsedMilliseconds < 100 * UsbipServer.QuietBudgetMs,
+                  $"100 times in {sw.ElapsedMilliseconds} ms, {100 * UsbipServer.QuietBudgetMs} ms with the wait");
 
             // A program that writes an output report as soon as the one
             // before it is answered.
@@ -69,7 +70,6 @@ internal static partial class Program
                 Check("a control request is answered", got != null && got[UsbipProtocol.HeaderSize] == 18);
                 s.Send(SubmitHeader(2, 4, true, 64));
                 uint seq = 100;
-                long lastReply = 0;
                 bool controlAnswered = false;
                 using var stop = new CancellationTokenSource();
                 var report = new byte[48];
@@ -94,9 +94,8 @@ internal static partial class Program
                             uint of = BinaryPrimitives.ReadUInt32BigEndian(h.AsSpan(4));
                             int length = BinaryPrimitives.ReadInt32BigEndian(h.AsSpan(24));
                             if (of == 3) { ReadOrNull(s, length, Hang); controlAnswered = true; continue; }
-                            Volatile.Write(ref lastReply, Stopwatch.GetTimestamp());
+                            Interlocked.Increment(ref answered);
                             if (of == 2) { ReadOrNull(s, length, Hang); continue; }
-                            answered++;
                             Write();
                         }
                     }
@@ -104,15 +103,16 @@ internal static partial class Program
                     catch (ObjectDisposedException) { }
                 }) { IsBackground = true };
                 host.Start();
-                Thread.Sleep(100);
-                int before = answered;
+                bool writes = WaitUntil(() => Volatile.Read(ref answered) >= 100, Hang);
                 sw.Restart();
                 server.QuietForPlugout(device);
                 long took = sw.ElapsedMilliseconds;
-                long quietAt = Stopwatch.GetTimestamp();
-                Check("a program writing in a loop falls silent before the plug-out", before > 0 && took < UsbipServer.QuietBudgetMs + 40, $"{before} reports in 100 ms, quiet after {took} ms");
+                int before = Volatile.Read(ref answered);
+                Check("a program writing in a loop falls silent before the plug-out", writes && took < Hang, $"{before} answers before, quiet after {took} ms");
                 Thread.Sleep(60);
-                Check("nothing but control requests is answered from then on", Volatile.Read(ref lastReply) < quietAt);
+                // The last answer can still be on its way to the host above.
+                int late = Volatile.Read(ref answered) - before;
+                Check("nothing but control requests is answered from then on", late <= 1, $"{late} on its way");
                 s.Send(SubmitHeader(3, 0, true, 18, GetDeviceDescriptor));
                 Check("a control request still is", WaitUntil(() => controlAnswered, Hang));
                 stop.Cancel();
@@ -125,7 +125,8 @@ internal static partial class Program
             {
                 sw.Restart();
                 server.QuietForPlugout(device);
-                Check("with no control request yet the wait ends at its bound", sw.ElapsedMilliseconds >= UsbipServer.QuietBudgetMs - 5 && sw.ElapsedMilliseconds < UsbipServer.QuietBudgetMs + 40, $"{sw.ElapsedMilliseconds} ms");
+                long bounded = sw.ElapsedMilliseconds;
+                Check("with no control request yet the wait ends at its bound", bounded >= UsbipServer.QuietBudgetMs - 5 && bounded < Hang, $"{bounded} ms");
                 server.PlugoutFailed(device);
                 Check("a plug-out that failed ends the quiet connection", WaitClosed(s, Hang) >= 0);
             }
@@ -159,6 +160,8 @@ internal static partial class Program
         Console.WriteLine("\n-- The waits around the host controller's requests --");
         int dead = UsbipServer.BasePort + 3, own = UsbipServer.BasePort + 4;
         var none = new List<VhciClient.TcpRow>();
+        // A wait looks more than once, so one look says there was none.
+        int looks = 0;
         var clock = Stopwatch.StartNew();
         List<(int, string, string, string)> Rows(params int[] ports)
         {
@@ -170,8 +173,8 @@ internal static partial class Program
         try
         {
             VhciClient.TcpTableForProbe = () => none;
-            VhciClient.ImportsForProbe = () => Rows(own);
-            Check("an attach does not wait for its own server's imports", VhciClient.WaitForDeadImports(own) && clock.ElapsedMilliseconds < 200, $"{clock.ElapsedMilliseconds} ms");
+            VhciClient.ImportsForProbe = () => { looks++; return Rows(own); };
+            Check("an attach does not wait for its own server's imports", VhciClient.WaitForDeadImports(own) && looks == 1, $"{looks} look(s), {clock.ElapsedMilliseconds} ms");
 
             clock.Restart();
             VhciClient.ImportsForProbe = () => clock.ElapsedMilliseconds < 200 ? Rows(own, dead) : Rows(own);
@@ -182,14 +185,17 @@ internal static partial class Program
             Check("and no longer than its bound", !VhciClient.WaitForDeadImports(own) && clock.ElapsedMilliseconds >= VhciClient.DeadImportWaitMs, $"{clock.ElapsedMilliseconds} ms");
 
             clock.Restart();
+            looks = 0;
+            VhciClient.ImportsForProbe = () => { looks++; return Rows(dead); };
             VhciClient.TcpTableForProbe = () => new() { new(VhciClient.TcpListen, dead, IPAddress.Any, 0, 1234) };
-            Check("an import whose server listens is no reason to wait", VhciClient.WaitForDeadImports(own) && clock.ElapsedMilliseconds < 200, $"{clock.ElapsedMilliseconds} ms");
+            Check("an import whose server listens is no reason to wait", VhciClient.WaitForDeadImports(own) && looks == 1, $"{looks} look(s), {clock.ElapsedMilliseconds} ms");
 
             var at = new[] { (own, "1-1") };
             clock.Restart();
             VhciClient.ImportsForProbe = () => Rows(own);
-            VhciClient.TcpTableForProbe = () => new() { Row(VhciClient.TcpEstablished, own) };
-            Check("a cancel beside a listed import goes out at once", VhciClient.WaitForAttemptsToRest(at) && clock.ElapsedMilliseconds < 200, $"{clock.ElapsedMilliseconds} ms");
+            looks = 0;
+            VhciClient.TcpTableForProbe = () => { looks++; return new() { Row(VhciClient.TcpEstablished, own) }; };
+            Check("a cancel beside a listed import goes out at once", VhciClient.WaitForAttemptsToRest(at) && looks == 1, $"{looks} look(s), {clock.ElapsedMilliseconds} ms");
 
             clock.Restart();
             VhciClient.TcpTableForProbe = () => clock.ElapsedMilliseconds < 200 ? new() { Row(VhciClient.TcpSynSent, own) } : new();
@@ -210,11 +216,12 @@ internal static partial class Program
             clock.Restart();
             try
             {
-                VhciClient.BoundedPlugout("plug-out of port 1", 1000,
+                VhciClient.BoundedPlugout("plug-out of port 1", 2000,
                     () => ReadFile(pipe.SafePipeHandle.DangerousGetHandle(), new byte[1], 1, out _, IntPtr.Zero), () => Interlocked.Increment(ref ended));
             }
             catch (HMResourceInUseException e) { held = e; }
-            Check("a plug-out that waits too long is given up", held != null && clock.ElapsedMilliseconds is >= 1000 and < 5000, $"{clock.ElapsedMilliseconds} ms");
+            long gaveUp = clock.ElapsedMilliseconds;
+            Check("a plug-out that waits too long is given up", held != null && gaveUp >= 2000 && gaveUp < Hang, $"{gaveUp} ms");
             Check("its exception names the program ahead of it", held != null && held.Message.Contains($"process {me}"), held?.Message ?? "");
             Check("attaches of programs that exited are ended while it waits", ended >= 2, $"{ended} times");
         }

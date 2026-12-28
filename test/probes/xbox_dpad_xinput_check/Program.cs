@@ -118,9 +118,10 @@ internal sealed class Program
             // Companion publishes via shared memory + IOCTL completion. A
             // few poll iterations covers the kernel-side propagation; the
             // SDK already wrote shared memory before SubmitState returned.
+            // The bound is seconds, so a busy PC does not reach it.
             ushort observed = 0;
             bool match = false;
-            for (int i = 0; i < 20; i++)
+            for (var wait = Stopwatch.StartNew(); wait.ElapsedMilliseconds < 10_000;)
             {
                 Thread.Sleep(10);
                 if (XInputGetState((uint)slot, out var xs) != ERROR_SUCCESS) continue;

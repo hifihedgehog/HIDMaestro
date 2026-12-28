@@ -107,6 +107,14 @@ internal static partial class Program
         return Encoding.Unicode.GetString(buf, 0, (int)size).Split('\0', StringSplitOptions.RemoveEmptyEntries);
     }
 
+    /// <summary>A FILETIME property of the device, 0 when it has none.</summary>
+    static long PropertyTime(uint dn, DevPropKey key)
+    {
+        var buf = new byte[8];
+        uint size = 8;
+        return CM_Get_DevNode_PropertyW(dn, ref key, out _, buf, ref size, 0) == 0 && size == 8 ? BitConverter.ToInt64(buf) : 0;
+    }
+
     static string[] UpperFilters(uint dn)
     {
         const uint CM_DRP_UPPERFILTERS = 0x00000012; // cfgmgr32.h
@@ -124,6 +132,7 @@ internal static partial class Program
     // devpkey.h
     static readonly DevPropKey ParentKey = new() { fmtid = new Guid("4340a6c5-93fa-4706-972c-7b648008a5a7"), pid = 8 };
     static readonly DevPropKey HardwareIdsKey = new() { fmtid = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), pid = 3 };
+    static readonly DevPropKey LastArrivalKey = new() { fmtid = new Guid("83da6326-97a6-4088-9453-a1923f573b29"), pid = 102 };
     static readonly DevPropKey StackKey = new() { fmtid = new Guid("540b947e-8b40-45bc-a8a2-6a0b894cbda2"), pid = 14 };
 
     // CM_Locate_DevNodeW and CM_Get_DevNode_Registry_PropertyW are declared

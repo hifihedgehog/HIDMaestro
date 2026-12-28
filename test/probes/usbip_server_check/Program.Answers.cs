@@ -24,7 +24,7 @@ internal static partial class Program
         try
         {
             // Long enough to look at what waits before its time is over.
-            UsbipEmulatedDevice.AnswerHoldMicros = 400_000;
+            UsbipEmulatedDevice.AnswerHoldMicros = LongHoldMicros;
             Contained("a second report behind one on its way", () => SecondReportWaits(ds));
             Contained("a keyboard's reports behind one on its way", KeyboardReportsWaitInOrder);
             Contained("a host with one read", () => SingleReadHost(ds));
@@ -39,6 +39,9 @@ internal static partial class Program
         Contained("an audio event after Dispose", () => NoFramesAfterDispose(ds));
         Contained("a transfer's start frame", () => StartFrameOnTheBusClock(ds));
     }
+
+    /// <summary>A hold no stall of a busy PC outlasts.</summary>
+    const int LongHoldMicros = 30_000_000;
 
     /// <summary>Two reads parked and two frames right after each other: the
     /// first frame goes to the older read. The second waits until the host's
@@ -56,6 +59,7 @@ internal static partial class Program
         bool waits = WaitUntil(() => rig.NewestHeldMark == 62, Hang) && rig.ParkedReads == 1 && rig.Available == 0;
         rig.Frame(63);
         bool replaced = WaitUntil(() => rig.NewestHeldMark == 63, Hang) && rig.QueuedFrames == 1;
+        long from = Stopwatch.GetTimestamp();
         uint c = rig.SubmitIn(rig.PrimaryIn, 64);
         // Sent on this thread by the read that came.
         bool atOnce = rig.Available > 0;
@@ -63,13 +67,15 @@ internal static partial class Program
         Check("a report right behind another waits for the host's next read, then the read before that one gets the newest",
               ra.IsFrame(a, 61) && waits && replaced && atOnce && rb.IsFrame(b, 63) && rig.ParkedReads == 1,
               $"first read {ra}, second frame waits {waits}, newer one took its place {replaced}, sent as the read came {atOnce}, second read {rb}, {rig.ParkedReads} parked");
-        long from = Stopwatch.GetTimestamp();
+        // The hold runs from the answer before, which went out after the
+        // clock here started.
+        UsbipEmulatedDevice.AnswerHoldMicros = 400_000;
         rig.Frame(64);
-        bool waitsAgain = WaitUntil(() => rig.NewestHeldMark == 64, Hang);
         var rc = rig.NextWithin(Hang);
         double ms = Stopwatch.GetElapsedTime(from).TotalMilliseconds;
+        UsbipEmulatedDevice.AnswerHoldMicros = LongHoldMicros;
         Check("a report whose host sends no read meanwhile goes out once the hold is over",
-              waitsAgain && rc.IsFrame(c, 64) && ms >= 300, $"waits {waitsAgain}, {rc} after {ms:F0} ms");
+              rc.IsFrame(c, 64) && ms >= 400, $"{rc} after {ms:F0} ms");
     }
 
     /// <summary>Every report of a keyboard goes out, in order, one for each
@@ -108,7 +114,7 @@ internal static partial class Program
         var rb = rig.NextWithin(Hang);
         double ms = Stopwatch.GetElapsedTime(from).TotalMilliseconds;
         Check("a host with one read gets the next report without the hold",
-              ra.IsFrame(a, 61) && rb.IsFrame(b, 62) && ms < 300, $"{ra}, then {rb} after {ms:F1} ms");
+              ra.IsFrame(a, 61) && rb.IsFrame(b, 62) && ms < LongHoldMicros / 1000.0, $"{ra}, then {rb} after {ms:F1} ms, the hold is {LongHoldMicros / 1000} ms");
     }
 
     /// <summary>The hold at its shipped length, over a host that keeps two

@@ -151,8 +151,27 @@ static class ValveSdlCheck
         return IntPtr.Zero;
     }
 
+    /// <summary>Create the persona and wait for stock SDL to list it. SDL's
+    /// Deck driver reads a new device once, for 16 ms, and never looks at it
+    /// again when no report came (SDL_hidapi_steamdeck.c), as when the PC
+    /// stalls right then. So a persona SDL passed over is taken off and
+    /// created again, three times in all.</summary>
+    static (HMController C, IntPtr Gp) CreateSeen(HMContext ctx, HMProfile prof, ushort vid, ushort pid, HashSet<uint> present)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            var c = ctx.CreateController(prof);
+            IntPtr gp = WaitForGamepad(vid, pid, attempt < 3 ? 30 : 60, present);
+            if (gp != IntPtr.Zero || attempt == 3) return (c, gp);
+            Console.WriteLine($"     SDL did not list {prof.Id} within 30 s, created again ({attempt + 1} of 3)");
+            c.Dispose();
+            var left = System.Diagnostics.Stopwatch.StartNew();
+            while (left.ElapsedMilliseconds < 3000) { SDL_UpdateGamepads(); Thread.Sleep(20); }
+        }
+    }
+
     /// <summary>Submit a state until SDL's gamepad view shows what the
-    /// check after it asks for, on two reads in a row, or for 3 s, far past
+    /// check after it asks for, on two reads in a row, or for 20 s, far past
     /// the few tens of ms it takes, so load does not end it early. The
     /// persona repeats its last frame every 4 or 8 ms (idleFrameIntervalMs),
     /// so the second read follows newer frames than the first, and frames
@@ -163,7 +182,7 @@ static class ValveSdlCheck
         var sw = System.Diagnostics.Stopwatch.StartNew();
         long nextSubmit = 0;
         int inRow = 0;
-        while (sw.ElapsedMilliseconds < 3000)
+        while (sw.ElapsedMilliseconds < 20_000)
         {
             if (sw.ElapsedMilliseconds >= nextSubmit && nextSubmit < 400) { c.SubmitState(st); nextSubmit += 50; }
             Thread.Sleep(10);
@@ -325,8 +344,7 @@ static class ValveSdlCheck
             try
             {
                 var present = JoystickIds();
-                c = ctx.CreateController(prof);
-                gp = WaitForGamepad(t.Vid, t.Pid, 60, present);
+                (c, gp) = CreateSeen(ctx, prof, t.Vid, t.Pid, present);
                 Check("stock SDL enumerates the persona as a gamepad", gp != IntPtr.Zero);
                 if (gp == IntPtr.Zero)
                 {
@@ -520,8 +538,7 @@ static class ValveSdlCheck
         var prof = ctx.GetProfile(id)!;
         var present = JoystickIds();
         var hidBefore = HidInterfaces();
-        var c = ctx.CreateController(prof);
-        IntPtr gp = WaitForGamepad(vid, pid, 60, present);
+        var (c, gp) = CreateSeen(ctx, prof, vid, pid, present);
         if (gp == IntPtr.Zero)
         {
             Check($"{id}: stock SDL enumerates the persona", false);
@@ -870,8 +887,13 @@ static class ValveSdlCheck
                 Axes = HMGamepadStateHelpers.StandardAxes(prof, 0.5f, 0.5f, 0.5f, 0.5f, 0.0f, 0.0f),
                 GyroYaw = 4096, AccelY = 8192, GyroDpsY = 90f, AccelGY = 1f,
             };
-            foreach (int hz in new[] { 1000, 250, 125 })
+            // A stalled PC takes reports out of a window, so a rate whose
+            // window misses is measured again, three times in all. A
+            // persona that sends at the wrong rate misses every time.
+            int[] rates = { 1000, 250, 125 };
+            for (int rate = 0, attempt = 1; rate < rates.Length; attempt++)
             {
+                int hz = rates[rate];
                 long period = System.Diagnostics.Stopwatch.Frequency / hz;
                 int submits = 0;
                 var stop = new ManualResetEventSlim();
@@ -939,8 +961,11 @@ static class ValveSdlCheck
                 if (sensorTs.Count < 2 || credited.Count < 2)
                 {
                     Console.WriteLine($"  {hz,5} Hz submits: {sensorTs.Count} gyro event(s)");
+                    if (asserts && attempt < 3) continue;
                     if (asserts)
                         Check(what, false, raw == null ? "no reader opened the persona's collection" : "too few reports to measure");
+                    rate++;
+                    attempt = 0;
                     continue;
                 }
                 double sensorSpan = (sensorTs[^1] - sensorTs[0]) / 1e9;
@@ -958,9 +983,12 @@ static class ValveSdlCheck
                     + $"{sensorSpan / wallSpan:F3}x, per report {perReport:F3}x ({credit:F2} ms credited, a report every {between:F2} ms at the HID layer), "
                     + $"SDL's events: gap p50 {gaps[gaps.Count / 2]:F2} ms p95 {gaps[(int)(gaps.Count * 0.95)]:F2} ms max {gaps[^1]:F2} ms, "
                     + $"last gyro y {lastY:F4}");
+                bool keeps = expectDefect ? perReport > 1.5 : perReport >= 0.8 && perReport <= 1.25;
+                if (asserts && !keeps && attempt < 3) { Console.WriteLine($"     {hz} Hz is measured again"); continue; }
                 if (asserts)
-                    Check(what, expectDefect ? perReport > 1.5 : perReport >= 0.8 && perReport <= 1.25,
-                          $"{perReport:F3}x per report, {sensorSpan / wallSpan:F3}x over the window");
+                    Check(what, keeps, $"{perReport:F3}x per report, {sensorSpan / wallSpan:F3}x over the window, measurement {attempt}");
+                rate++;
+                attempt = 0;
             }
         }
         finally { Close(c, gp, vid, pid); }

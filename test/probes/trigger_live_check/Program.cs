@@ -174,7 +174,7 @@ internal sealed class Program
     /// <summary>How long a submitted state may take to show on the wire. It
     /// normally shows within one read, so only a state that never arrives
     /// runs this out.</summary>
-    const int StateDeadlineMs = 3000;
+    const int StateDeadlineMs = 10_000;
 
     /// <summary>The field's value once a read shows one <paramref name="ok"/>
     /// accepts, or the last value read when none does within

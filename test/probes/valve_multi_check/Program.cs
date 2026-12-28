@@ -107,6 +107,23 @@ static class ValveMultiCheck
         }
     }
 
+    /// <summary>Create the persona and wait for stock SDL to list it. SDL's
+    /// Deck driver reads a new device once, for 16 ms, and never looks at it
+    /// again when no report came (SDL_hidapi_steamdeck.c), as when the PC
+    /// stalls right then. So a persona SDL passed over is taken off and
+    /// created again, three times in all.</summary>
+    static HMController CreateSeen(HMContext ctx, HMProfile prof, int count)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            var c = ctx.CreateController(prof);
+            if (PollPads(p => p.Count >= count, attempt < 3 ? 30_000 : 60_000).Count >= count || attempt == 3) return c;
+            Console.WriteLine($"     SDL did not list {prof.Id} within 30 s, created again ({attempt + 1} of 3)");
+            c.Dispose();
+            PollPads(_ => false, 3_000);
+        }
+    }
+
     static int Main()
     {
         string? dll = FindStockSdl();
@@ -145,12 +162,9 @@ static class ValveMultiCheck
             {
                 var prof = ctx.GetProfile(id);
                 if (prof == null) { Check($"{id} in catalog", false); continue; }
-                live.Add(ctx.CreateController(prof));
+                // Each persona reaches SDL before the next is made.
+                live.Add(CreateSeen(ctx, prof, live.Count + 1));
                 Console.WriteLine($"     created {id}");
-                // Each persona reaches SDL before the next is made, as the
-                // 1.5 s this waited gave it time to.
-                int made = live.Count;
-                PollPads(p => p.Count >= made, 60_000);
             }
             var pads = PollPads(p => p.Count >= 3, 60_000);
             foreach (var p in pads)
@@ -181,10 +195,8 @@ static class ValveMultiCheck
             {
                 for (int i = 0; i < 2; i++)
                 {
-                    live.Add(ctx.CreateController(prof));
+                    live.Add(CreateSeen(ctx, prof, live.Count + 1));
                     Console.WriteLine($"     created deck #{i + 1}");
-                    int made = live.Count;
-                    PollPads(p => p.Count >= made, 60_000);
                 }
                 var pads = PollPads(p => p.Count >= 2, 60_000);
                 foreach (var p in pads)

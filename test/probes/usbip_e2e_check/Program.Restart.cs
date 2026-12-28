@@ -4,6 +4,7 @@
 // in again. --restart runs this alone.
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading;
@@ -66,12 +67,21 @@ internal static partial class Program
         bool Filtered() => Stack().Any(d => d.Equals(@"\Driver\HIDMaestroUsbipFilter", StringComparison.OrdinalIgnoreCase)
                                          || d.Equals(@"\Driver\usbip2_filter", StringComparison.OrdinalIgnoreCase));
         Check("its stack holds the root hub's filter", Filtered(), string.Join(" <- ", Stack()));
-        using (var p = Process.Start(new ProcessStartInfo("pnputil.exe", $"/restart-device \"{id}\"") { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true })!)
+        // Windows answers 3010 when it cannot restart the device at that
+        // moment, as while a program has it open. It is asked again after a
+        // pause, five times in all.
+        const int RebootRequired = 3010;
+        var answers = new List<int>();
+        while (answers.Count < 5)
         {
+            if (answers.Count > 0) Thread.Sleep(2_000);
+            using var p = Process.Start(new ProcessStartInfo("pnputil.exe", $"/restart-device \"{id}\"") { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true })!;
             p.StandardOutput.ReadToEnd();
             p.WaitForExit();
-            Check("pnputil restarted it", p.ExitCode == 0, $"exit code {p.ExitCode}");
+            answers.Add(p.ExitCode);
+            if (p.ExitCode != RebootRequired) break;
         }
+        Check("pnputil restarted it", answers[^1] == 0, $"exit code {string.Join(", then ", answers)}");
         var sw = Stopwatch.StartNew();
         Console.WriteLine($"  [diag] its stack after the restart: {string.Join(" <- ", Stack())}");
         bool back = WaitFor(Filtered, 30_000);

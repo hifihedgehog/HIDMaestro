@@ -162,6 +162,8 @@ static class ValveSteamCheck
             while (up.ElapsedMilliseconds < 5000
                    && !SteamDeviceLog.Read(log, before).Contains("Client version:", StringComparison.Ordinal))
                 Thread.Sleep(100);
+            // An update ends the client and starts it again.
+            for (var back = Stopwatch.StartNew(); !SteamRunning() && back.ElapsedMilliseconds < 30_000;) Thread.Sleep(500);
         }
         if (!SteamRunning())
         {
@@ -195,7 +197,7 @@ static class ValveSteamCheck
             // open handle, which Windows closes before a process it held
             // in ends.
             var down = Stopwatch.StartNew();
-            while (down.ElapsedMilliseconds < 60_000 && AnySteamRunning()) Thread.Sleep(100);
+            while (down.ElapsedMilliseconds < 240_000 && AnySteamRunning()) Thread.Sleep(100);
             Console.WriteLine(AnySteamRunning()
                 ? "  WARNING: Steam processes still present after shutdown"
                 : "  Steam is fully down");
@@ -472,9 +474,18 @@ static class ValveSteamCheck
                 // 2026-10-19). So a close of this device is read off Windows:
                 // after a close Steam finds a device that is still there
                 // again, and a device it closed for good is one nobody holds.
-                int finds = SteamDeviceLog.Blocks(after, t.Paths).Count;
+                // A stalled PC can bring on one such close. A device Steam
+                // cannot read is closed within seconds of every open, so
+                // one found again is watched for longer.
+                int finds = SteamDeviceLog.Blocks(after, t.Paths).Count, more = 0;
+                if (finds > 1)
+                {
+                    long from = SteamDeviceLog.Length(log);
+                    Thread.Sleep(3 * HoldMs);
+                    more = SteamDeviceLog.Blocks(SteamDeviceLog.Read(log, from), t.Paths).Count;
+                }
                 Check("Steam keeps reading it (no hid_read failure close)",
-                      finds == 1, $"found {finds} time(s)");
+                      finds >= 1 && more == 0, $"found {finds} time(s){(finds > 1 ? $", {more} more in the next {3 * HoldMs / 1000} s" : "")}");
                 string? opened = SteamDeviceLog.PathOf(own);
                 int error = 0;
                 bool kept = opened != null && SteamDeviceLog.HeldOpen(opened, out error);
@@ -486,6 +497,13 @@ static class ValveSteamCheck
                 // Valve's own command channel, which is the same channel
                 // its haptics ride, so a persona that never receives one
                 // of these is one Steam claimed and then ignored.
+                bool Configured()
+                {
+                    lock (t.Written)
+                        return t.Written.Exists(w => w.Id is ID_SET_SETTINGS_VALUES or ID_CLEAR_DIGITAL_MAPPINGS or ID_GET_ATTRIBUTES_VALUES)
+                               && (!t.Haptics || t.Written.Exists(w => w.Id == ID_TRIGGER_HAPTIC_PULSE));
+                }
+                for (var late = Stopwatch.StartNew(); !Configured() && late.ElapsedMilliseconds < 30_000;) Thread.Sleep(100);
                 List<(byte Id, int Len)> cmds;
                 lock (t.Written) cmds = new List<(byte, int)>(t.Written);
                 var kinds = new SortedSet<string>();

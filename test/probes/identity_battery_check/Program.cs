@@ -463,6 +463,9 @@ internal static class Program
             // The composite parent is keyed on the serial the persona serves.
             rec.UsbSerial = identity.SyntheticSerial;
             rec.Parent = $@"USB\VID_{vid:X4}&PID_{pid:X4}\{identity.SyntheticSerial}";
+            // The device of the life before has the same name until Windows
+            // has taken it off.
+            for (int i = 0; i < 3_000 && c.UsbipHandle is { Device.Arrived: false }; i++) Thread.Sleep(10);
             for (int i = 0; i < 100 && CM_Locate_DevNodeW(out _, rec.Parent, 0) != 0; i++) Thread.Sleep(100);
         }
         else if (c.Backend == HMBackend.Usbip)
@@ -558,12 +561,12 @@ internal static class Program
             {
                 var vib = new XINPUT_VIBRATION { wLeftMotorSpeed = 65535, wRightMotorSpeed = 65535 };
                 XInputSetState((uint)slot, ref vib);
-                Check($"{tag}: output flows (XInputSetState reaches OutputReceived)", WaitFor(() => outputs > 0, 3000));
+                Check($"{tag}: output flows (XInputSetState reaches OutputReceived)", WaitFor(() => outputs > 0, 30_000));
                 vib = default; XInputSetState((uint)slot, ref vib);
             }
             var counts = (0, 0);
             var seen = Stopwatch.StartNew();
-            while (seen.ElapsedMilliseconds < 30000) { Thread.Sleep(50); counts = WgiCounts(vid, pid); if (counts.Item1 > wgiBefore.Gamepads) break; }
+            while (seen.ElapsedMilliseconds < 30000) { Thread.Sleep(50); counts = WgiCounts(vid, pid); if (counts.Item1 > wgiBefore.Gamepads && counts.Item2 > wgiBefore.Raw) break; }
             // Then a hold for a second registration. For the XUSB family,
             // whose doubling S57 measured (WGI listed the second
             // RawGameController 50 to 65 ms after the first, 30 of 30
@@ -599,7 +602,7 @@ internal static class Program
                 if (fam.OutputReportId == 0x1C) report[1] = 0x01; // PID device control: enable actuators
                 bool sent = SetOutputReport(path, report);
                 Check($"{tag}: output flows (report 0x{fam.OutputReportId:X2} reaches OutputReceived)",
-                      sent && WaitFor(() => outputs > 0, 3000), sent ? "" : $"HidD_SetOutputReport failed ({Marshal.GetLastWin32Error()})");
+                      sent && WaitFor(() => outputs > 0, 30_000), sent ? "" : $"HidD_SetOutputReport failed ({Marshal.GetLastWin32Error()})");
             }
             else Check($"{tag}: output report lane exists", false, "no output report length");
         }
@@ -611,7 +614,7 @@ internal static class Program
         var stateA = new HMGamepadState { Axes = new Dictionary<HMAxis, float> { [HMAxis.X] = 1.0f, [HMAxis.Y] = 0.5f }, Buttons = HMButton.A };
         var stateB = new HMGamepadState { Axes = new Dictionary<HMAxis, float> { [HMAxis.X] = 0.0f, [HMAxis.Y] = 0.5f }, Buttons = 0 };
         byte[]? a = null, b = null;
-        for (int i = 0; i < 20 && (a == null || b == null || a.SequenceEqual(b)); i++)
+        for (var sw = Stopwatch.StartNew(); sw.ElapsedMilliseconds < 30_000 && (a == null || b == null || a.SequenceEqual(b));)
         {
             c.SubmitState(stateA); Thread.Sleep(30);
             a = ReadInput(c, path, builder, stateA);
@@ -662,14 +665,16 @@ internal static class Program
     }
 
     /// <summary>The XInput slots that follow this controller's stick full
-    /// right and then full left, ten times each.</summary>
+    /// right and then full left, ten times each, and on until one has, for
+    /// up to 30 s.</summary>
     static int OwnXInputSlots(HMController c)
     {
         var right = new HMGamepadState { Axes = new Dictionary<HMAxis, float> { [HMAxis.X] = 1.0f, [HMAxis.Y] = 0.5f } };
         var left = new HMGamepadState { Axes = new Dictionary<HMAxis, float> { [HMAxis.X] = 0.0f, [HMAxis.Y] = 0.5f } };
         var seenRight = new HashSet<uint>();
         var seenLeft = new HashSet<uint>();
-        for (int i = 0; i < 10; i++)
+        var bound = Stopwatch.StartNew();
+        for (int i = 0; i < 10 || (!seenRight.Overlaps(seenLeft) && bound.ElapsedMilliseconds < 30_000); i++)
         {
             c.SubmitState(right);
             Thread.Sleep(20);
@@ -773,6 +778,7 @@ internal static class Program
                 Check($"{profileId} overlap: DirectInput holds two distinct instances while both pads are present",
                       recA2.DiGuid != recB1.DiGuid, $"A={recA2.DiGuid} B={recB1.DiGuid}");
             a.Dispose(); a = null;
+            for (var gone = Stopwatch.StartNew(); CM_Locate_DevNodeW(out _, recA.Parent, 0) == 0 && gone.ElapsedMilliseconds < 60_000;) Thread.Sleep(20);
             Thread.Sleep(500);
             var recB2 = Measure(b, fam, profile, "overlap B after A removed");
             Check($"{profileId} overlap: B keeps its parent, children, interfaces and serial",
@@ -1193,7 +1199,7 @@ internal static class Program
                 try
                 {
                     var paths = new List<string>();
-                    for (int attempt = 0; attempt < 15 && paths.Count == 0; attempt++)
+                    for (int attempt = 0; attempt < 150 && paths.Count == 0; attempt++)
                     {
                         SDL_PumpEvents();
                         IntPtr ids = SDL_GetJoysticks(out int count);

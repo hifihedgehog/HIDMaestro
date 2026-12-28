@@ -460,10 +460,11 @@ internal static class Program
         return Finish(pump, ref pumpStop);
     }
 
-    // Publish one edit, then wait for it to travel the whole stack. 40
-    // polls at 25 ms covers the SDK's 8 ms submit cadence plus HID class
-    // latency with room to spare.
-    const int Polls = 40, PollMs = 25;
+    // Publish one edit, then wait for it to travel the whole stack. It
+    // takes the SDK's 8 ms submit cadence plus HID class latency, and a
+    // wait ends as it arrives. The bound of 10 s is past any stall of a
+    // busy PC.
+    const int Polls = 400, PollMs = 25;
 
     static List<int> SettleButtons(IntPtr joy, int nButtons)
     {
@@ -558,7 +559,7 @@ internal static class Program
     {
         SDL_Quit();
         Volatile.Write(ref pumpStop, true);
-        pump.Join(1000);
+        pump.Join(60_000);
         Console.WriteLine();
         Console.WriteLine($"=== {s_total - s_failures}/{s_total} checks passed ===");
         return s_failures == 0 ? 0 : 1;

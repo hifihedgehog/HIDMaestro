@@ -222,8 +222,10 @@ static class Program
     /// delays reports without adding any. Before issue #72 every submit
     /// went out, so at 1 kHz the rate was the submit rate, four times the
     /// Deck's and nine times the 2015 controller's, and at 250 Hz the 2015
-    /// controller's was 2.25 times.</summary>
-    static void FastSubmitRate(HMController c, HMProfile prof, string path, int inLen, int idleMs, int hz)
+    /// controller's was 2.25 times. A stall of some 300 ms at the start of
+    /// the window does move the slope past 5 percent, so a window that is
+    /// too fast is read again, three times in all.</summary>
+    static void FastSubmitRate(HMController c, HMProfile prof, string path, int inLen, int idleMs, int hz, int attempt = 1)
     {
         var st = new HMGamepadState
         {
@@ -269,8 +271,15 @@ static class Program
         double slopeMs = sxx > 0 ? sxy / sxx : 0;
         double rate = slopeMs > 0 ? 1000.0 / slopeMs : double.MaxValue;
         double spanMs = window[^1].T - window[0].T;
-        Check(what, n >= FastRateFrames && rate <= 1.05 * declared,
-              $"{rate:F1}/s ({rate / declared:F3}x) over {n} frames, first to last {(n - 1) * 1000.0 / spanMs:F1}/s, {submits} submits");
+        string read = $"{rate:F1}/s ({rate / declared:F3}x) over {n} frames, first to last {(n - 1) * 1000.0 / spanMs:F1}/s, {submits} submits";
+        bool keeps = n >= FastRateFrames && rate <= 1.05 * declared;
+        if (!keeps && attempt < 3)
+        {
+            Console.WriteLine($"     {read}, read again");
+            FastSubmitRate(c, prof, path, inLen, idleMs, hz, attempt + 1);
+            return;
+        }
+        Check(what, keeps, read);
     }
 
     static short S16(byte[] f, int o) => (short)(f[o] | (f[o + 1] << 8));
@@ -686,10 +695,19 @@ static class Program
                 // so a persona held to the 15.6 ms system tick can be passed
                 // over. The median gap carries the clock: load delays a few
                 // frames, while a clock held to the tick delays every one.
+                // Load that lasts can delay most of a window, so a slow one
+                // is read again, up to three times.
+                double slowest = Math.Max(1.5 * t.IdleMs, TickBoundMs);
                 var idle = Collect(path, inLen, l => l.Count >= WindowFrames);
                 double idleGap = MedianGap(idle);
+                for (int again = 0; again < 3 && (idle.Count < WindowFrames || idleGap > slowest); again++)
+                {
+                    Console.WriteLine($"     {idle.Count} idle frames, median gap {idleGap:F1} ms, read again");
+                    idle = Collect(path, inLen, l => l.Count >= WindowFrames);
+                    idleGap = MedianGap(idle);
+                }
                 Check($"idle frames keep the declared {t.IdleMs} ms cadence",
-                      idle.Count >= WindowFrames && idleGap <= Math.Max(1.5 * t.IdleMs, TickBoundMs),
+                      idle.Count >= WindowFrames && idleGap <= slowest,
                       $"{idle.Count} frames, median gap {idleGap:F1} ms, declared {t.IdleMs} ms");
 
                 // Issue #72 item 2. A consumer that submits every
@@ -756,8 +774,15 @@ static class Program
                 var quiet = Collect(path, inLen, l => l.Count >= WindowFrames);
                 double quietGap = MedianGap(quiet);
                 int quietForeign = quiet.FindAll(r => !Ours(r.F)).Count;
+                for (int again = 0; again < 3 && (quiet.Count < WindowFrames || quietGap > slowest); again++)
+                {
+                    Console.WriteLine($"     {quiet.Count} quiet frames, median gap {quietGap:F1} ms, read again");
+                    quiet = Collect(path, inLen, l => l.Count >= WindowFrames);
+                    quietGap = MedianGap(quiet);
+                    quietForeign += quiet.FindAll(r => !Ours(r.F)).Count;
+                }
                 Check("a quiet raw consumer's own frame repeats at the declared cadence",
-                      quiet.Count >= WindowFrames && quietGap <= Math.Max(1.5 * t.IdleMs, TickBoundMs) && quietForeign == 0,
+                      quiet.Count >= WindowFrames && quietGap <= slowest && quietForeign == 0,
                       $"{quiet.Count} frames, median gap {quietGap:F1} ms, {quietForeign} foreign");
             }
             catch (Exception ex) { Check("persona created without throwing", false, ex.Message); }

@@ -716,10 +716,16 @@ internal static partial class Program
             Thread.Sleep(400);
             Play(1);
             Check("another long after it does as well", AudioOf(device).GetAltSetting(1) == 0);
-            Play(60);
-            Check("sound that keeps coming on a parked interface opens it",
-                  AudioOf(device).GetAltSetting(1) == 1 && LastAlt(altEvents, 1) == 1,
-                  $"alt {AudioOf(device).GetAltSetting(1)}, last event {LastAlt(altEvents, 1)}");
+            // A stall of the PC can break a run of sound off or close the
+            // interface before it is looked at, so its event is what counts,
+            // and the sound comes again until there is one.
+            int altMark;
+            lock (altEvents) altMark = altEvents.Count;
+            bool Opened() { lock (altEvents) return altEvents.Skip(altMark).Any(e => e.Iface == 1 && e.Alt == 1); }
+            var played = Stopwatch.StartNew();
+            do Play(60); while (!WaitUntil(Opened, 1_000) && played.ElapsedMilliseconds < Hang);
+            Check("sound that keeps coming on a parked interface opens it", Opened(),
+                  $"after {played.ElapsedMilliseconds} ms, last event {LastAlt(altEvents, 1)}");
             WaitUntil(() => AudioOf(device).GetAltSetting(1) == 0 && LastAlt(altEvents, 1) == 0, Hang);
             Check("and it closes once the sound stops", AudioOf(device).GetAltSetting(1) == 0 && LastAlt(altEvents, 1) == 0);
 
