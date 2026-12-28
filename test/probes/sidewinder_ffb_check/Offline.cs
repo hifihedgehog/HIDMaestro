@@ -171,9 +171,10 @@ internal static class Offline
     /// <summary>The numbers a game's effects get from the SideWinder, with
     /// no PublishPid* call of the program: Windows sets Create New Effect,
     /// reads Block Load, and sends every later report with WriteFile, which
-    /// HidUsb puts on the interrupt OUT endpoint. The descriptor's effect
-    /// numbers end at 40, and that one is the answer to a full pool, so the
-    /// pool holds 39.</summary>
+    /// HidUsb puts on the interrupt OUT endpoint. The real stick's PID Pool
+    /// says 1350 bytes and 15 effects (LinusU/rust-crimson-skies at e8ac7c8e,
+    /// docs/findings/2026-10-23-sidewinder-ffb2-macos.md), and the profile
+    /// gives that answer in its featureStubs.</summary>
     static void SideWinderEffects(HMContext ctx)
     {
         Console.WriteLine("\n-- The SideWinder numbers a game's effects --");
@@ -181,6 +182,25 @@ internal static class Offline
         UsbipServer.AdmitImportsFromThisProcess = true;
         var profile = ctx.GetProfile("sidewinder-force-feedback-2")!.Inner;
         var server = UsbipServer.GetOrStart();
+
+        // The same descriptor without that answer: all its effect numbers but
+        // the 40th, which is the answer to a full pool, in the most RAM a game
+        // reads.
+        var bare = profile.Clone();
+        bare.FeatureStubs = null;
+        using (var other = new UsbipEmulatedDevice(bare, index))
+        {
+            server.Register(other);
+            using var cl = new Client(server.Port, index);
+            cl.SendImport(other.BusId);
+            cl.ReadExactly(8);
+            cl.ReadExactly(312);
+            var g = cl.GetFeature(0x13, 5);
+            Check("without its own answer, GET Pool: RAM 32767, 39 effects, both flags", Hex(g) == "13FF7F2703", Ret(g));
+            server.Unregister(other);
+        }
+        SharedMemoryIO.DestroyController(index);
+
         var device = new UsbipEmulatedDevice(profile, index);
         server.Register(device);
         try
@@ -202,30 +222,30 @@ internal static class Offline
             }
 
             var g = cl.GetFeature(0x13, 5);
-            Check("GET Pool from the start: RAM 32767, 39 effects, both flags", Hex(g) == "13FF7F2703", Ret(g));
+            Check("GET Pool from the start: RAM 1350, 15 effects, both flags", Hex(g) == "1346050F03", Ret(g));
             g = Create();
-            Check("a new effect gets number 1, Success, RAM (32767 / 39) * 38", Hex(g) == "120101B07C", Ret(g));
+            Check("a new effect gets number 1, Success, RAM (1350 / 15) * 14", Hex(g) == "120101EC04", Ret(g));
             g = cl.InterruptOut(outEp, new byte[] { 0x1B, 0x01 });
             Check("Block Free on the interrupt OUT endpoint frees it", g.Status == 0 && Bitmap(view) == (0u, 0u), Show(view));
 
             var wrong = new List<string>();
-            for (int n = 1; n <= 39; n++)
+            for (int n = 1; n <= 15; n++)
             {
                 g = Create();
                 if (g.Status != 0 || g.Data.Length != 5 || g.Data[1] != n || g.Data[2] != 1) wrong.Add($"{n}: {Ret(g)}");
             }
-            Check("39 effects get the numbers 1 to 39", wrong.Count == 0 && Bitmap(view).Count == 39, string.Join(", ", wrong));
+            Check("15 effects get the numbers 1 to 15", wrong.Count == 0 && Bitmap(view).Count == 15, string.Join(", ", wrong));
             g = Create();
-            Check("the next one finds the pool full: number 40, status 2", Hex(g) == "1228020000", Ret(g));
-            cl.InterruptOut(outEp, new byte[] { 0x1B, 0x28 });
-            Check("a Block Free of number 40 frees nothing", Bitmap(view).Count == 39, Show(view));
-            cl.InterruptOut(outEp, new byte[] { 0x1B, 0x11 });
+            Check("the next one finds the pool full: number 16, status 2", Hex(g) == "1210020000", Ret(g));
+            cl.InterruptOut(outEp, new byte[] { 0x1B, 0x10 });
+            Check("a Block Free of number 16 frees nothing", Bitmap(view).Count == 15, Show(view));
+            cl.InterruptOut(outEp, new byte[] { 0x1B, 0x07 });
             g = Create();
-            Check("after a Block Free of number 17 the next effect gets 17", g.Status == 0 && g.Data[1] == 17 && g.Data[2] == 1, Ret(g));
+            Check("after a Block Free of number 7 the next effect gets 7", g.Status == 0 && g.Data[1] == 7 && g.Data[2] == 1, Ret(g));
             cl.InterruptOut(outEp, new byte[] { 0x1C, 0x04 });
             Check("Device Reset on the interrupt OUT endpoint frees them all", Bitmap(view) == (0u, 0u), Show(view));
             g = Create();
-            Check("and the next effect gets number 1", Hex(g) == "120101B07C", Ret(g));
+            Check("and the next effect gets number 1", Hex(g) == "120101EC04", Ret(g));
         }
         finally
         {

@@ -57,7 +57,7 @@ internal static class Builder
         ctx.LoadDefaultProfiles();
         HMProfile P(string id) => ctx.GetProfile(id)!;
 
-        foreach (var id in new[] { "steam-controller-2", "dualsense-bt", "xbox-series-xs", "dualshock-3-full", "switch2-pro-controller-composite" })
+        foreach (var id in new[] { "steam-controller-2", "dualsense-bt", "xbox-series-xs", "dualshock-3-full", "switch2-pro-controller-composite", "sidewinder-force-feedback-2" })
             c.Run($"a copy of {id} through FromProfile is the catalog profile, key for key", () =>
             {
                 var src = P(id);
@@ -96,7 +96,7 @@ internal static class Builder
                 }
                 return (failed.Count == 0, $"{failed.Count} refused" + string.Concat(failed.Take(6).Select(f => "\n      " + f)));
             });
-        foreach (var id in new[] { "steam-controller-2", "dualsense-bt", "dualshock-3-full", "xbox-series-xs", "logitech-g29" })
+        foreach (var id in new[] { "steam-controller-2", "dualsense-bt", "dualshock-3-full", "xbox-series-xs", "logitech-g29", "sidewinder-force-feedback-2" })
             c.Run($"a copy of {id} given another descriptor drops every key the old report format governs and keeps the rest", () =>
             {
                 var src = P(id);

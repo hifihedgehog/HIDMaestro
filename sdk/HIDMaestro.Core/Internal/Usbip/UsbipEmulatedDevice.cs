@@ -743,7 +743,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
             _wideView = SharedMemoryIO.WideView(index);
             _outputView = SharedMemoryIO.EnsureOutputMapping(index);
             SharedMemoryIO.MarkOutputStart(index);
-            if (_pidCandidate != null) SharedMemoryIO.PreparePidState(index, profile.GetDescriptorBytes());
+            if (_pidCandidate != null) SharedMemoryIO.PreparePidState(index, profile);
             _outputEvent = SharedMemoryIO.EnsureOutputEvent(index);
             _inputWaitEvent = SharedMemoryIO.OpenInputEventForWait(index);
 

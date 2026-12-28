@@ -654,10 +654,11 @@ public sealed partial class HMController : IDisposable
     /// <para>A controller whose descriptor has
     /// <see cref="HidDescriptorBuilder.AddPidFfbBlock"/>'s block, or declares
     /// a PID Pool or PID Block Load report of its own, has a pool from the
-    /// moment it exists: 40 effects, or as many as its Block Load report can
-    /// number. Call this for a device that holds fewer. With any other
-    /// descriptor <c>HidD_GetFeature</c> on the Pool Report fails until the
-    /// first call.</para>
+    /// moment it exists: the one its profile gives as the PID Pool report's
+    /// answer in <c>featureStubs</c>, or 40 effects, or as many as its Block
+    /// Load report can number. Call this for a device that holds fewer. With
+    /// any other descriptor <c>HidD_GetFeature</c> on the Pool Report fails
+    /// until the first call.</para>
     ///
     /// <para>The driver numbers the effects from 1. It takes a number back at
     /// Block Free, and every number at Device Control's Device Reset, and

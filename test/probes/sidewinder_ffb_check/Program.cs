@@ -9,8 +9,8 @@
 //
 // Windows sets Create New Effect and reads the effect's number from Block
 // Load, and then writes that number into every report of the effect. This
-// probe loads the embedded profile, creates a real virtual controller,
-// publishes a Pool, sets Create New Effect and reads Block Load and Pool
+// probe loads the embedded profile, creates a real virtual controller, reads
+// its Pool, publishes another, sets Create New Effect and reads Block Load
 // through hid.dll as DirectInput does, and frees the effect.
 //
 // The checks run on the controller's backend, UMDF2 or USB/IP, and expect
@@ -111,11 +111,6 @@ internal static class Program
             Check("Shared section opened", false);
         }
 
-        const ushort kRamPoolSize = 0xFFFF;
-        const byte kSimMax = 4;
-        ctrl.PublishPidPool(kRamPoolSize, kSimMax, deviceManagedPool: true,
-                            sharedParameterBlocks: true);
-
         // Open the virtual SideWinder's HID handle.
         string serial = SerialOf(ctrl);
         SafeFileHandle? hid = OpenHmHidByVidPid(0x045E, 0x001B, serial);
@@ -123,9 +118,21 @@ internal static class Program
         Check("HID handle opened", hidOpen, $"serial {serial}");
         if (!hidOpen) return s_failures > 0 ? 1 : 0;
 
-        // The Pool as the game's CreateEffect meets it: the RAM size, which
-        // stops at 32767, the four effects and both flags.
+        // The real stick's pool, the profile's answer to that report: 1350
+        // bytes and 15 effects, with no call of the program.
         byte[]? pool = GetFeature(hid!, rids.PoolReportId);
+        Check($"HidD_GetFeature(0x{rids.PoolReportId:X2} Pool) before a PublishPidPool: 13 46 05 0F 03",
+              pool != null && pool.AsSpan(0, 5).SequenceEqual(new byte[] { 0x13, 0x46, 0x05, 0x0F, 0x03 }),
+              pool == null ? $"Win32={Marshal.GetLastWin32Error()}" : Convert.ToHexString(pool));
+
+        // The Pool as the game's CreateEffect meets it once the program has
+        // published one of its own: the RAM size, which stops at 32767, the
+        // four effects and both flags.
+        const ushort kRamPoolSize = 0xFFFF;
+        const byte kSimMax = 4;
+        ctrl.PublishPidPool(kRamPoolSize, kSimMax, deviceManagedPool: true,
+                            sharedParameterBlocks: true);
+        pool = GetFeature(hid!, rids.PoolReportId);
         Check($"HidD_GetFeature(0x{rids.PoolReportId:X2} Pool): 13 FF 7F 04 03",
               pool != null && pool.AsSpan(0, 5).SequenceEqual(new byte[] { 0x13, 0xFF, 0x7F, kSimMax, 0x03 }),
               pool == null ? $"Win32={Marshal.GetLastWin32Error()}" : Convert.ToHexString(pool));

@@ -2593,7 +2593,7 @@ internal static partial class DeviceOrchestrator
             BeforeInputMapping?.Invoke(controllerIndex);
             SharedMemoryIO.EnsureInputMapping(controllerIndex);
             SharedMemoryIO.WriteIdentityTag(controllerIndex, identity.Tag);
-            SharedMemoryIO.PreparePidState(controllerIndex, profile.GetDescriptorBytes());
+            SharedMemoryIO.PreparePidState(controllerIndex, profile);
             try
             {
                 SharedMemoryIO.EnsureOutputMapping(controllerIndex);

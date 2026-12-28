@@ -162,6 +162,8 @@ internal sealed class FeatureStubTable
         {
             throw new InvalidOperationException($"Profile '{profile.Id}': {e.JsonPath}: {e.Reason}", e);
         }
+        var ids = PidReportIdExtractor.Extract(profile.GetDescriptorBytes());
+        if (entries.RemoveAll(n => IsPidPool(n, ids)) > 0 && entries.Count == 0) return null;
         // The default identity's variant is its index (DeviceIdentity).
         var values = new ValueSources.Values(index, serial, serialVariant ?? index, model.ValueSources, files);
         var onReports = new List<byte>();
@@ -214,6 +216,30 @@ internal sealed class FeatureStubTable
         }
         return new FeatureStubTable(compiled, onReports.ToArray(), values, map.UsesReportIds);
     }
+
+    /// <summary>The pool the profile's own answer for its PID Pool report
+    /// gives, or null without one: the RAM size, the effects it holds and the
+    /// report's two flags. The table does not have that answer. A create
+    /// publishes it as the pool the device starts with
+    /// (<see cref="SharedMemoryIO.PreparePidState"/>), so a game gets as many
+    /// effects as the report says, and a program's PublishPidPool replaces
+    /// both.</summary>
+    internal static (ushort Ram, byte Effects, bool DeviceManaged, bool SharedBlocks)? PidPool(ControllerProfile profile)
+    {
+        var spec = profile.Resolved.Model.FeatureStubs;
+        if (spec?.Reports == null || spec.Reports.Count == 0) return null;
+        var ids = PidReportIdExtractor.Extract(profile.GetDescriptorBytes());
+        foreach (var n in Normalize(spec, profile.GetOrBuildReportMap(), profile.RequiresUsbipBackend))
+        {
+            if (!IsPidPool(n, ids)) continue;
+            var d = n.Pages[0];
+            return (BinaryPrimitives.ReadUInt16LittleEndian(d.AsSpan(1)), d[3], (d[4] & 1) != 0, (d[4] & 2) != 0);
+        }
+        return null;
+    }
+
+    private static bool IsPidPool(Normal n, PidReportIdExtractor.PidReportIds ids) =>
+        ids.DeclaresPool && n.Message == null && n.Id == ids.PoolReportId;
 
     /// <summary>The CRC-32 (reflected, 0xEDB88320) of the seed then the
     /// answer up to its last four bytes, written little-endian in them, as
@@ -378,12 +404,15 @@ internal sealed class FeatureStubTable
     /// for a report the descriptor does not declare as a feature report is
     /// refused. In a model the profile takes by name or by identity it is
     /// kept and noted, since HidClass refuses that GET before a driver sees
-    /// it, as it does today.</summary>
+    /// it, as it does today. Of the PID block's reports only the PID Pool
+    /// takes an entry, the pool the device starts with
+    /// (<see cref="PidPool"/>).</summary>
     internal static List<Normal> ValidateAgainst(ControllerProfile p, FeatureStubSpec spec, bool taken, List<string> notes)
     {
         var map = p.GetOrBuildReportMap();
         var list = Normalize(spec, map, p.RequiresUsbipBackend);
         var pid = PidReportIds(map);
+        var ids = PidReportIdExtractor.Extract(p.GetDescriptorBytes());
         foreach (var n in list)
         {
             string at = $"$.featureStubs.reports[{n.Index}]";
@@ -394,6 +423,11 @@ internal sealed class FeatureStubTable
                     : $"answers report 0x{n.Id:X2}, and a descriptor without report IDs is asked only on report 0";
                 if (!taken) throw new ProfileDefectException(at + ".id", why + ".");
                 notes.Add($"{at}: {why}. HidClass refuses that GET before the driver sees it, so the answer is kept and never served.");
+            }
+            if (IsPidPool(n, ids))
+            {
+                ValidatePidPool(n, spec.Reports[n.Index], ids, at);
+                continue;
             }
             if (pid.Contains(n.Id))
                 throw new ProfileDefectException(at + ".id", $"0x{n.Id:X2} is a report of the PID block, which the driver answers.");
@@ -413,6 +447,23 @@ internal sealed class FeatureStubTable
                 throw new ProfileDefectException(at + ".param.at", $"{n.ParamAt} is not inside report 0x{n.OnReport:X2}'s {onSize} bytes.");
         }
         return list;
+    }
+
+    private static void ValidatePidPool(Normal n, FeatureStubReport r, PidReportIdExtractor.PidReportIds ids, string at)
+    {
+        if (r.Pages != null || r.Echo || r.Patch != null || r.Crc32 != null || r.Sizes != null || r.Param != null
+            || r.MinLength != null || r.ReplyHead != null || r.Notify != null)
+            throw new ProfileDefectException(at, "gives the pool the device starts with, which takes id, size, data and comment alone.");
+        var d = n.Pages[0];
+        if (d.Length != 5 || n.Size != 5 || d[0] != n.Id)
+            throw new ProfileDefectException(at + ".data", $"a PID Pool answer is 5 bytes: 0x{n.Id:X2}, the RAM size in two bytes, the effects and the flags.");
+        int ram = BinaryPrimitives.ReadUInt16LittleEndian(d.AsSpan(1));
+        if (ram is < 1 or > SharedMemoryIO.PID_MAX_RAM)
+            throw new ProfileDefectException(at + ".data", $"a RAM size of {ram} bytes is not 1 to {SharedMemoryIO.PID_MAX_RAM}.");
+        if (d[3] < 1 || d[3] > ids.EffectNumbers)
+            throw new ProfileDefectException(at + ".data", $"{d[3]} effects are not 1 to {ids.EffectNumbers}, the most a device with this descriptor can number.");
+        if (d[4] > 3)
+            throw new ProfileDefectException(at + ".data", $"0x{d[4]:X2} is more than the report's two flags.");
     }
 
     private static bool DeclaresFeature(HidReportMap map, byte id) =>

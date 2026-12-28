@@ -1018,14 +1018,16 @@ internal static partial class SharedMemoryIO
     }
 
     /// <summary>A create's step before Windows sees the device: a descriptor
-    /// that declares PID Block Load or PID Pool gets a pool of its own, all
-    /// the effects its reports can number, and the state of a device that is
-    /// ready to play, power on and actuators enabled. A later PublishPidPool
-    /// and PublishPidState replace them. DirectInput reads both reports on the
+    /// that declares PID Block Load or PID Pool gets a pool, the profile's
+    /// own (<see cref="Usbip.FeatureStubTable.PidPool"/>) or all the effects
+    /// its reports can number, and the state of a device that is ready to
+    /// play, power on and actuators enabled. A later PublishPidPool and
+    /// PublishPidState replace them. DirectInput reads both reports on the
     /// way to a game's first effect, which has no number without their
     /// answer, so they answer from the start.</summary>
-    internal static void PreparePidState(int controllerIndex, byte[]? descriptor)
+    internal static void PreparePidState(int controllerIndex, ControllerProfile profile)
     {
+        byte[]? descriptor = profile.GetDescriptorBytes();
         var ids = PidReportIdExtractor.Extract(descriptor);
         if (!ids.DeclaresBlockLoad && !ids.DeclaresPool) return;
         lock (s_pidStateViews)
@@ -1033,8 +1035,9 @@ internal static partial class SharedMemoryIO
             IntPtr view = EnsurePidStateMapping(controllerIndex, descriptor);
             if (view == IntPtr.Zero) return;
             uint seqNo = 0;
-            int effects = ids.BlockLoadIndexMax >= 2 ? Math.Min(PID_MAX_EFFECTS, ids.BlockLoadIndexMax - 1) : PID_MAX_EFFECTS;
-            WritePidPool(view, ref seqNo, PID_MAX_RAM, (byte)effects, deviceManagedPool: true, sharedParameterBlocks: true);
+            var (ram, effects, managed, shared) = Usbip.FeatureStubTable.PidPool(profile)
+                ?? (PID_MAX_RAM, (byte)ids.EffectNumbers, true, true);
+            WritePidPool(view, ref seqNo, ram, effects, managed, shared);
             WritePidState(view, ref seqNo, 0, (byte)(PidStateFlags.ActuatorsEnabled | PidStateFlags.ActuatorPower));
         }
     }

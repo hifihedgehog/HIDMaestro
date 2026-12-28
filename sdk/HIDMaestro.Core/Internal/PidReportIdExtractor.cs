@@ -73,6 +73,12 @@ public static class PidReportIdExtractor
         /// can carry. 0 when the descriptor declares none.</summary>
         public byte BlockLoadIndexMax;
 
+        /// <summary>How many effects a device with this descriptor can
+        /// number: all but the highest number of its Block Load report, which
+        /// answers for a full pool, and 40 at most.</summary>
+        public int EffectNumbers => BlockLoadIndexMax >= 2
+            ? Math.Min(SharedMemoryIO.PID_MAX_EFFECTS, BlockLoadIndexMax - 1) : SharedMemoryIO.PID_MAX_EFFECTS;
+
         public override string ToString() =>
             $"Pool=0x{PoolReportId:X2} State=0x{StateReportId:X2} BlockLoad=0x{BlockLoadReportId:X2} " +
             $"CreateNewEffect=0x{CreateNewEffectReportId:X2} BlockFree=0x{BlockFreeReportId:X2} " +

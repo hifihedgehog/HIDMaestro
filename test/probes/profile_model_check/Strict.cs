@@ -688,6 +688,33 @@ internal static class Strict
             o["axesThatCountDown"]!.AsArray().Add("Slider");
             return o.ToJsonString();
         }, "$.axesThatCountDown[3]");
+        // The PID Pool's answer is the pool the device starts with. Block Load
+        // counts to 40 on this stick, and 40 is the answer to a full pool.
+        void Pool(string what, string data, string path) => Add(what, "sidewinder-force-feedback-2", o =>
+        {
+            o["featureStubs"]!["reports"]![0]!["data"] = data;
+            return o.ToJsonString();
+        }, path);
+        Pool("a PID Pool answer of more effects than Block Load can number", "1346052803", "$.featureStubs.reports[0].data");
+        Pool("a PID Pool answer without effects", "1346050003", "$.featureStubs.reports[0].data");
+        Pool("a PID Pool answer without RAM", "1300000F03", "$.featureStubs.reports[0].data");
+        Pool("a PID Pool answer of more RAM than a game reads", "1300800F03", "$.featureStubs.reports[0].data");
+        Pool("a PID Pool answer with a third flag", "1346050F07", "$.featureStubs.reports[0].data");
+        Pool("a PID Pool answer a byte short", "1346050F", "$.featureStubs.reports[0].data");
+        Add("a PID Pool answer in two pages", "sidewinder-force-feedback-2", o =>
+        {
+            var r = o["featureStubs"]!["reports"]![0]!.AsObject();
+            r.Remove("data");
+            r["pages"] = JsonNode.Parse("[\"1346050F03\",\"1346050F03\"]");
+            return o.ToJsonString();
+        }, "$.featureStubs.reports[0]");
+        Add("an answer to a PID report other than the Pool", "sidewinder-force-feedback-2", o =>
+        {
+            var r = o["featureStubs"]!["reports"]![0]!;
+            r["id"] = "0x12";
+            r["data"] = "120101EC04";
+            return o.ToJsonString();
+        }, "$.featureStubs.reports[0].id");
         Add("a vendorBytes entry past the report", "logitech-g29", o =>
         {
             o["vendorBytes"]![1]!["byte"] = 40;
