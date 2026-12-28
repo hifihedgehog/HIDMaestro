@@ -2668,8 +2668,10 @@ function Scenario-Xusb-Wgi-Single {
 # which needs no device, checks that the sweep leaves the sections a live
 # controller's threads and submits use, that a teardown stops a protocol
 # tick or a PID call before it unmaps, and the bytes of an attach request
-# for each layout. Both runs always run, and a failure of either is
-# reported.
+# for each layout. The third run takes a DualSense with sound and an Xbox
+# 360 pad off five times while a program writes to them, then drops a
+# device's connection, which has to come back. All three always run, and a
+# failure of any is reported.
 function Scenario-Usbip-E2E-Composite {
     $failed = @()
     try {
@@ -2681,6 +2683,10 @@ function Scenario-Usbip-E2E-Composite {
     try {
         Invoke-Probe -Dir 'usbip_e2e_check' -Exe 'UsbipE2ECheck.exe' `
                      -Message 'a composite persona failed end to end through the real USB stack (enumeration, the owner of the import connection, the way the host controller receives, an import past full handshake slots, HID, audio endpoints, teardown, an attach racing the stale sweep or another import, a FramesReceived handler that disposed its controller and waited for the audio pump, or a sweep with a live controller), see probe stdout' -SkipCodes 2
+    } catch { $failed += $_.Exception.Message }
+    try {
+        Invoke-Probe -Dir 'usbip_e2e_check' -Exe 'UsbipE2ECheck.exe' -Arguments '--plugout 5' -Tag 'plugout' `
+                     -Message 'a plug-out under load hung or left a writer or a port behind, or a device whose connection dropped did not come back (see probe stdout)'
     } catch { $failed += $_.Exception.Message }
     if ($failed.Count -gt 0) { throw ($failed -join ' AND ') }
 }
