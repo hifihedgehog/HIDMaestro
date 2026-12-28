@@ -11,8 +11,9 @@ namespace HIDMaestro.Internal;
 /// so a game has no way to read an effect's number from the device: Windows
 /// numbers the effects itself and writes 0 into the reports that change one.
 ///
-/// <para>Two things are added, as AddPidFfbBlock writes them now. The three
-/// feature reports the driver answers (0x12 to 0x14) go in at the end of the
+/// <para>Two things are added, as AddPidFfbBlock writes them now. The two
+/// feature reports the driver answers (0x12 and 0x13) and the input report
+/// that tells a game an effect's end (0x14) go in at the end of the
 /// collection the block is in, and an Input item that holds X and Y becomes
 /// one for each, which puts X first in DirectInput's list. Every report that
 /// was there keeps its ID, its length and the place of each field.</para>
@@ -86,7 +87,7 @@ internal static class EarlierPidBlock
             from = s.Main + s.Length;
         }
         r.AddRange(d.AsSpan(from, end - from));
-        byte[] answers = HidDescriptorBuilder.PidAnswerReports;
+        byte[] answers = HidDescriptorBuilder.PidAnswerReports(HidDescriptorBuilder.PidStateIdBeside(d));
         r.Add(answers[0]);                                       // Push
         if (g.Unit != 0) r.AddRange(new byte[] { 0x65, 0x00 });
         if (g.Exponent != 0) r.AddRange(new byte[] { 0x55, 0x00 });
@@ -96,17 +97,18 @@ internal static class EarlierPidBlock
     }
 
     /// <summary>Whether a descriptor has each report of the block, under its
-    /// ID and as long, and none of the three that are missing. Windows'
-    /// rebuilt copy of such a descriptor has them too. A device's own force
-    /// feedback reports have other IDs or lengths, and stay as they
-    /// are.</summary>
+    /// ID and as long, and neither Block Load nor PID Pool. Windows' rebuilt
+    /// copy of such a descriptor has them too. A device's own force feedback
+    /// reports have other IDs or lengths, and stay as they are.</summary>
     private static bool HasBlock(byte[] d)
     {
         var map = HidReportMap.Parse(d);
         foreach (var r in HidReportMap.Parse(HidDescriptorBuilder.MinimumViablePidFfbBlock).Reports)
         {
+            // An input report under PID State's ID is the pad's own.
+            if (r.Kind == HidReportKind.Input) continue;
             var own = map.Find(r.Kind, r.ReportId);
-            bool answer = r.Kind == HidReportKind.Feature && r.ReportId is >= 0x12 and <= 0x14;
+            bool answer = r.Kind == HidReportKind.Feature && r.ReportId is 0x12 or 0x13;
             if (answer ? own != null : own?.Bits != r.Bits) return false;
         }
         return true;

@@ -737,19 +737,41 @@ public sealed partial class HMController : IDisposable
         }
     }
 
-    /// <summary>Publish the current PID State Report (HID PID 1.0 §5.8).
-    /// Reflects current device state for the most-recently-referenced
-    /// effect. Update whenever Effect Operation Start/Stop, Device Reset,
-    /// Device Pause, or Actuators Enable/Disable changes the state. Until
-    /// the first call the report says power on and actuators enabled. A
-    /// Device Reset ends a pause and enables the actuators, and leaves the
-    /// power and the two switches as published. A program
-    /// reads it with <c>HidD_GetFeature</c>, or with
-    /// <c>HidD_GetInputReport</c> in the descriptor's own layout where the
-    /// descriptor declares it as an input report, as the SideWinder Force
-    /// Feedback 2's does.</summary>
-    /// <param name="effectBlockIndex">Currently active EBI (0 if none).</param>
-    /// <param name="flags">Bitfield of <see cref="PidStateFlags"/> reflecting current state.</param>
+    /// <summary>Send the PID State report (HID PID 1.0 §5.8), which tells a
+    /// game what became of an effect.
+    ///
+    /// <para>Call it when an effect starts, when it is stopped, and when it
+    /// has run its time, with that effect's number and
+    /// <see cref="PidStateFlags.EffectPlaying"/> set or clear. Windows marks
+    /// an effect as playing when the game starts it and takes the mark back
+    /// when this report says so. Without the call an effect that has run its
+    /// time stays "playing" for the game: <c>GetEffectStatus</c> returns
+    /// <c>DIEGES_PLAYING</c>, and the effect's state in
+    /// Windows.Gaming.Input is Running. Call it as well when a Device Control
+    /// report pauses the device, continues it, resets it or switches the
+    /// actuators, since a game reads those flags with
+    /// <c>GetForceFeedbackState</c>.</para>
+    ///
+    /// <para>Each call sends one input report, in the layout the descriptor
+    /// declares, ahead of the next input frame. A state that still waits
+    /// for a read is replaced by the next one of the same effect. The report
+    /// goes out on a controller whose descriptor declares PID State as an
+    /// input report of its own, which
+    /// <see cref="HidDescriptorBuilder.AddPidFfbBlock"/>'s block does and
+    /// the SideWinder Force Feedback 2. Through 2.4.4 no report went out.
+    /// On the UMDF2 backend it takes the 2.4.5 driver.</para>
+    ///
+    /// <para>A program can also ask for the latest state with
+    /// <c>HidD_GetInputReport</c>, or with <c>HidD_GetFeature</c> where the
+    /// descriptor declares it as a feature report. Until the first call it
+    /// says power on and actuators enabled. At a Device Reset the library
+    /// sends the state itself: no effect plays, a pause has ended, the
+    /// actuators are enabled, and the power and the two switches stay as
+    /// published.</para></summary>
+    /// <param name="effectBlockIndex">The effect's number, 0 for a change
+    /// that belongs to no effect. On a descriptor that counts 0 as an
+    /// effect's number the report does not go out with it.</param>
+    /// <param name="flags">The effect's and the device's state.</param>
     public void PublishPidState(byte effectBlockIndex, PidStateFlags flags)
     {
         ThrowIfDisposed();
@@ -761,8 +783,22 @@ public sealed partial class HMController : IDisposable
             if (view == IntPtr.Zero) return;
             SharedMemoryIO.WritePidState(view, ref _pidStateSeqNo,
                 effectBlockIndex, (byte)flags);
+            // Under the lock: the teardown marks the controller disposed
+            // under it before it closes the event and the USB/IP device.
+            if (_pidStateInput is not { } report || !report.CanSend(effectBlockIndex)) return;
+            if (UsbipHandle is { } usbip)
+                usbip.Device.SendPidState(effectBlockIndex, (byte)flags);
+            else
+            {
+                SharedMemoryIO.WritePidStateReport(view, effectBlockIndex, (byte)flags);
+                SharedMemoryIO.SignalInput(_inputEvent);
+            }
         }
     }
+
+    // The PID State input report of the descriptor Windows has, null for a
+    // descriptor without one.
+    private readonly Internal.PidStateInput? _pidStateInput;
 
     // T26-2: set once at ctor, read every frame in SubmitState. Only Xbox-
     // VID profiles have an XUSB companion (HMXInput.dll) that reads the
@@ -840,6 +876,7 @@ public sealed partial class HMController : IDisposable
         // On UMDF2 the same for a Bluetooth Xbox pad's form.
         else if (usbipHandle == null && presented.Inner.GuideInItsOwnReport)
             _guideReport = _reportBuilder.GuideReport;
+        _pidStateInput = presented.Inner.HasDescriptor ? Internal.PidStateInput.Find(presented.Inner.GetOrBuildReportMap()) : null;
         _unnumberedOutputs = usbipHandle == null && presented.Inner.UnnumberedOutputs;
         _keptAxes = _reportBuilder.KeepsLookups ? new float[HidReportBuilder.MaxKeptWrites] : null;
 

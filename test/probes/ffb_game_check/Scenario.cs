@@ -23,6 +23,10 @@ internal interface ITable
     void Take(int count);
     /// <summary>What is left a moment after the last call.</summary>
     List<string> Rest();
+    /// <summary>Asks until the answer is there. A state the program publishes
+    /// reaches the game in a report of its own, some time after the call.
+    /// False when it does not come.</summary>
+    bool Until(Func<bool> there);
     /// <summary>The Block Load report as the program sees it.</summary>
     (int Number, PidLoadStatus Status, int Ram) Load();
     void PublishPool(ushort ram, byte effects);
@@ -44,6 +48,7 @@ internal sealed class Scenario(ITable table, string label, Action<string, bool, 
     // effect, and Device Gain).
     const string StopAll = "O1C:03", Gain = "O1D:FF", Reset = "O1C:04";
     const string Ok = "0x00000000", Full = "0x80040201";   // DIERR_DEVICEFULL
+    const PidStateFlags Ready = PidStateFlags.ActuatorsEnabled | PidStateFlags.ActuatorPower, Playing = PidStateFlags.EffectPlaying;
 
     readonly List<string> _problems = new();
     readonly SortedSet<int> _held = new();
@@ -68,10 +73,16 @@ internal sealed class Scenario(ITable table, string label, Action<string, bool, 
         });
         Group("a new controller has a pool of 40, 32767 RAM, and a state with power on and actuators enabled", () =>
         {
-            Exact("state", Ok + " state=0x00000003");
             Exact("feature 13", Ok + " 13-FF-7F-28-03 | 80: 32767, scaled 32767 | 83: 40, scaled 40");
             Begins("feature 12", Ok + " 12-00-03-FF-7F ");
-            Begins("feature 14", Ok + " 14-00-12-00-00");
+            Begins("input 14", Ok + " 14-00-12-00");
+        });
+        Group("a published state reaches the game", () =>
+        {
+            // Windows starts to read the controller for the game on a thread
+            // of its own, some time after the acquire.
+            string want = State(Ready, held: false), answer = "";
+            if (!table.Until(() => { table.PublishState(0, Ready); return (answer = Ask("state")) == want; })) throw new Stopped($"state: {answer}, expected {want}");
         });
         Group("every report names its effect, and a change without a start does too", () =>
         {
@@ -95,9 +106,33 @@ internal sealed class Scenario(ITable table, string label, Action<string, bool, 
             Loaded(5);
             Start(5, "w");
             Send("set w envelope+norestart envelope=0,300000,0,100000", "O12:05000000002C01000064000000");
-            Exact("state", Ok + " state=0x00000002");
+            Sees("state", State(Ready, held: true));
             Begins("feature 12", $"{Ok} 12-05-01-{Left(5) & 0xFF:X2}-{Left(5) >> 8:X2} | 22: 5, scaled 5 | AC: {Left(5)}, scaled {Left(5)}");
             Send("stop a", "O1A:010300");
+        });
+        Group("the game learns from the published state which of its effects has ended", () =>
+        {
+            table.PublishState(2, Ready | Playing);
+            table.PublishState(3, Ready | Playing);
+            Exact("status b", Ok + " status=1");
+            table.PublishState(2, Ready);
+            Sees("status b", Ok + " status=0");
+            Exact("status s1", Ok + " status=1");
+            table.PublishState(3, Ready);
+            Sees("status s1", Ok + " status=0");
+            Exact("status w", Ok + " status=1");
+            Start(2, "b");
+            Exact("status b", Ok + " status=1");
+            table.PublishState(2, Ready);
+            Sees("status b", Ok + " status=0");
+        });
+        Group("a pause, the actuators, the power and both switches show in the game's state", () =>
+        {
+            foreach (var flags in new[] { Ready | PidStateFlags.DeviceIsPaused, PidStateFlags.SafetySwitch, PidStateFlags.ActuatorOverrideSwitch, Ready })
+            {
+                table.PublishState(0, flags);
+                Sees("state", State(flags, held: true));
+            }
         });
         Group("released effects give their numbers back, and the next one is number 1", () =>
         {
@@ -140,10 +175,13 @@ internal sealed class Scenario(ITable table, string label, Action<string, bool, 
         {
             Make("r", "constant", "5000");
             Start(1, "r");
-            table.PublishState(1, PidStateFlags.EffectPlaying | PidStateFlags.ActuatorPower);
+            table.PublishState(1, PidStateFlags.ActuatorPower | Playing);
+            Sees("state", State(PidStateFlags.ActuatorPower, held: true));
             Send("command 1", "O1A:010300", "O1B:01", Reset, Gain);
             _held.Clear();
-            Begins("feature 14", Ok + " 14-00-12-00-00");
+            // Nobody published this one: the controller sent it.
+            Sees("state", State(Ready, held: false));
+            Begins("input 14", Ok + " 14-00-12-00");
             Take(1);
             Send("start r", "F11:010000", "O15:01" + Word(5000), Effect(1, 1), "O1A:010101");
             Loaded(1);
@@ -332,6 +370,28 @@ internal sealed class Scenario(ITable table, string label, Action<string, bool, 
     {
         string answer = Ask(command);
         if (answer != want) Problem($"{command}: {answer}, expected {want}");
+    }
+
+    /// <summary>The answer once the state published before has reached the
+    /// game.</summary>
+    void Sees(string command, string want)
+    {
+        string answer = "";
+        if (!table.Until(() => (answer = Ask(command)) == want)) throw new Stopped($"{command}: {answer}, expected {want}");
+    }
+
+    /// <summary>GetForceFeedbackState (dinput.h, DIGFFS_*): no effect held
+    /// and so none that plays, then each flag of the device as on or
+    /// off.</summary>
+    static string State(PidStateFlags flags, bool held)
+    {
+        int state = held ? 0 : 0x3;
+        if (flags.HasFlag(PidStateFlags.DeviceIsPaused)) state |= 0x4;
+        state |= flags.HasFlag(PidStateFlags.ActuatorsEnabled) ? 0x10 : 0x20;
+        state |= flags.HasFlag(PidStateFlags.ActuatorPower) ? 0x40 : 0x80;
+        state |= flags.HasFlag(PidStateFlags.SafetySwitch) ? 0x100 : 0x200;
+        state |= flags.HasFlag(PidStateFlags.ActuatorOverrideSwitch) ? 0x400 : 0x800;
+        return $"{Ok} state=0x{state:X8}";
     }
 
     void Send(string command, params string[] want)

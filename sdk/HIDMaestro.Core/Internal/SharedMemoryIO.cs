@@ -111,10 +111,13 @@ internal static partial class SharedMemoryIO
     //   UCHAR   BlockFreeReportId           offset 32  (v1.3.7: 0=canonical 0x1B)
     //   UCHAR   DeviceControlReportId       offset 33  (v1.3.7: 0=canonical 0x1C)
     //   UCHAR   BlockLoadIndexMax           offset 34  (2.4.5: 0=no Block Load declared)
-    //   UCHAR   _pad2                       offset 35
+    //   UCHAR   StateReportAtReset          offset 35  (2.4.5: 1=the driver sends a reset's state)
     //   ULONG   EbiAllocBitmapHigh          offset 36  (2.4.5: numbers 33 to 40)
-    //   total: 40 bytes
-    public const int PID_STATE_SIZE                  = 40;
+    //   ULONG   StateReportEpoch            offset 40  (2.4.5)
+    //   ULONG   StateReportCount            offset 44  (2.4.5)
+    //   USHORT  StateReports[64]            offset 48  (2.4.5: number, flags)
+    //   total: 176 bytes, 40 before 2.4.5
+    public const int PID_STATE_SIZE                  = 176;
     public const int PID_OFFSET_SEQNO                = 0;
     public const int PID_OFFSET_ENABLED              = 4;
     public const int PID_OFFSET_BL_EBI               = 8;
@@ -134,7 +137,12 @@ internal static partial class SharedMemoryIO
     public const int PID_OFFSET_BLOCK_FREE_RID       = 32;
     public const int PID_OFFSET_DEVICE_CONTROL_RID   = 33;
     public const int PID_OFFSET_BL_INDEX_MAX         = 34;
+    public const int PID_OFFSET_STATE_AT_RESET       = 35;
     public const int PID_OFFSET_EBI_BITMAP_HIGH      = 36;
+    public const int PID_OFFSET_STATE_EPOCH          = 40;
+    public const int PID_OFFSET_STATE_COUNT          = 44;
+    public const int PID_OFFSET_STATE_SLOTS          = 48;
+    public const int PID_STATE_SLOTS                 = 64;
 
     /// <summary>The most effects a game holds at once on any device, the
     /// driver's HIDMAESTRO_PID_MAX_EFFECTS: the effect numbers the PID
@@ -989,9 +997,12 @@ internal static partial class SharedMemoryIO
             // then, GetFeature(0x13) returns STATUS_NO_SUCH_DEVICE
             // per the vJoy "FFB not enabled" convention, but if a path
             // ever bypasses that gate, sane bytes are present.
-            // PID_STATE_SIZE is small (40 bytes) but bulk-zero is still
-            // a single P/Invoke vs PID_STATE_SIZE separate WriteBytes.
+            // The epoch goes up where everything else starts over, so a
+            // driver that still holds an earlier controller's section takes
+            // this one's states from the first (driver.c QueueStateReports).
+            int epoch = Marshal.ReadInt32(view, PID_OFFSET_STATE_EPOCH) + 1;
             Marshal.Copy(new byte[PID_STATE_SIZE], 0, view, PID_STATE_SIZE);
+            Marshal.WriteInt32(view, PID_OFFSET_STATE_EPOCH, epoch);
             Marshal.WriteInt16(view, PID_OFFSET_POOL_RAMSIZE, 200);
             Marshal.WriteByte (view, PID_OFFSET_POOL_MAXSIM, 10);
             // MemoryManagement stays 0 (host-managed pool, no shared param blocks).
@@ -1038,9 +1049,18 @@ internal static partial class SharedMemoryIO
             var (ram, effects, managed, shared) = Usbip.FeatureStubTable.PidPool(profile)
                 ?? (PID_MAX_RAM, (byte)ids.EffectNumbers, true, true);
             WritePidPool(view, ref seqNo, ram, effects, managed, shared);
-            WritePidState(view, ref seqNo, 0, (byte)(PidStateFlags.ActuatorsEnabled | PidStateFlags.ActuatorPower));
+            WritePidState(view, ref seqNo, 0, PID_STATE_READY);
+            if (PidStateInput.Find(profile.GetOrBuildReportMap()) is { } report && report.CanSend(0))
+            {
+                Marshal.WriteByte(view, PID_OFFSET_STATE_AT_RESET, 1);
+                WritePidStateReport(view, 0, PID_STATE_READY);
+            }
         }
     }
+
+    /// <summary>The state of a device that is ready to play: power on,
+    /// actuators enabled.</summary>
+    internal const byte PID_STATE_READY = (byte)(PidStateFlags.ActuatorsEnabled | PidStateFlags.ActuatorPower);
 
     /// <summary>The start of a seqlocked write to the PID state section: an
     /// odd SeqNo past the section's own. Every writer counts on that one
@@ -1173,6 +1193,29 @@ internal static partial class SharedMemoryIO
             Marshal.WriteByte(view, PID_OFFSET_STATE_FLAGS, stateFlags);
             PidStateEndWrite(view, ref seqNo);
         }
+    }
+
+    /// <summary>Put a state in the section's next slot, for the UMDF2 driver
+    /// to send as the PID State input report (driver.c QueueStateReports). The
+    /// caller then signals the input event, on which the driver's worker
+    /// waits. The slot is one 16-bit store, and the count after it a release
+    /// store, so the driver never reads half a state.</summary>
+    internal static unsafe void WritePidStateReport(IntPtr view, byte effectBlockIndex, byte stateFlags)
+    {
+        lock (s_pidStateViews)
+        {
+            byte* v = (byte*)view;
+            uint count = *(uint*)(v + PID_OFFSET_STATE_COUNT);
+            *(ushort*)(v + PID_OFFSET_STATE_SLOTS + count % PID_STATE_SLOTS * 2) = (ushort)(effectBlockIndex | stateFlags << 8);
+            Volatile.Write(ref *(uint*)(v + PID_OFFSET_STATE_COUNT), count + 1);
+        }
+    }
+
+    /// <summary>Wake the driver's worker for something other than a
+    /// frame.</summary>
+    internal static void SignalInput(IntPtr inputEvent)
+    {
+        if (inputEvent != IntPtr.Zero) SetEvent(inputEvent);
     }
 
     /// <summary>v1.1.37: seqlocked read of the Block Load fields the

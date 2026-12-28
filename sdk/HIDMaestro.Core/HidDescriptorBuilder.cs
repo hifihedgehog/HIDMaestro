@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using HIDMaestro.Internal;
 
 namespace HIDMaestro;
 
@@ -62,6 +63,10 @@ public sealed class HidDescriptorBuilder
     // report ID 0x11. Null without the block, and once raw bytes have ended
     // the collection the block is in.
     private int? _pidFfbBlockAt;
+
+    // Where they end, 0 without the block. The input report among them gets
+    // its ID when the descriptor is built (Build).
+    private int _pidFfbBlockEnd;
 
     // The Usage Page in effect after the last emitted item, or 0xFFFF when
     // unknown. AddStick emits no page of its own, so a stick added after
@@ -511,6 +516,7 @@ public sealed class HidDescriptorBuilder
     private void PutInput(byte[] items)
     {
         _bytes.InsertRange(_pidFfbBlockAt ?? _bytes.Count, items);
+        if (_pidFfbBlockAt != null) _pidFfbBlockEnd += items.Length;
         _pidFfbBlockAt += items.Length;
     }
 
@@ -863,8 +869,9 @@ public sealed class HidDescriptorBuilder
     /// Force (0x15), Set Ramp Force (0x16), Custom Force Data (0x17),
     /// Download Force Sample (0x18), Effect Operation (0x1A), Block Free
     /// (0x1B), Device Control (0x1C), Device Gain (0x1D), Set Custom
-    /// Force (0x1E): plus four Feature reports, Create New Effect
-    /// (0x11), Block Load (0x12), PID Pool (0x13) and PID State (0x14).
+    /// Force (0x1E): plus three Feature reports, Create New Effect
+    /// (0x11), Block Load (0x12) and PID Pool (0x13), and one Input report,
+    /// PID State (0x14).
     ///
     /// <para><b>The controller numbers the effects.</b> For each effect a
     /// game makes, DirectInput sends Create New Effect, reads the effect's
@@ -880,8 +887,14 @@ public sealed class HidDescriptorBuilder
     /// <para><b>The pool.</b> A controller with this block has a pool of 40
     /// effects from the moment it exists.
     /// <see cref="HMController.PublishPidPool"/> replaces it with your
-    /// device's own numbers, and <see cref="HMController.PublishPidState"/>
-    /// sets what PID State answers.</para>
+    /// device's own numbers.</para>
+    ///
+    /// <para><b>The end of an effect.</b> A game learns that an effect is
+    /// over from the PID State report, which the controller sends at each
+    /// <see cref="HMController.PublishPidState"/>. Call it when an effect
+    /// starts, when it is stopped and when its time has run out. The report
+    /// has ID 0x14, or the first free one from 0x1F up where an input report
+    /// of your own has 0x14.</para>
     ///
     /// <para><b>The place of the call does not matter.</b> The block stands
     /// behind every input that this builder adds, before the call or after it,
@@ -942,6 +955,7 @@ public sealed class HidDescriptorBuilder
         _hasPidFfbBlock = true;
         _pidFfbBlockAt = _bytes.Count;
         _bytes.AddRange(MinimumViablePidFfbBlock);
+        _pidFfbBlockEnd = _bytes.Count;
         return this;
     }
 
@@ -1185,18 +1199,36 @@ public sealed class HidDescriptorBuilder
         d.AddRange(new byte[] { 0x75, 0x06, 0xB1, 0x01 });
         d.Add(0xC0);
 
-        d.AddRange(PidAnswerReports);
+        d.AddRange(PidAnswerReports());
 
         return d.ToArray();
     }
 
-    /// <summary>The end of the block: the three feature reports the driver
-    /// answers. Through 2.4.4 the block ended before them, and
+    /// <summary>The report ID of the block's PID State report.</summary>
+    private const byte PidStateId = 0x14;
+
+    /// <summary>The ID that report gets beside the other reports of a
+    /// descriptor: 0x14, or where an input report among them has that ID, the
+    /// first from 0x1F up that none of them has.</summary>
+    internal static byte PidStateIdBeside(byte[] others)
+    {
+        var map = HidReportMap.Parse(others);
+        if (map.Find(HidReportKind.Input, PidStateId) == null) return PidStateId;
+        for (int id = 0x1F; id <= 0xFF; id++)
+        {
+            bool free = true;
+            foreach (var r in map.Reports) free &= r.ReportId != id;
+            if (free) return (byte)id;
+        }
+        return PidStateId;
+    }
+
+    /// <summary>The end of the block: the two feature reports the driver
+    /// answers, and the input report that tells a game an effect's end.
+    /// Through 2.4.4 the block ended before them, and
     /// <see cref="EarlierPidBlock"/> gives them to a descriptor of that
     /// time.</summary>
-    internal static byte[] PidAnswerReports => BuildPidAnswerReports();
-
-    private static byte[] BuildPidAnswerReports()
+    internal static byte[] PidAnswerReports(byte stateId = PidStateId)
     {
         // Push and Pop leave the global items as Create New Effect does, for
         // whatever a program appends after the block.
@@ -1229,13 +1261,15 @@ public sealed class HidDescriptorBuilder
         d.AddRange(new byte[] { 0x75, 0x06, 0x95, 0x01, 0xB1, 0x03 });
         d.Add(0xC0);
 
-        // PID State (Feature, ID 0x14), the flags in the order of PidStateFlags
-        d.AddRange(new byte[] { 0x09, 0x92, 0xA1, 0x02, 0x85, 0x14 });
-        d.AddRange(new byte[] { 0x09, 0x22, 0x25, 0x28, 0x45, 0x28 });
-        d.AddRange(new byte[] { 0x75, 0x08, 0x95, 0x01, 0xB1, 0x02 });
+        // PID State (Input, ID 0x14), the flags in the order of
+        // PidStateFlags. The effect's number starts at 1, as PID 1.0 has it,
+        // so number 0 is none (PidStateInput.CanSend).
+        d.AddRange(new byte[] { 0x09, 0x92, 0xA1, 0x02, 0x85, stateId });
+        d.AddRange(new byte[] { 0x09, 0x22, 0x15, 0x01, 0x25, 0x28, 0x35, 0x01, 0x45, 0x28 });
+        d.AddRange(new byte[] { 0x75, 0x08, 0x95, 0x01, 0x81, 0x02 });
         d.AddRange(new byte[] { 0x09, 0x9F, 0x09, 0xA0, 0x09, 0xA4, 0x09, 0xA5, 0x09, 0xA6, 0x09, 0x94 });
-        d.AddRange(new byte[] { 0x25, 0x01, 0x45, 0x01, 0x75, 0x01, 0x95, 0x06, 0xB1, 0x02 });
-        d.AddRange(new byte[] { 0x75, 0x02, 0x95, 0x01, 0xB1, 0x03 });
+        d.AddRange(new byte[] { 0x15, 0x00, 0x25, 0x01, 0x35, 0x00, 0x45, 0x01, 0x75, 0x01, 0x95, 0x06, 0x81, 0x02 });
+        d.AddRange(new byte[] { 0x75, 0x02, 0x95, 0x01, 0x81, 0x03 });
         d.Add(0xC0);
         d.Add(0xB4);
 
@@ -1249,6 +1283,20 @@ public sealed class HidDescriptorBuilder
         var result = new List<byte>(_bytes);
         if (_collectionOpen)
             result.Add(0xC0); // End Collection (Application)
+        if (_pidFfbBlockEnd > 0)
+        {
+            // Known only now, since an input can come before the block or
+            // after it.
+            int length = PidAnswerReports().Length, at = _pidFfbBlockEnd - length;
+            var others = new List<byte>(result);
+            others.RemoveRange(at, length);
+            byte id = PidStateIdBeside(others.ToArray());
+            if (id != PidStateId)
+            {
+                result.RemoveRange(at, length);
+                result.InsertRange(at, PidAnswerReports(id));
+            }
+        }
         return result.ToArray();
     }
 

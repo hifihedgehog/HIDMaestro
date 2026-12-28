@@ -30,6 +30,12 @@ internal static class SelfTest
         ("the RAM size is 65535", "a published pool of 16"),
         ("a reset does nothing", "a reset frees every number"),
         ("the state after a reset is as published", "a reset frees every number"),
+        ("a reset sends no state", "a reset frees every number"),
+        ("the game never learns that an effect has ended", "the game learns from the published state"),
+        ("one effect's end ends every effect", "the game learns from the published state"),
+        ("a pause does not show", "a pause, the actuators"),
+        ("the two switches are swapped", "a pause, the actuators"),
+        ("no state reaches the game", "a published state reaches the game"),
         ("a new controller has no pool", "a new controller has a pool"),
         ("a new controller has no power", "a new controller has a pool"),
         ("Y is listed before X", "the game finds the controller"),
@@ -68,9 +74,9 @@ internal static class SelfTest
         }
     }
 
-    /// <summary>The checks of the two plays without a fault: 14 groups on
+    /// <summary>The checks of the two plays without a fault: 17 groups on
     /// the joystick, 3 on the gamepad, and the last line of each.</summary>
-    const int Groups = 14 + 3 + 2;
+    const int Groups = 17 + 3 + 2;
 
     static (int Passed, List<string> Failed) Play(int bits, string fault)
     {
@@ -94,6 +100,9 @@ internal static class SelfTest
         (int, PidLoadStatus, int) _load = (0, 0, 0x7FFF);
         int _cap = 40, _made;
         byte _stateNumber, _state = 0x12;
+        // What the game's side of Windows has heard of it.
+        readonly HashSet<int> _playing = new();
+        int _flags;
         bool _fresh = true, _publishing, _killed;
 
         bool Fault(string name) => fault == name;
@@ -101,6 +110,8 @@ internal static class SelfTest
         public string Start(int bits)
         {
             _fresh = true;
+            _playing.Clear();
+            _flags = 0;
             return $"ready {(Fault("the game is of the other width") ? 96 - bits : bits)}";
         }
 
@@ -109,7 +120,26 @@ internal static class SelfTest
         public void Take(int count) => _reports.RemoveRange(0, count);
         public (int Number, PidLoadStatus Status, int Ram) Load() => _load;
         public void PublishPool(ushort ram, byte effects) { if (!Fault("a published pool is not kept to")) _cap = effects; }
-        public void PublishState(byte number, PidStateFlags flags) => (_stateNumber, _state) = (number, (byte)flags);
+        public bool Until(Func<bool> there) => there();
+        public void PublishState(byte number, PidStateFlags flags)
+        {
+            (_stateNumber, _state) = (number, (byte)flags);
+            SendState();
+        }
+
+        /// <summary>The PID State report on its way to the game.</summary>
+        void SendState()
+        {
+            if (Fault("no state reaches the game")) return;
+            bool Has(PidStateFlags f) => (_state & (byte)f) != 0;
+            bool safety = Has(PidStateFlags.SafetySwitch), over = Has(PidStateFlags.ActuatorOverrideSwitch);
+            if (Fault("the two switches are swapped")) (safety, over) = (over, safety);
+            _flags = (Has(PidStateFlags.DeviceIsPaused) && !Fault("a pause does not show") ? 0x4 : 0) | (Has(PidStateFlags.ActuatorsEnabled) ? 0x10 : 0x20)
+                | (Has(PidStateFlags.ActuatorPower) ? 0x40 : 0x80) | (safety ? 0x100 : 0x200) | (over ? 0x400 : 0x800);
+            if (Has(PidStateFlags.EffectPlaying)) _playing.Add(_stateNumber);
+            else if (!Fault("the game never learns that an effect has ended")) _playing.Remove(_stateNumber);
+            if (!Has(PidStateFlags.EffectPlaying) && _stateNumber != 0 && Fault("one effect's end ends every effect")) _playing.Clear();
+        }
         public void Publishing(bool on) => _publishing = on;
         public void Kill() { _effects.Clear(); _killed = true; }
         public void Quit()
@@ -124,14 +154,15 @@ internal static class SelfTest
             if (Fault("a report comes twice") && report == "O15:017017") _reports.Add(report);
         }
 
-        void Reset()
+        void Reset(bool asked = false)
         {
             Out("O1C:04");
             if (Fault("a reset does nothing") || Fault("a killed game's numbers stay taken") && _killed) return;
             _numbers.Clear();
             _load = (0, 0, 0x7FFF);
-            if (!Fault("the state after a reset is as published"))
-                (_stateNumber, _state) = (0, (byte)(_state & ~0x21 | 0x02));
+            if (Fault("the state after a reset is as published")) return;
+            (_stateNumber, _state) = (0, (byte)(_state & ~0x21 | 0x02));
+            if (!asked || !Fault("a reset sends no state")) SendState();
         }
 
         void AfterAcquire(bool all)
@@ -213,6 +244,7 @@ internal static class SelfTest
             switch (w[0])
             {
                 case "open":
+                    SendState();
                     string axes = Fault("Y is listed before X") ? "Y*#1/0,X*#0/0" : "X*#0/0,Y*#1/0";
                     return Ok + $" name=\"HIDMaestro Ffb Trial\" force={(Fault("no force feedback") ? "no" : "yes")} axes={axes},Z#2,Rz#5,Rx#3,Ry#4 felt={(Fault("Y is listed before X") ? "Y,X" : "X,Y")}";
                 case "effects": return Ok + $" count={(Fault("ten effects are offered") ? 10 : 11)} GUID_ConstantForce,GUID_RampForce";
@@ -222,13 +254,14 @@ internal static class SelfTest
                     foreach (var e in _effects.Values.OrderBy(e => e.Number)) Unload(e);
                     Reset();
                     return Ok;
-                case "state": return Ok + $" state=0x{(_numbers.Count == 0 ? 3 : 2):X8}";
-                case "feature": return Feature(w[1]);
+                case "state": return Ok + $" state=0x{(_numbers.Count == 0 ? 3 : _flags == 0 ? 2 : 0) | _flags:X8}";
+                case "status": return Ok + $" status={(_playing.Contains(_effects[w[1]].Number) ? 1 : 0)}";
+                case "feature" or "input": return Feature(w[1]);
                 case "command":
                     if (w[1] == "1")
                     {
                         foreach (var e in _effects.Values.OrderBy(e => e.Number)) Unload(e);
-                        Reset();
+                        Reset(asked: true);
                         Out("O1D:FF");
                     }
                     else
@@ -256,8 +289,9 @@ internal static class SelfTest
                 case "start":
                     if (_effects[w[1]].Number == 0) Download(_effects[w[1]]);
                     Out($"O1A:{Seen(_effects[w[1]]):X2}0101");
+                    _playing.Add(_effects[w[1]].Number);
                     return Ok;
-                case "stop": Out($"O1A:{Seen(_effects[w[1]]):X2}0300"); return Ok;
+                case "stop": Out($"O1A:{Seen(_effects[w[1]]):X2}0300"); _playing.Remove(_effects[w[1]].Number); return Ok;
                 case "drop": Unload(_effects[w[1]]); _effects.Remove(w[1]); return Ok + " left=0";
                 case "close":
                     foreach (var e in _effects.Values.Where(e => e.Number > 0).Skip(Fault("a closing game leaves an effect") ? 1 : 0)) Unload(e);

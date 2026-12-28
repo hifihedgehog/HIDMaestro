@@ -27,6 +27,9 @@ internal sealed class PidStateInput
 
     private readonly (HidField Field, int Element)?[] _items = new (HidField, int)?[Usages.Length];
 
+    // The report holds the state and nothing else of the device's.
+    private bool _alone = true;
+
     public byte ReportId { get; private init; }
 
     /// <summary>The report's length, the ID byte included.</summary>
@@ -44,10 +47,12 @@ internal sealed class PidStateInput
             bool any = false;
             foreach (var f in report.Fields)
             {
-                if (f.Constant || !f.Variable || f.Usages.Length == 0 || f.BitSize is < 1 or > 32) continue;
+                if (f.Constant) continue;
+                if (!f.Variable || f.Usages.Length == 0 || f.BitSize is < 1 or > 32) { found._alone = false; continue; }
                 for (int e = 0; e < f.Count && e < 256; e++)
                 {
                     uint usage = f.UsageAt(e);
+                    if (usage >> 16 != 0x0F) found._alone = false;
                     int item = usage >> 16 == 0x0F ? Usages.IndexOf((byte)usage) : -1;
                     if (item < 0 || (usage & 0xFF00) != 0 || found._items[item] != null) continue;
                     found._items[item] = (f, e);
@@ -58,6 +63,22 @@ internal sealed class PidStateInput
         }
         return null;
     }
+
+    /// <summary>Whether the device can send the report by itself with this
+    /// effect number. Not where the state shares its report with the
+    /// controls, whose place in it would read as a stick in a corner. Nor
+    /// with number 0, no effect, where the descriptor counts 0 as an effect's
+    /// number: Windows would take it for an effect the game never made. PID
+    /// 1.0 and the devices that send the report count from 1.</summary>
+    public bool CanSend(byte effectBlockIndex) =>
+        _alone && (effectBlockIndex != 0 || _items[0] is not { } number || number.Field.LogicalMin > 0);
+
+    /// <summary>Whether two input reports are both this one and name the same
+    /// effect.</summary>
+    public bool SameEffect(byte[] a, byte[] b) =>
+        a.Length == FrameBytes && b.Length == FrameBytes && a[0] == ReportId && b[0] == ReportId
+        && (_items[0] is not { } n
+            || HidReportMap.ReadData(a.AsSpan(1), n.Field, n.Element) == HidReportMap.ReadData(b.AsSpan(1), n.Field, n.Element));
 
     /// <summary>The report with this state in it. A flag the descriptor has
     /// no item for is left out.</summary>

@@ -32,6 +32,8 @@ internal static class Wire
         NewController();
         Numbers();
         Reset();
+        States();
+        OwnReports();
         Pools();
         Limits();
         NoBlock();
@@ -44,7 +46,9 @@ internal static class Wire
         Console.WriteLine("\n-- The pool and the state a controller has from its creation --");
         using var d = new Device(Pad().AddPidFfbBlock().Build(), Index);
         Check("Pool answers 32767 RAM and 40 effects, managed by the device and shared", d.Get(0x13) == "13FF7F2803", d.Get(0x13));
-        Check("State answers no effect, power on and actuators enabled", d.Get(0x14) == "140012", d.Get(0x14));
+        Check("State answers no effect, power on and actuators enabled", d.State() == "140012", d.State());
+        string first = d.Next();
+        Check("and the first report the host reads says so", first == "140012", first);
         Check("Block Load answers no number and Error until a game makes an effect", d.Get(0x12) == "1200030000", d.Get(0x12));
         Check("the section holds Block Load's highest number, 41", d.Byte(SharedMemoryIO.PID_OFFSET_BL_INDEX_MAX) == 41, $"{d.Byte(SharedMemoryIO.PID_OFFSET_BL_INDEX_MAX)}");
         Check("no Pool read was refused", d.Refusals == 0, $"{d.Refusals}");
@@ -87,17 +91,97 @@ internal static class Wire
             d.PublishState(35, PidStateFlags.DeviceIsPaused | PidStateFlags.SafetySwitch | PidStateFlags.ActuatorOverrideSwitch | PidStateFlags.ActuatorPower | PidStateFlags.EffectPlaying);
             void Control(byte c) { if (pipe) d.Write(0x1C, c); else d.SetReport(0x02, 0x1C, c); }
             foreach (byte c in new byte[] { 1, 2, 3, 5, 6 }) Control(c);
-            Check($"the other device commands {way} free nothing and leave the state", d.Count == 35 && d.Get(0x14) == "14233D", $"{d.Show}, {d.Get(0x14)}");
+            Check($"the other device commands {way} free nothing and leave the state", d.Count == 35 && d.State() == "14233D", $"{d.Show}, {d.State()}");
+            string published = d.Next(), last = d.Next();
+            Check("the host reads the new controller's state, then the published one", published == "140012" && last == "14233D", $"{published} {last}");
+            uint read = d.Ask();
             Control(4);
             Check($"a reset {way} frees every number", d.Taken == 0 && d.Count == 0, d.Show);
-            Check("the state names no effect, is neither paused nor playing, has the actuators enabled, and keeps power and both switches", d.Get(0x14) == "14001E", d.Get(0x14));
+            Check("the state names no effect, is neither paused nor playing, has the actuators enabled, and keeps power and both switches", d.State() == "14001E", d.State());
+            string sent = d.Answer(read);
+            Check("and goes out as a report by itself", sent == "14001E", sent);
             Check("Block Load has no number and the whole pool's RAM, and the pool stays", d.Get(0x12) == "120003FF7F" && d.Get(0x13) == "13FF7F2803", $"{d.Get(0x12)} {d.Get(0x13)}");
             Check("the next effect is number 1", d.Create() == "120101C57C", d.Get(0x12));
         }
         using var off = new Device(Pad().AddPidFfbBlock().Build(), Index + 4);
         off.PublishState(3, PidStateFlags.DeviceIsPaused);
         off.Write(0x1C, 4);
-        Check("a reset does not switch the power on", off.Get(0x14) == "140002", off.Get(0x14));
+        Check("a reset does not switch the power on", off.State() == "140002", off.State());
+    }
+
+    static void States()
+    {
+        const PidStateFlags Ready = PidStateFlags.ActuatorsEnabled | PidStateFlags.ActuatorPower, Plays = Ready | PidStateFlags.EffectPlaying;
+        Console.WriteLine("\n-- The state report --");
+        using var d = new Device(Pad().AddPidFfbBlock().Build(), Index + 9);
+        d.Next();
+        uint read = d.Ask();
+        d.PublishState(3, Plays);
+        string got = d.Answer(read);
+        Check("a published state answers the read that waits", got == "140332", got);
+        d.PublishState(1, Plays);
+        d.PublishState(2, Plays);
+        d.PublishState(1, Ready);
+        got = $"{d.Next()} {d.Next()}";
+        Check("a state that waits for a read gives its place to the effect's next one", got == "140232 140112", got);
+        for (int round = 0; round < 3; round++)
+            for (int n = 1; n <= 40; n++) d.PublishState((byte)n, round == 1 ? Ready : Plays);
+        var all = Enumerable.Range(1, 40).Select(_ => d.Next()).ToList();
+        Check("40 effects published three times while nothing reads are 40 reports, each with the newest state",
+            all.SequenceEqual(Enumerable.Range(1, 40).Select(n => $"14{n:X2}32")), $"{all[0]} to {all[^1]}");
+        d.PublishState(7, Plays);
+        d.Replug();
+        got = d.Next();
+        Check("a new import reads the device's state first, with no effect playing", got == "140012", got);
+        d.PublishState(7, Ready);
+        got = d.Next();
+        Check("and none of what waited before it", got == "140712", got);
+    }
+
+    /// <summary>Descriptors a program wrote itself, or in part.</summary>
+    static void OwnReports()
+    {
+        const PidStateFlags Ready = PidStateFlags.ActuatorsEnabled | PidStateFlags.ActuatorPower;
+        Console.WriteLine("\n-- The state report of a program's own descriptor --");
+        byte[] zero = Pad().AddPidFfbBlock().Build();
+        // The last one: Set Periodic, an output report, begins the same way.
+        int at = zero.AsSpan().LastIndexOf(new byte[] { 0x85, 0x14, 0x09, 0x22, 0x15, 0x01, 0x25, 0x28, 0x35, 0x01 });
+        Check("the block's PID State report is where this looks for it", at > 0);
+        if (at > 0)
+        {
+            zero[at + 5] = 0;
+            using var d = new Device(zero, Index + 10);
+            d.PublishState(0, Ready);
+            d.PublishState(7, Ready);
+            string got = d.Next();
+            Check("where 0 counts as an effect's number, no report has it", got == "140712", got);
+        }
+
+        // The pad's input report has the ID the block's State report has.
+        HidDescriptorBuilder Own(bool block)
+        {
+            var b = new HidDescriptorBuilder().Joystick().AddRaw(new byte[] { 0x85, 0x14 }).AddStick("Left", 16);
+            if (block) b.AddPidFfbBlock();
+            return b.AddButtons(8);
+        }
+        var without = HidReportMap.Parse(Own(false).Build()).Find(HidReportKind.Input, 0x14)!;
+        byte[] with = Own(true).Build();
+        var map = HidReportMap.Parse(with);
+        var own = map.Find(HidReportKind.Input, 0x14)!;
+        Check("a pad whose own input report is 0x14 keeps it as it was, and the state gets 0x1F",
+            own.Bits == without.Bits && PidStateInput.Find(map) is { ReportId: 0x1F, FrameBytes: 3 },
+            $"{own.Bits} bits, {without.Bits} without the block, state 0x{PidStateInput.Find(map)?.ReportId:X2}");
+        using (var d = new Device(with, Index + 11))
+        {
+            string got = $"{d.Next()} {d.State(0x1F)}";
+            Check("and goes out under it", got == "1F0012 1F0012", got);
+        }
+
+        // One report for the controls and the state.
+        byte[] shared = Pad().AddPidFfbBlock().Build();
+        shared[at + 1] = 0x01;
+        Check("a state in one report with the controls does not go out by itself",
+            at > 0 && PidStateInput.Find(HidReportMap.Parse(shared)) is { ReportId: 1 } one && !one.CanSend(0) && !one.CanSend(1));
     }
 
     static void Pools()
@@ -163,7 +247,8 @@ internal static class Wire
         readonly UsbipEmulatedDevice _device;
         readonly string _path = Path.Combine(Path.GetTempPath(), $"hm-ffb-{Environment.ProcessId}.sock");
         readonly Socket _host, _server;
-        readonly byte _out;
+        readonly byte _out, _in;
+        UsbipServer.Connection _connection;
         uint _seq = 100, _publish;
 
         public Device(byte[] descriptor, int index)
@@ -183,6 +268,7 @@ internal static class Wire
             if (ids.DeclaresBlockLoad || ids.DeclaresPool) Plant("s_pidStateViews", "s_pidStateHandles", SharedMemoryIO.PID_STATE_SIZE);
             _device = new UsbipEmulatedDevice(profile, index);
             _out = _device.Descriptors.Endpoints.Values.Where(e => e.TransferType == 3 && !e.IsIn).Select(e => e.Address).FirstOrDefault();
+            _in = _device.Descriptors.Endpoints.Values.Where(e => e.TransferType == 3 && e.IsIn).Select(e => e.Address).FirstOrDefault();
 
             File.Delete(_path);
             using (var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified))
@@ -193,7 +279,13 @@ internal static class Wire
                 _host.Connect(new UnixDomainSocketEndPoint(_path));
                 _server = listener.Accept();
             }
-            // The server's connection with no server: what its sends use.
+            _connection = Import();
+        }
+
+        /// <summary>The server's connection with no server: what its sends
+        /// use.</summary>
+        UsbipServer.Connection Import()
+        {
             var connection = (UsbipServer.Connection)RuntimeHelpers.GetUninitializedObject(typeof(UsbipServer.Connection));
             void Set(string field, object value) =>
                 (typeof(UsbipServer.Connection).GetField(field, Hidden) ?? throw new MissingFieldException("Connection", field)).SetValue(connection, value);
@@ -201,6 +293,14 @@ internal static class Wire
             Set("_sendLock", new object());
             Set("_tx", new byte[UsbipProtocol.HeaderSize + 4096]);
             if (!_device.TryClaimConnection(connection)) throw new IOException("the device refused the connection");
+            return connection;
+        }
+
+        /// <summary>The import ends and a new one takes the device.</summary>
+        public void Replug()
+        {
+            _device.DetachConnection(_connection);
+            _connection = Import();
         }
 
         static Dictionary<int, T> Cache<T>(string name) =>
@@ -237,7 +337,12 @@ internal static class Wire
         public string Show => $"numbers 0x{Taken:X10}, count {Count}";
 
         public void PublishPool(ushort ram, byte effects) { lock (SharedMemoryIO.PidStateLock) SharedMemoryIO.WritePidPool(Section, ref _publish, ram, effects, deviceManagedPool: true, sharedParameterBlocks: true); }
-        public void PublishState(byte number, PidStateFlags flags) { lock (SharedMemoryIO.PidStateLock) SharedMemoryIO.WritePidState(Section, ref _publish, number, (byte)flags); }
+        /// <summary>HMController.PublishPidState on a USB/IP device.</summary>
+        public void PublishState(byte number, PidStateFlags flags)
+        {
+            lock (SharedMemoryIO.PidStateLock) SharedMemoryIO.WritePidState(Section, ref _publish, number, (byte)flags);
+            _device.SendPidState(number, (byte)flags);
+        }
         public void PublishLoad(byte number, ushort ram) { lock (SharedMemoryIO.PidStateLock) SharedMemoryIO.WritePidBlockLoad(Section, ref _publish, number, 1, ram); }
 
         /// <summary>GET_REPORT(Feature).</summary>
@@ -246,6 +351,31 @@ internal static class Wire
             var (status, data) = Submit(input: true, 0, 5, Setup(0xA1, 0x01, 0x0300 | id, 5), Array.Empty<byte>());
             return status == 0 ? Convert.ToHexString(data) : "stalled";
         }
+
+        /// <summary>GET_REPORT(Input) of the PID State report.</summary>
+        public string State(byte id = 0x14)
+        {
+            var (status, data) = Submit(input: true, 0, 3, Setup(0xA1, 0x01, 0x0100 | id, 3), Array.Empty<byte>());
+            return status == 0 ? Convert.ToHexString(data) : "stalled";
+        }
+
+        /// <summary>A read of the interrupt IN endpoint, which a report
+        /// answers at once or later.</summary>
+        public uint Ask()
+        {
+            uint seq = _seq++;
+            _open.Add(seq);
+            _device.HandleSubmit(Command(seq, input: true, (uint)(_in & 0x0F), 64, 0), Array.Empty<byte>(), ReadOnlySpan<(uint, uint)>.Empty);
+            return seq;
+        }
+
+        public string Answer(uint seq)
+        {
+            var (status, data) = Reply(seq, input: true);
+            return status == 0 ? Convert.ToHexString(data) : $"status {status}";
+        }
+
+        public string Next() => Answer(Ask());
 
         /// <summary>SET_REPORT, type 2 an output report, type 3 a feature.</summary>
         public void SetReport(int type, byte id, params byte[] data)
@@ -271,19 +401,37 @@ internal static class Wire
 
         static ulong Setup(int type, int request, int value, int length) => (uint)type | (ulong)(uint)request << 8 | (ulong)(uint)value << 16 | (ulong)(uint)length << 48;
 
+        static UsbipProtocol.CommandHeader Command(uint seq, bool input, uint endpoint, int length, ulong setup) => new()
+        {
+            Command = UsbipProtocol.CmdSubmit, Seqnum = seq, Direction = input ? 1u : 0u, Ep = endpoint,
+            TransferBufferLength = length, NumberOfPackets = UsbipProtocol.NumberOfPacketsNonIsoch, Setup = setup,
+        };
+
         (int Status, byte[] Data) Submit(bool input, uint endpoint, int length, ulong setup, byte[] data)
         {
             uint seq = _seq++;
-            var command = new UsbipProtocol.CommandHeader
+            _device.HandleSubmit(Command(seq, input, endpoint, length, setup), data, ReadOnlySpan<(uint, uint)>.Empty);
+            return Reply(seq, input);
+        }
+
+        // Reads of the IN endpoint that have no answer yet, and answers that
+        // came before they were looked for.
+        readonly HashSet<uint> _open = new();
+        readonly Dictionary<uint, (int, byte[])> _came = new();
+
+        (int Status, byte[] Data) Reply(uint seq, bool input)
+        {
+            (int, byte[]) reply;
+            while (!_came.Remove(seq, out reply))
             {
-                Command = UsbipProtocol.CmdSubmit, Seqnum = seq, Direction = input ? 1u : 0u, Ep = endpoint,
-                TransferBufferLength = length, NumberOfPackets = UsbipProtocol.NumberOfPacketsNonIsoch, Setup = setup,
-            };
-            _device.HandleSubmit(command, data, ReadOnlySpan<(uint, uint)>.Empty);
-            byte[] r = Read(48);
-            if (BinaryPrimitives.ReadUInt32BigEndian(r) != 3 || BinaryPrimitives.ReadUInt32BigEndian(r.AsSpan(4)) != seq) throw new IOException($"no RET_SUBMIT for {seq}");
-            int status = BinaryPrimitives.ReadInt32BigEndian(r.AsSpan(20)), n = BinaryPrimitives.ReadInt32BigEndian(r.AsSpan(24));
-            return (status, input && n > 0 ? Read(n) : Array.Empty<byte>());
+                byte[] r = Read(48);
+                uint came = BinaryPrimitives.ReadUInt32BigEndian(r.AsSpan(4));
+                bool read = _open.Remove(came);
+                if (BinaryPrimitives.ReadUInt32BigEndian(r) != 3 || came != seq && !read) throw new IOException($"no RET_SUBMIT for {seq}");
+                int n = BinaryPrimitives.ReadInt32BigEndian(r.AsSpan(24));
+                _came[came] = (BinaryPrimitives.ReadInt32BigEndian(r.AsSpan(20)), (read || input) && n > 0 ? Read(n) : Array.Empty<byte>());
+            }
+            return reply;
         }
 
         byte[] Read(int n)

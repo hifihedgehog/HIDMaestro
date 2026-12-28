@@ -199,6 +199,7 @@ internal sealed partial class UsbipEmulatedDevice
         if (reportType != 0x02 && reportType != 0x03) return;
         // Only an ID a PID report can arrive on opens the section.
         if (!_pidCandidate![reportId]) return;
+        bool reset = false;
         lock (SharedMemoryIO.PidStateLock)
         {
             IntPtr view = SharedMemoryIO.PidStateViewLocked(_index, _ackGeneration);
@@ -214,8 +215,14 @@ internal sealed partial class UsbipEmulatedDevice
             else if (reportId == blockFree && data.Length >= 1)
                 FreeEbi(view, data[0]);
             else if (reportId == deviceControl && data.Length >= 1 && data[0] == 4)
+            {
                 ResetPidState(view);
+                reset = true;
+                if (ReadPidState(view, out var pid)) QueuePidState(0, pid.StateFlags);
+            }
         }
+        // The state of a reset goes out as any change of it does.
+        if (reset) DeliverWaiting(_primaryInEndpoint);
     }
 
     /// <summary>GET_REPORT(Feature) on a report the answer table does not
@@ -289,6 +296,47 @@ internal sealed partial class UsbipEmulatedDevice
         if (poolRefused) Interlocked.Increment(ref _pidPoolRefusals);
         if (n < 0) SendError(seqnum, -UsbipProtocol.EPipe);
         else SendRetSubmitSpan(seqnum, 0, n, reply[..n]);
+    }
+
+    /// <summary>Send the PID State input report with this state, the
+    /// driver's QueueStateReports: to the host's next read, ahead of any
+    /// frame.</summary>
+    internal void SendPidState(byte effectBlockIndex, byte flags)
+    {
+        QueuePidState(effectBlockIndex, flags);
+        DeliverWaiting(_primaryInEndpoint);
+    }
+
+    /// <summary>A state replaces the one of the same effect that still waits,
+    /// so the host gets each effect's newest, in the order they came, and
+    /// while nothing reads the device no more than one waits for a
+    /// number.</summary>
+    private void QueuePidState(byte effectBlockIndex, byte flags)
+    {
+        if (_pidStateInput is not { } layout || !layout.CanSend(effectBlockIndex)
+            || _messages?[_primaryInEndpoint & 0x0F] is not { } queue) return;
+        byte[] report = layout.Compose(effectBlockIndex, flags);
+        lock (_hidLock)
+        {
+            for (int waiting = queue.Count; waiting > 0; waiting--)
+            {
+                byte[] m = queue.Dequeue();
+                if (!layout.SameEffect(m, report)) queue.Enqueue(m);
+            }
+            queue.Enqueue(report);
+        }
+    }
+
+    /// <summary>What a new import reads first: the device's own state as the
+    /// section holds it, with no effect playing, since the host has loaded
+    /// none yet. Under the section's lock to the end, so a state published
+    /// meanwhile comes after it.</summary>
+    private void QueuePidStateAtAttach()
+    {
+        if (_pidStateInput == null) return;
+        lock (SharedMemoryIO.PidStateLock)
+            if (ReadPidState(SharedMemoryIO.PidStateViewLocked(_index, _ackGeneration), out var pid))
+                QueuePidState(0, (byte)(pid.StateFlags & ~(byte)PidStateFlags.EffectPlaying));
     }
 
     /// <summary>GET_REPORT(Input) on the PID State report, the driver's PID

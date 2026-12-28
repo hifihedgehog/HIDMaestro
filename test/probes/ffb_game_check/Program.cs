@@ -21,8 +21,15 @@
 //   - numbers come back when a game releases its effects, resets the device,
 //     closes, or is killed,
 //   - the pool and the state answer from the controller's creation,
+//   - the game learns from the state the program publishes that an effect
+//     has ended, that the device pauses, and what its switches say, and a
+//     reset sends its state by itself,
 //   - the 11 types of effect play on a gamepad as well,
-//   - 60 effects play while the program publishes its state without a pause.
+//   - 60 effects play while the program publishes its state without a pause,
+//   - a program that reads the controller itself gets every state among the
+//     input frames, and every last frame,
+//   - an effect of a Windows.Gaming.Input program runs until the published
+//     state says it has ended, and such a program holds 40 effects too.
 //
 // Each command waits for the reports it has to cause. The reports are
 // compared in their order, but for the two that DirectInput sends from two

@@ -22,10 +22,9 @@ public enum PidLoadStatus : byte
 }
 
 /// <summary>
-/// PID State Report flags per HID PID 1.0 §5.8. Bitfield reflecting the
-/// device's current force-feedback state for the most-recently-referenced
-/// effect block. Consumers pass this to
-/// <see cref="HMController.PublishPidState(byte, PidStateFlags)"/>.
+/// PID State report flags per HID PID 1.0 §5.8: the device's force feedback
+/// state, and whether the effect the report names is playing. A program passes
+/// them to <see cref="HMController.PublishPidState(byte, PidStateFlags)"/>.
 /// </summary>
 [Flags]
 public enum PidStateFlags : byte
@@ -48,7 +47,8 @@ public enum PidStateFlags : byte
     /// <summary>Actuator power is on.</summary>
     ActuatorPower = 1 << 4,
 
-    /// <summary>The most-recently-referenced effect is currently playing.</summary>
+    /// <summary>The effect the state names is playing. Clear it when the
+    /// effect is stopped or has run its time.</summary>
     EffectPlaying = 1 << 5,
 }
 

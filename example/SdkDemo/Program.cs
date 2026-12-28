@@ -132,15 +132,22 @@ ctrl1.OutputReceived += (controller, packet) =>
 //   0x1D               Device Gain
 //
 // The driver numbers the effects and answers the reports a game reads for
-// that: Block Load (0x12), PID Pool (0x13) and PID State (0x14). The first
-// byte of every effect report is the effect's number. Keep your effects by
-// it, drop one at its Block Free and all of them at a reset, and start a
-// new one at the first report with a number you hold no effect for. The
-// game's next effect gets the number again.
+// that: Block Load (0x12) and PID Pool (0x13). The first byte of every
+// effect report is the effect's number. Keep your effects by it, drop one
+// at its Block Free and all of them at a reset, and start a new one at the
+// first report with a number you hold no effect for. The game's next effect
+// gets the number again.
+//
+// A game asks whether an effect still plays, and Windows answers from the
+// PID State report (0x14). PublishPidState sends it. Call it when an effect
+// starts, when it is stopped and when its time has run out:
+//   ctrl.PublishPidState(number, PidStateFlags.ActuatorsEnabled
+//       | PidStateFlags.ActuatorPower | PidStateFlags.EffectPlaying);
+//   ctrl.PublishPidState(number, PidStateFlags.ActuatorsEnabled
+//       | PidStateFlags.ActuatorPower);
 //
 // A pool of 40 effects is there from the create. PublishPidPool replaces
-// it for a device that holds fewer, and PublishPidState says what
-// PID State answers.
+// it for a device that holds fewer.
 //
 // A descriptor without the PID usage page (0x0F) has no force feedback
 // reports, whatever is published. ctrl0, a DualSense, is one of those.

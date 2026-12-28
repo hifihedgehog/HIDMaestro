@@ -12,6 +12,7 @@
 //   autocenter <0|1>, acquire, unacquire, command <flags>
 //   state                  GetForceFeedbackState
 //   feature <id>           a feature report, read beside DirectInput
+//   input <id>             an input report, asked for in the same way
 //   make <name> <kind> axes= dir= type= [duration= envelope= ...]
 //   set <name> <what+what> [the same]
 //   start, stop, status, drop <name>
@@ -41,6 +42,8 @@ internal static class FfbGame
     static extern bool CloseHandle(IntPtr handle);
     [DllImport("hid.dll", SetLastError = true)]
     static extern bool HidD_GetFeature(IntPtr device, byte[] report, int length);
+    [DllImport("hid.dll", SetLastError = true)]
+    static extern bool HidD_GetInputReport(IntPtr device, byte[] report, int length);
     [DllImport("hid.dll")]
     static extern bool HidD_GetPreparsedData(IntPtr device, out IntPtr data);
     [DllImport("hid.dll")]
@@ -244,7 +247,7 @@ internal static class FfbGame
 
     /// <summary>One feature report as a program reads it from the HID device
     /// DirectInput plays on, and the values Windows takes from it.</summary>
-    static int Feature(byte id, StringBuilder text)
+    static int Report(byte id, bool input, StringBuilder text)
     {
         IntPtr p = Marshal.AllocHGlobal(16 + 16 + 520);
         Marshal.WriteInt32(p, 0, 552);
@@ -259,17 +262,18 @@ internal static class FfbGame
         HidD_GetPreparsedData(h, out data);
         var caps = new ushort[32];
         HidP_GetCaps(data, caps);
-        var report = new byte[caps[4]];
+        var report = new byte[caps[input ? 2 : 4]];
         report[0] = id;
-        bool ok = HidD_GetFeature(h, report, report.Length);
+        int type = input ? 0 : 2;
+        bool ok = input ? HidD_GetInputReport(h, report, report.Length) : HidD_GetFeature(h, report, report.Length);
         int error = Marshal.GetLastWin32Error();
         text.Append(ok ? " " + BitConverter.ToString(report) : " error " + error);
         if (ok)
             foreach (ushort usage in new ushort[] { 0x22, 0xAC, 0x80, 0x83 })
             {
                 int scaled; uint raw;
-                int a = HidP_GetUsageValue(2, 0x0F, 0, usage, out raw, data, report, report.Length);
-                int b = HidP_GetScaledUsageValue(2, 0x0F, 0, usage, out scaled, data, report, report.Length);
+                int a = HidP_GetUsageValue(type, 0x0F, 0, usage, out raw, data, report, report.Length);
+                int b = HidP_GetScaledUsageValue(type, 0x0F, 0, usage, out scaled, data, report, report.Length);
                 if (a == 0x110000 || b == 0x110000) text.Append(" | " + usage.ToString("X2") + ": " + raw + ", scaled " + (b == 0x110000 ? scaled.ToString() : "refused 0x" + b.ToString("X8")));
             }
         HidD_FreePreparsedData(data);
@@ -384,7 +388,8 @@ internal static class FfbGame
             case "unacquire": return Method<Plain>(s_dev, 8)(s_dev);
             case "autocenter": return Property(9, (uint)Int(w[1]));
             case "command": return Method<OneNumber>(s_dev, 22)(s_dev, (uint)Int(w[1]));
-            case "feature": return Feature(Convert.ToByte(w[1], 16), text);
+            case "feature": return Report(Convert.ToByte(w[1], 16), false, text);
+            case "input": return Report(Convert.ToByte(w[1], 16), true, text);
             case "state": hr = Method<OutNumber>(s_dev, 21)(s_dev, out n); text.Append(" state=0x" + n.ToString("X8")); return hr;
             case "make":
                 s = new Slot();

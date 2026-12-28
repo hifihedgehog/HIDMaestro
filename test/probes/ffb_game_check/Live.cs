@@ -34,12 +34,25 @@ internal static class Live
                 Play(ctx, Profile(gamepad: false), backend, $"{bits}-bit game, joystick", check, s => s.Joystick(bits, JoystickProduct));
                 Play(ctx, Profile(gamepad: true), backend, $"{bits}-bit game, gamepad", check, s => s.Gamepad(bits, GamepadProduct));
             }
+            With(ctx, backend, "a plain reader", check, (pad, label) => Beside.Frames(pad, Vid, JoystickPid, label, check));
+            With(ctx, backend, "Windows.Gaming.Input", check, (pad, label) => Beside.Wgi(pad, Vid, JoystickPid, label, Until, check));
         }
         finally
         {
             string[] left = Forget();
             check("nothing of this probe's two identities is left in DirectInput's part of the registry", left.Length == 0, string.Join(", ", left));
         }
+    }
+
+    // Liveness limits. A loaded machine stays far below them, and only a
+    // game that hangs or a report that never comes reaches them.
+    const int AnswerMs = 120_000, ReportMs = 60_000;
+
+    static bool Until(Func<bool> there)
+    {
+        for (var clock = Stopwatch.StartNew(); !there(); Thread.Sleep(5))
+            if (clock.ElapsedMilliseconds >= ReportMs) return false;
+        return true;
     }
 
     static HMProfile Profile(bool gamepad)
@@ -63,6 +76,14 @@ internal static class Live
         {
             check($"{label}: the play runs to its end", false, $"{e.GetType().Name}: {e.Message}");
         }
+        Console.WriteLine($"  [NOTE] {label}: {clock.Elapsed.TotalSeconds:N1} s");
+    }
+
+    static void With(HMContext ctx, HMBackend backend, string label, Action<string, bool, string> check, Action<HMController, string> body)
+    {
+        var clock = Stopwatch.StartNew();
+        var profile = Profile(gamepad: false);
+        using (var pad = ctx.CreateController(profile, profile.Id, backend)) body(pad, label);
         Console.WriteLine($"  [NOTE] {label}: {clock.Elapsed.TotalSeconds:N1} s");
     }
 
@@ -94,10 +115,6 @@ internal static class Live
     /// <summary>The game's process and the reports that arrive meanwhile.</summary>
     sealed class Table : ITable, IDisposable
     {
-        // Liveness limits. A loaded machine stays far below them, and only a
-        // game that hangs or a report that never comes reaches them.
-        const int AnswerMs = 120_000, ReportMs = 60_000;
-
         readonly HMController _pad;
         readonly object _gate = new();
         readonly List<string> _reports = new();
@@ -163,6 +180,8 @@ internal static class Live
             Thread.Sleep(250);
             lock (_gate) return _reports.ToList();
         }
+
+        public bool Until(Func<bool> there) => Live.Until(there);
 
         public void Take(int count) { lock (_gate) _reports.RemoveRange(0, count); }
 

@@ -703,6 +703,13 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
         {
             _pidStateInput = pidState;
             _pidStateSlot = stateSlot;
+            // The device sends the state by itself, on its IN endpoint
+            // (SendPidState).
+            if (_primaryInEndpoint != 0)
+            {
+                _messages ??= new Queue<byte[]>?[16];
+                _messages[_primaryInEndpoint & 0x0F] ??= new Queue<byte[]>();
+            }
         }
         if (Descriptors.HasHidInterface && _builder.InputReports.Count > 0)
         {
@@ -807,6 +814,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
             // endpoint once the device is configured.
             if (_startMessages is { Length: > 0 } start)
                 foreach (var m in start) QueueMessage(_primaryInEndpoint, m);
+            QueuePidStateAtAttach();
         }
         // A pad that reports on change has sent this import nothing yet.
         lock (_hidLock)

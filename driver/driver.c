@@ -1366,13 +1366,22 @@ NoteFrameCompletedLocked(_In_ PDEVICE_CONTEXT ctx, _In_ ULONG seqNo)
     ctx->AckPendingSeqNo = seqNo;
 }
 
-/* 2.1.0: a read parked now would get a report: a release frame queued, or
+/* A report the program's input frames have no part in waits for a read: a
+ * release frame, or a force feedback state (QueueStateReports). Caller holds
+ * InputLock. */
+static BOOLEAN
+OwnReportWaitingLocked(_In_ PDEVICE_CONTEXT ctx)
+{
+    return ctx->ReleaseNext < ctx->ReleaseCount || ctx->StateQueued != 0;
+}
+
+/* 2.1.0: a read parked now would get a report: one of the two above, or
  * a frame the worker cached that no read has carried. Caller holds
  * InputLock. */
 static BOOLEAN
 ReportWaitingLocked(_In_ PDEVICE_CONTEXT ctx)
 {
-    return ctx->ReleaseNext < ctx->ReleaseCount || ctx->InputReportPending;
+    return OwnReportWaitingLocked(ctx) || ctx->InputReportPending;
 }
 
 /* 2.1.0: the pending frame comes after the last one delivered, so a
@@ -1394,8 +1403,14 @@ CachedAfterDeliveredLocked(_In_ PDEVICE_CONTEXT ctx)
     return (LONG)(ctx->SharedMemSeqNo - last) > 0;
 }
 
+static ULONG LayPidState(_In_ PDEVICE_CONTEXT ctx, _Out_writes_bytes_(HIDMAESTRO_MAX_REPORT_SIZE) UCHAR *report,
+                         _In_ UCHAR number, _In_ UCHAR flags);
+
 /* 2.1.0: take the report a read carries, the next release frame first (issue
- * #67), then the pending frame, into report. A frame taken is no longer
+ * #67), then the next force feedback state, then the pending frame, into
+ * report. A state goes ahead of the frame because it is one report now and
+ * then, and a program that sends without a pause has a frame waiting at every
+ * read. A frame taken is no longer
  * pending, moves the delivered gate to its SeqNo and is noted for the
  * acknowledgement before any completion, so HID class's next READ_REPORT
  * finds it. The gate moves only when a read takes the frame: moved for
@@ -1415,6 +1430,13 @@ TakeReportLocked(_In_ PDEVICE_CONTEXT ctx,
          * there, the program's last frame put ahead of them aside. */
         if (ctx->ReleaseFromWide && i >= ctx->ReleaseServedFrom && ctx->WideMemPtr != NULL)
             InterlockedIncrement(&((PHIDMAESTRO_WIDE_FRAMES)ctx->WideMemPtr)->ReleaseServed);
+        return TRUE;
+    }
+    if (ctx->StateQueued != 0) {
+        USHORT state = ctx->StateQueue[0];
+        ctx->StateQueued--;
+        RtlMoveMemory(&ctx->StateQueue[0], &ctx->StateQueue[1], ctx->StateQueued * sizeof(ctx->StateQueue[0]));
+        *size = LayPidState(ctx, report, (UCHAR)state, (UCHAR)(state >> 8));
         return TRUE;
     }
     if (ctx->InputReportPending) {
@@ -1484,7 +1506,7 @@ DeliverParked(_In_ PDEVICE_CONTEXT ctx, _In_ BOOLEAN waiting)
         ReleaseSRWLockExclusive(&ctx->InputLock);
         WdfRequestRequeue(read);
         AcquireSRWLockExclusive(&ctx->InputLock);
-        waiting = ctx->ReleaseNext < ctx->ReleaseCount
+        waiting = OwnReportWaitingLocked(ctx)
             || (ctx->InputReportPending && ctx->InputPublishCount != published);
         ReleaseSRWLockExclusive(&ctx->InputLock);
     }
@@ -1970,25 +1992,96 @@ PidStateEndWrite(_In_ volatile HIDMAESTRO_SHARED_PID_STATE *pid, _In_ ULONG star
 }
 
 /* The PID State input report as the descriptor lays it out, at its declared
- * length: the state the program published, all zero past the ID while it has
- * published none (BuildPidStateLayout). Returns the length. */
+ * length, with an effect's number and the flags in it (BuildPidStateLayout).
+ * Returns the length. */
 static ULONG
-ComposePidState(_In_ PDEVICE_CONTEXT ctx, _Out_writes_bytes_(HIDMAESTRO_MAX_REPORT_SIZE) UCHAR *report)
+LayPidState(_In_ PDEVICE_CONTEXT ctx, _Out_writes_bytes_(HIDMAESTRO_MAX_REPORT_SIZE) UCHAR *report,
+            _In_ UCHAR number, _In_ UCHAR flags)
 {
-    HIDMAESTRO_SHARED_PID_STATE pid = {0};
     ULONG size = ctx->InputLengths[ctx->PidStateInputId];
     if (size > HIDMAESTRO_MAX_REPORT_SIZE) size = HIDMAESTRO_MAX_REPORT_SIZE;
     RtlZeroMemory(report, HIDMAESTRO_MAX_REPORT_SIZE);
     report[0] = ctx->PidStateInputId;
-    if (!ReadPidState(ctx, &pid)) return size;
     for (ULONG k = 0; k < HM_PID_STATE_ITEMS; k++) {
-        ULONG value = k == 0 ? pid.State_EffectBlockIndex : (pid.State_Flags >> (k - 1)) & 1u;
+        ULONG value = k == 0 ? number : ((ULONG)flags >> (k - 1)) & 1u;
         for (ULONG b = 0; b < ctx->PidStateItem[k].Bits && b < 8; b++) {
             ULONG at = 8 + ctx->PidStateItem[k].Bit + b;
             if (at / 8 < size && (value & (1u << b)) != 0) report[at / 8] |= (UCHAR)(1u << (at % 8));
         }
     }
     return size;
+}
+
+/* The report for a request that asks for it: the state the program published
+ * last, all zero past the ID while it has published none. */
+static ULONG
+ComposePidState(_In_ PDEVICE_CONTEXT ctx, _Out_writes_bytes_(HIDMAESTRO_MAX_REPORT_SIZE) UCHAR *report)
+{
+    HIDMAESTRO_SHARED_PID_STATE pid = {0};
+    if (!ReadPidState(ctx, &pid)) pid.State_EffectBlockIndex = pid.State_Flags = 0;
+    return LayPidState(ctx, report, pid.State_EffectBlockIndex, pid.State_Flags);
+}
+
+/* Put a state behind those that wait for a read, in place of the same
+ * effect's. Numbers no device hands out can fill the queue, and then the
+ * oldest goes. Caller holds InputLock. */
+static VOID
+QueueStateLocked(_In_ PDEVICE_CONTEXT ctx, _In_ USHORT state)
+{
+    ULONG at = 0;
+    while (at < ctx->StateQueued && (UCHAR)ctx->StateQueue[at] != (UCHAR)state) at++;
+    if (at == HIDMAESTRO_PID_STATE_SLOTS) at = 0;
+    if (at < ctx->StateQueued) {
+        ctx->StateQueued--;
+        RtlMoveMemory(&ctx->StateQueue[at], &ctx->StateQueue[at + 1],
+                      (ctx->StateQueued - at) * sizeof(ctx->StateQueue[0]));
+    }
+    ctx->StateQueue[ctx->StateQueued++] = state;
+}
+
+/* 2.4.5: take the states the program published since the last look, and hand
+ * them to the reads as PID State input reports. Windows marks an effect as
+ * playing when a game starts it, and takes the mark back when the device's
+ * report says so: pid.dll's PID_ReadComplete for DirectInput, and
+ * Windows.Gaming.Input the same way. Through v2.4.4 no such report went out,
+ * and an effect that had run its time stayed "playing" for the game.
+ *
+ * A state replaces the one of the same effect that still waits, so a read
+ * gets each effect's newest state, in the order the program published them,
+ * and while no program reads the device no more than one waits for a number.
+ * open is FALSE on a frame's way, which does not look for a section that is
+ * not there yet. TRUE when there were any. Worker thread only. */
+static BOOLEAN
+QueueStateReports(_In_ PDEVICE_CONTEXT ctx, _In_ BOOLEAN open)
+{
+    volatile HIDMAESTRO_SHARED_PID_STATE *pid;
+    ULONG epoch, count;
+    BOOLEAN waiting;
+
+    if (ctx->PidStateMemPtr == NULL && (!open || !EnsurePidStateMapping(ctx)))
+        return FALSE;
+    pid = (volatile HIDMAESTRO_SHARED_PID_STATE *)ctx->PidStateMemPtr;
+    epoch = pid->StateReportEpoch;
+    count = pid->StateReportCount;
+    MemoryBarrier();
+    if (epoch == ctx->StateEpoch && count == ctx->StateTaken)
+        return FALSE;
+
+    AcquireSRWLockExclusive(&ctx->InputLock);
+    if (epoch != ctx->StateEpoch) {
+        /* Another program, or this one's next controller on the index. */
+        ctx->StateEpoch = epoch;
+        ctx->StateTaken = 0;
+        ctx->StateQueued = 0;
+    }
+    if (count - ctx->StateTaken > HIDMAESTRO_PID_STATE_SLOTS)
+        ctx->StateTaken = count - HIDMAESTRO_PID_STATE_SLOTS;
+    while (ctx->StateTaken != count)
+        QueueStateLocked(ctx, pid->StateReports[ctx->StateTaken++ % HIDMAESTRO_PID_STATE_SLOTS]);
+    waiting = ReportWaitingLocked(ctx);
+    ReleaseSRWLockExclusive(&ctx->InputLock);
+    DeliverParked(ctx, waiting);
+    return TRUE;
 }
 
 /* How many effects this device holds at once: the number the program
@@ -2082,7 +2175,8 @@ AllocateEbiInBlockLoad(_In_ PDEVICE_CONTEXT ctx)
  * with its actuators enabled (PID 1.0, Device Reset, as OpenFFBoard's
  * HidFFB::reset_ffb does it). Power, safety switch and override switch are
  * the program's to say and stay. Pool fields are NOT reset: those are
- * consumer-published static config. dinput8's
+ * consumer-published static config. 2.4.5: the state goes out as the PID State
+ * input report too, as any change of it does. dinput8's
  * IDirectInputDevice8::SendForceFeedbackCommand(DISFFC_RESET) arrives as
  * IOCTL_HID_WRITE_REPORT with Report ID 0x1C, Control byte 4. */
 static VOID
@@ -2102,8 +2196,16 @@ ResetPidState(_In_ PDEVICE_CONTEXT ctx)
     pid->BL_LoadStatus         = 0;
     pid->BL_RAMPoolAvailable   = pid->Pool_RAMPoolSize;
     pid->State_EffectBlockIndex = 0;
-    pid->State_Flags           = (UCHAR)((pid->State_Flags & ~HIDMAESTRO_PID_STATE_RUN) | HIDMAESTRO_PID_STATE_ENABLED);
+    USHORT state               = (UCHAR)((pid->State_Flags & ~HIDMAESTRO_PID_STATE_RUN) | HIDMAESTRO_PID_STATE_ENABLED);
+    pid->State_Flags           = (UCHAR)state;
     PidStateEndWrite(pid, seq);
+
+    if (ctx->PidStateInputId != 0 && pid->StateReportAtReset) {
+        AcquireSRWLockExclusive(&ctx->InputLock);
+        QueueStateLocked(ctx, (USHORT)(state << 8));
+        ReleaseSRWLockExclusive(&ctx->InputLock);
+        DeliverParked(ctx, TRUE);
+    }
 }
 
 /* Driver-side EBI free. Atomically clears the bit. No-op if the bit is
@@ -2752,6 +2854,10 @@ SharedInputWorkerProc(_In_ LPVOID Parameter)
                  * the lazy one in ReadSharedInput. */
                 if (ctx->SharedMemPtr == NULL)
                     TryOpenSharedMapping(ctx);
+                /* 2.4.5: the state a controller starts with is there before
+                 * the event too. */
+                if (ctx->PidStateInputId != 0)
+                    QueueStateReports(ctx, TRUE);
                 break;
             }
             {
@@ -2929,7 +3035,13 @@ SharedInputWorkerProc(_In_ LPVOID Parameter)
                 idleTimeouts = 0;
                 ULONG prevSeq = ctx->SeenSeqNo;
                 ProcessSharedInput(ctx);
-                if (ctx->SeenSeqNo == prevSeq) {
+                /* 2.4.5: PublishPidState signals the same event. A wake with
+                 * no new frame can be the first one after the program made
+                 * the PID section, and so can a frame's, when the two came
+                 * together, which every 256th frame makes up for. */
+                BOOLEAN states = ctx->PidStateInputId != 0
+                    && QueueStateReports(ctx, ctx->SeenSeqNo == prevSeq || (frameTick & 0xFF) == 0);
+                if (ctx->SeenSeqNo == prevSeq && !states) {
                     if (++staleWakeups > 250) { recycle = TRUE; break; }
                 } else {
                     staleWakeups = 0;
@@ -3664,10 +3776,11 @@ EvtIoDeviceControl(
 
         /* Release frames the consumer's exit left queued (issue #67) go
          * first, one per read, behind the program's last frame when
-         * OwnerGone put it ahead of them. Then the cached frame no read has
+         * OwnerGone put it ahead of them. The force feedback states that
+         * wait go next (QueueStateReports). Then the cached frame no read has
          * carried, when it comes after the last one delivered, the frame
          * past the SeqNo wrap included (CachedAfterDeliveredLocked). */
-        if (ctx->ReleaseNext < ctx->ReleaseCount
+        if (OwnReportWaitingLocked(ctx)
             || (ctx->InputReportPending && CachedAfterDeliveredLocked(ctx)))
             serve = TakeReportLocked(ctx, served, &servedSize);
         if (serve) {
@@ -3692,7 +3805,7 @@ EvtIoDeviceControl(
                  * the read it takes. So do release frames OwnerGone queued
                  * meanwhile. */
                 AcquireSRWLockExclusive(&ctx->InputLock);
-                waiting = ctx->ReleaseNext < ctx->ReleaseCount
+                waiting = OwnReportWaitingLocked(ctx)
                     || (ctx->InputReportPending && ctx->InputPublishCount != published);
                 ReleaseSRWLockExclusive(&ctx->InputLock);
                 DeliverParked(ctx, waiting);
