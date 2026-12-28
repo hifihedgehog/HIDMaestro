@@ -404,10 +404,18 @@ internal static partial class Program
             Check("Zj: once disposed and gone, the devnode it came back on is flagged with no entry", Ok(da) && WaitFor(() => PutBack(now.Devnode), 35_000), $"{da}; {PutBackText(now.Devnode)}");
 
             if (!WaitFor(() => Usb.Service(taker.Devnode) != null, 15_000)) { Check("Zj: the other adapter has a driver", false, taker.Devnode); return; }
+            // The attach gate (UsbipDriverInstaller.HubRestartGateObject) is
+            // this thread's until the program is held up, so the bind gets
+            // no further than its plug-in. A program held up inside one keeps
+            // the gate, and the other program's create waits 30 s for it and
+            // fails.
+            using var gate = Native.AdminMutex("UsbipHubRestart");
+            try { gate.WaitOne(); }
+            catch (AbandonedMutexException) { }
             b.Post("bindwinusb");
             for (sw.Restart(); IsImported(taker) && sw.ElapsedMilliseconds < 15_000;) { }
             long plugged = sw.ElapsedMilliseconds;
-            created = CreateWhileHeldUp(b, a, touched, out var arrived);
+            created = CreateWhileHeldUp(b, a, touched, out var arrived, gate.ReleaseMutex);
             sw.Restart();
             string bb = b.Receive("bindwinusb");
             Check("Zj: a bind goes through when another program's new adapter takes the devnode of the one that is plugged out for it",
