@@ -407,7 +407,7 @@ internal static partial class UsbipDriverInstaller
 
     // The last move of this process that Windows did not finish, for the
     // message of a create that then fails (AfterFailedMove). Written under
-    // s_lock, null once a move is finished.
+    // s_lock, null once a move is finished, by this program or another.
     private static volatile MoveResult? s_unfinished;
 
     private static int s_legacyMoves;
@@ -428,24 +428,32 @@ internal static partial class UsbipDriverInstaller
     /// and it can last a minute. So a thread that owns a window lets the
     /// window answer meanwhile, as in the session sweep
     /// (<see cref="WindowThread.Run"/>).</para></summary>
+    /// <param name="progress">Called on the calling thread. What a move on
+    /// a thread of its own reports comes once it has ended.</param>
     /// <exception cref="InvalidOperationException">This process is removing
     /// HIDMaestro.</exception>
-    internal static void MoveLegacyTransport()
+    internal static void MoveLegacyTransport(Action<string>? progress = null)
     {
         if (s_legacyChecked || !IsInstalled) return;
         // This thread's own handle, which the thread that runs the move
         // cannot close.
         VhciClient.CloseHeld();
+        var later = new List<string>();
+        int caller = Environment.CurrentManagedThreadId;
         WindowThread.Run(() =>
         {
             // The claim through the removal gate, with no lock of the SDK's
             // held, as before every machine-wide write.
             if (!MachineClaims.ClaimBeforeWrite()) throw new InvalidOperationException(MachineClaims.RemovingHereMessage);
-            ReplaceLegacyTransportOnce(null);
+            ReplaceLegacyTransportOnce(progress == null || Environment.CurrentManagedThreadId == caller ? progress : later.Add);
         });
+        foreach (string message in later) EventRaise.Each(progress, message, "usbip-win2 install progress");
     }
 
-    internal static void ReplaceLegacyTransportOnce(Action<string>? progress)
+    /// <summary>The move, once in this process. <paramref name="olderAnswers"/>
+    /// stands in for <see cref="OlderDriverAnswers"/> in the offline
+    /// check.</summary>
+    internal static void ReplaceLegacyTransportOnce(Action<string>? progress, Func<bool>? olderAnswers = null)
     {
         if (s_legacyChecked) return;
         // Neither this move nor another program's, which this thread may
@@ -458,8 +466,13 @@ internal static partial class UsbipDriverInstaller
             // On a machine whose host controller runs the pinned release,
             // which is every machine once moved, a composite create takes no
             // transport lock and starts no thread here.
-            if (!OlderDriverAnswers())
+            if (!(olderAnswers ?? OlderDriverAnswers)())
             {
+                // Another program may have finished a move this one could
+                // not. What this process noted while the older driver ran
+                // is void then.
+                s_unfinished = null;
+                ForgetHubFilterPass();
                 s_legacyChecked = true;
                 return;
             }
@@ -542,11 +555,13 @@ internal static partial class UsbipDriverInstaller
 
     /// <summary>What a move does and asks, in one place, so the order can be
     /// checked with no host controller: why the host controller is in use,
-    /// the programs that hold it open, the package's staging, the forced
-    /// driver install with its exit code, the request layout of the driver
-    /// that answers, and a clock.</summary>
-    internal sealed record MoveSteps(Func<string?> InUse, Func<string?> HeldBy, Action Prepare, Func<int> Update,
-        Func<string?> Layout, Func<long> Clock, Action<int> Sleep);
+    /// the programs that hold it open, why the last look for them leaves a
+    /// doubt, the package's staging, the forced driver install with its exit
+    /// code, which calls its argument once Windows is being asked, the note
+    /// of an update that failed, the root hub filter over the new driver,
+    /// the request layout of the driver that answers, and a clock.</summary>
+    internal sealed record MoveSteps(Func<string?> InUse, Func<string?> HeldBy, Func<string?> Doubt, Action Prepare,
+        Func<Action, int> Update, Action<string> Failed, Action Filter, Func<string?> Layout, Func<long> Clock, Action<int> Sleep);
 
     /// <summary>The move itself. Windows is asked for the update only while
     /// nothing uses the host controller and no program holds it open: a
@@ -560,7 +575,14 @@ internal static partial class UsbipDriverInstaller
     /// device can be created before it is replaced. A program that opens the
     /// host controller between the last look and the update can still keep
     /// the older driver. The same update goes through once that program has
-    /// let go, so it is made once more.</para></summary>
+    /// let go, so it is made once more.</para>
+    ///
+    /// <para>A doubt about who holds the host controller open leaves a
+    /// driver that takes devices alone. One that an update left running has
+    /// nothing to lose. An update that fails before Windows was asked leaves
+    /// the older driver as it was, and is no failed update. The root hub
+    /// filter goes on last, while the caller still holds the gate every
+    /// attach waits for.</para></summary>
     /// <exception cref="InvalidOperationException">No driver answered after
     /// the update, or the older one did after one that asked for no
     /// restart.</exception>
@@ -583,28 +605,45 @@ internal static partial class UsbipDriverInstaller
 
         if (steps.InUse() is { } use) return Stays(use);
         if (WaitForHolders() is { } holder) return Held(holder);
-        steps.Prepare();
-        for (int attempt = 1; ; attempt++)
+        if (steps.Doubt() is { } doubt && !unfinished) return Stays(doubt);
+        bool asked = false;
+        try
         {
-            if (steps.InUse() is { } usedNow) return Stays(usedNow);
-            if (steps.HeldBy() is { } heldNow) return Held(heldNow);
-            int exit = steps.Update();
-            unfinished = true;
-            // The update has its own limit. The one for the answer starts
-            // here. An older driver that answers after an update that asks
-            // for a restart is the one that stays.
-            long limit = steps.Clock() + TimeoutScale.Apply(60_000);
-            string? layout;
-            while ((layout = steps.Layout()) != pinned && (layout == null || exit != RestartWanted) && steps.Clock() < limit)
-                steps.Sleep(pollMs);
-            if (layout == pinned) return new(MoveEnd.Current);
-            if (layout == null || exit != RestartWanted)
-                throw new InvalidOperationException(layout == null
-                    ? $"The usbip-win2 {Version} host controller did not come up within the timeout after the driver update."
-                    : $"The older host controller, with the request layout of {layout}, still answers after the driver update.");
-            if (WaitForHolders() is { } late) return Held(late);
-            if (attempt == 2) return Stays("Windows kept the older driver");
+            steps.Prepare();
+            for (int attempt = 1; ; attempt++)
+            {
+                if (steps.InUse() is { } usedNow) return Stays(usedNow);
+                if (steps.HeldBy() is { } heldNow) return Held(heldNow);
+                int exit = steps.Update(() => asked = true);
+                unfinished = true;
+                // The update has its own limit. The one for the answer
+                // starts here. An older driver that answers after an update
+                // that asks for a restart is the one that stays.
+                long limit = steps.Clock() + TimeoutScale.Apply(60_000);
+                string? layout;
+                while ((layout = steps.Layout()) != pinned && (layout == null || exit != RestartWanted) && steps.Clock() < limit)
+                    steps.Sleep(pollMs);
+                if (layout == pinned) break;
+                if (layout == null || exit != RestartWanted)
+                    throw new InvalidOperationException(layout == null
+                        ? $"The usbip-win2 {Version} host controller did not come up within the timeout after the driver update."
+                        : $"The older host controller, with the request layout of {layout}, still answers after the driver update.");
+                if (WaitForHolders() is { } late) return Held(late);
+                if (attempt == 2) return Stays("Windows kept the older driver");
+            }
         }
+        catch (Exception ex) when (asked)
+        {
+            steps.Failed($"{ex.GetType().Name}: {ex.Message}");
+            throw;
+        }
+        // The next create tries again, and this one can say why it failed.
+        catch (Exception ex) when (unfinished)
+        {
+            return Stays($"its update did not start, {ex.GetType().Name}: {ex.Message.TrimEnd('.')}");
+        }
+        steps.Filter();
+        return new(MoveEnd.Current);
     }
 
     /// <summary>Fast Startup keeps the drivers of the last session through a
@@ -614,20 +653,36 @@ internal static partial class UsbipDriverInstaller
     /// <summary>The exception of a USB/IP create that failed after a move
     /// that is not finished, or after a driver update that failed in this
     /// Windows session. It says what a user can do. Null when there was
-    /// neither, or the create failed for a reason of its own.</summary>
-    internal static InvalidOperationException? AfterFailedMove(Exception failure)
+    /// neither, or the create failed for a reason of its own: the pinned
+    /// driver answers by now, or the older one does and refused the device
+    /// with another error than the one it has for every device once Windows
+    /// asked it to go.</summary>
+    internal static InvalidOperationException? AfterFailedMove(Exception failure) =>
+        MoveFailure(failure, s_unfinished, SessionValue(MoveFailedValue), VhciClient.InstalledLayout);
+
+    /// <summary>The same with what it reads given: this process's unfinished
+    /// move, the session's note of a failed update and the request layout of
+    /// the driver that answers.</summary>
+    internal static InvalidOperationException? MoveFailure(Exception failure, MoveResult? unfinished, string? failedUpdate, Func<string?> layout)
     {
         if (failure is not (System.ComponentModel.Win32Exception or TimeoutException) && failure.GetType() != typeof(InvalidOperationException)) return null;
+        if (unfinished == null && failedUpdate == null) return null;
+        if (layout() is { } spoken && (spoken == VhciClient.Layouts[0].Name
+            || failure is not System.ComponentModel.Win32Exception { NativeErrorCode: ErrorOperationAborted })) return null;
         string what = $"usbip-win2's USB/IP host controller takes no device until its driver of release {Version} runs";
-        if (s_unfinished is { } open)
+        if (unfinished is { } open)
             return open.HeldBy is { } by
                 ? new HMResourceInUseException($"{what}, and {by} holds the older driver open. Close that program and create the controller again, or restart Windows.",
                     "USB/IP host controller", null, failure)
                 : new InvalidOperationException($"{what} ({open.Why}). {RestartOnce}", failure);
-        return SessionValue(MoveFailedValue) is { } why
-            ? new InvalidOperationException($"{what}, and its update failed in this Windows session ({why}). {RestartOnce}", failure)
-            : null;
+        return new InvalidOperationException($"{what}, and its update failed in this Windows session ({failedUpdate}). {RestartOnce}", failure);
     }
+
+    /// <summary>ERROR_OPERATION_ABORTED (winerror.h), which a driver's
+    /// STATUS_CANCELLED becomes. usbip2_ude of 0.9.7.5 to 0.9.8.0 completes
+    /// every plug-in with it once Windows asked it to go
+    /// (vhci_ioctl.cpp).</summary>
+    private const int ErrorOperationAborted = 995;
 
     /// <summary>The older host controller this machine runs, or null when it
     /// runs none, or its owner keeps the transport as it is. The driver that
@@ -692,14 +747,20 @@ internal static partial class UsbipDriverInstaller
     }
 
     /// <summary>The move with its real steps, under the transport lock. It
-    /// holds the hub restart gate from the first check to the new driver's
-    /// answer, so no attach of another program lands between a check and the
-    /// update, and an attach that comes meanwhile waits with no handle
+    /// holds the hub restart gate from the first check to the filter on the
+    /// new driver's root hub, so no attach of another program lands between
+    /// a check and the update, or on the hub before its filter, and an
+    /// attach that comes meanwhile waits with no handle
     /// (<see cref="VhciClient.Attach"/>).</summary>
     private static MoveResult ReplaceLegacyTransport(TransportWork work)
     {
-        if (InstalledLegacyUde() is not LegacyUde old) return new(MoveEnd.Current);
-        bool unfinished = IsPinnedUde(old.SysSha256), asked = false;
+        if (InstalledLegacyUde() is not LegacyUde old)
+        {
+            // Another program moved it while this one waited for the lock.
+            ForgetHubFilterPass();
+            return new(MoveEnd.Current);
+        }
+        bool unfinished = IsPinnedUde(old.SysSha256);
         var sw = Stopwatch.StartNew();
         string inf = "";
         IDisposable gate;
@@ -709,34 +770,37 @@ internal static partial class UsbipDriverInstaller
             return new(unfinished ? MoveEnd.Unfinished : MoveEnd.LeftAlone, "another program's attach or a hub restart did not end in time");
         }
         MoveResult result;
+        VhciClient.HandleLook look = VhciClient.HandleLook.Nothing;
         using (gate)
         {
-            try
-            {
-                result = Move(new MoveSteps(
-                    InUse, VhciClient.HeldBy,
-                    Prepare: () =>
-                    {
-                        work.Report($"Updating the USB audio transport to usbip-win2 {Version}...");
-                        DeviceOrchestrator.LogDiag($"UsbipDriverInstaller: replacing the usbip-win2 {old.Version} host controller with {Version}" +
-                            $"{(unfinished ? ", after an update that left it running" : "")}.");
-                        inf = StageUdePackage();
-                        // The 0.9.7.5 INF wrote KMDF's debug values, and the
-                        // pinned INF does not: clear them before the new
-                        // driver loads.
-                        ClearStaleVerifier(new[] { ReadInfText(inf) }, "before the move");
-                    },
-                    // hmswd force-driver puts this INF on every device
-                    // carrying the hardware id whatever the installed
-                    // package's DriverVer.
-                    Update: () => { asked = true; return RunForceDriver(inf); },
-                    VhciClient.InstalledLayout, () => Environment.TickCount64, Thread.Sleep), unfinished);
-            }
-            catch (Exception ex) when (asked)
-            {
-                NoteForThisSession(MoveFailedValue, $"{ex.GetType().Name}: {ex.Message}");
-                throw;
-            }
+            result = Move(new MoveSteps(
+                InUse,
+                HeldBy: () => (look = VhciClient.LookForHolders()).HeldBy,
+                Doubt: () => HolderDoubt(look),
+                Prepare: () =>
+                {
+                    work.Report($"Updating the USB audio transport to usbip-win2 {Version}...");
+                    DeviceOrchestrator.LogDiag($"UsbipDriverInstaller: replacing the usbip-win2 {old.Version} host controller with {Version}" +
+                        $"{(unfinished ? ", after an update that left it running" : "")}.");
+                    inf = StageUdePackage();
+                    // The 0.9.7.5 INF wrote KMDF's debug values, and the
+                    // pinned INF does not: clear them before the new driver
+                    // loads.
+                    ClearStaleVerifier(new[] { ReadInfText(inf) }, "before the move");
+                },
+                // hmswd force-driver puts this INF on every device carrying
+                // the hardware id whatever the installed package's
+                // DriverVer.
+                Update: asked => ForceDriver(inf, asked),
+                Failed: why => NoteForThisSession(MoveFailedValue, why),
+                // The passes while the older driver ran left its hub alone,
+                // and the host controller's interface is the same one now.
+                Filter: () =>
+                {
+                    ForgetHubFilterPass();
+                    HubFilterPassInInstall(gateHeld: true);
+                },
+                VhciClient.InstalledLayout, () => Environment.TickCount64, Thread.Sleep), unfinished);
         }
 
         if (result.End != MoveEnd.Current)
@@ -765,6 +829,50 @@ internal static partial class UsbipDriverInstaller
         work.Report("USB audio transport ready.");
         return result;
     }
+
+    /// <summary>The install record's value with the time, in UTC ticks, at
+    /// which a move first met a program that would not let its handles be
+    /// read.</summary>
+    private const string HolderDoubtValue = "HolderDoubtSince";
+
+    /// <summary>Why the older driver stays although no program was found to
+    /// hold it open, or null.
+    ///
+    /// <para>With SeDebugPrivilege the look reads every process but two
+    /// kinds. One that Windows itself keeps every program out of is on every
+    /// PC: Windows' own, and the service of an antivirus. Windows runs only
+    /// programs signed for it that way, which no client of usbip-win2 is, so
+    /// it is passed over. A process that a driver guards, as an antivirus or
+    /// a game's protection does, could be anyone's. The driver that runs
+    /// works, and one that Windows asked to go under an open handle takes no
+    /// device until Windows restarts, so the older driver stays, for a day
+    /// at most (<see cref="DoubtHolds"/>): some of these refuse as long as
+    /// they are installed.</para></summary>
+    private static string? HolderDoubt(VhciClient.HandleLook look)
+    {
+        static string Names(IReadOnlyList<int> pids) => string.Join(", ", System.Linq.Enumerable.Select(pids, VhciClient.Named));
+        if (look.Protected.Count > 0 && DeviceOrchestrator.DiagEnabled)
+            DeviceOrchestrator.LogDiag($"UsbipDriverInstaller: processes that Windows keeps every program out of, their handles not read: {Names(look.Protected)}.");
+        if (look.Guarded.Count == 0) return null;
+        string guarded = Names(look.Guarded);
+        DeviceOrchestrator.LogDiag($"UsbipDriverInstaller: other processes whose handles were not read: {guarded}.");
+        try
+        {
+            using var k = Microsoft.Win32.Registry.LocalMachine.CreateSubKey(UsbipInstallRecord.Key);
+            DateTime now = DateTime.UtcNow;
+            DateTime? since = k.GetValue(HolderDoubtValue) is long ticks ? new DateTime(ticks, DateTimeKind.Utc) : null;
+            if (since == null) k.SetValue(HolderDoubtValue, now.Ticks, Microsoft.Win32.RegistryValueKind.QWord);
+            return DoubtHolds(since, now) ? $"the handles of {guarded} could not be read, and one can be to the host controller" : null;
+        }
+        // A doubt that cannot be dated would last for good.
+        catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException or ArgumentException) { return null; }
+    }
+
+    /// <summary>Whether a doubt first met at <paramref name="since"/> still
+    /// keeps the older driver at <paramref name="now"/>. One from the future
+    /// is of a clock that was set back, and is over.</summary>
+    internal static bool DoubtHolds(DateTime? since, DateTime now) =>
+        since is not { } from || (now >= from && now - from < TimeSpan.FromDays(1));
 
     /// <summary>Why the older host controller is in use, or null when
     /// nothing uses it. Its driver never changes under a device someone uses,

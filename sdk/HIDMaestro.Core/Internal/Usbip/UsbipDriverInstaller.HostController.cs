@@ -401,13 +401,19 @@ internal static partial class UsbipDriverInstaller
     /// 90 s and was ended.</exception>
     /// <exception cref="InvalidOperationException">The helper returned an
     /// error.</exception>
-    private static int RunForceDriver(string inf)
+    private static int RunForceDriver(string inf) => ForceDriver(inf, null);
+
+    /// <summary><see cref="RunForceDriver"/>, which calls
+    /// <paramref name="started"/> once the helper runs: from then on Windows
+    /// may have been asked for the update.</summary>
+    private static int ForceDriver(string inf, Action? started)
     {
         var sw = Stopwatch.StartNew();
         using (SwdDeviceFactory.PinHelper(out string helper))
         using (PinUdePackage(inf))
         {
             using var p = Process.Start(BuildForceDriverStartInfo(helper, inf)) ?? throw new InvalidOperationException("Could not start hmswd.exe.");
+            started?.Invoke();
             // Drained as it comes, so hmswd never blocks on a full pipe
             // while this waits for it to exit.
             var stderr = p.StandardError.ReadToEndAsync();

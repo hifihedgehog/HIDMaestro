@@ -67,7 +67,7 @@ internal static partial class Program
 
     static int Main(string[] args)
     {
-        if (args.Length == 2 && args[0] == "--hold") return Hold(args[1]);
+        if (args.Length >= 2 && args[0] == "--hold") return Hold(args[1], args.Length == 3 && args[2] == "locked");
         bool offline = args.Contains("--offline");
         Console.WriteLine("=== Bundled USB transport (issue #39) ===");
         var asm = typeof(HMProfile).Assembly;

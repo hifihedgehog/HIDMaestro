@@ -1,6 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -21,7 +25,13 @@ internal static partial class Program
         public long Now;
         public Func<int, string?> InUse = _ => null;
         public Func<long, string?> HeldBy = _ => null;
+        public string? Doubt;
         public Func<int, (int Exit, string? Layout, int TookMs)> Update = _ => (0, UsbipDriverInstaller.Version, 300);
+        /// <summary>What the update throws before its helper runs, and once
+        /// it runs.</summary>
+        public Exception? FailsBefore, FailsAfter;
+        /// <summary>What was noted as a failed update.</summary>
+        public string? Noted;
         /// <summary>When the layout an update leaves is first answered,
         /// counted from its return.</summary>
         public long AnswersAfterMs;
@@ -33,15 +43,21 @@ internal static partial class Program
         public UsbipDriverInstaller.MoveSteps Steps() => new(
             InUse: () => { Asked.Add("use"); return InUse(++Uses); },
             HeldBy: () => { if (Asked.Count == 0 || Asked[^1] != "holders") Asked.Add("holders"); return HeldBy(Now); },
+            Doubt: () => { Asked.Add("doubt"); return Doubt; },
             Prepare: () => Asked.Add("package"),
-            Update: () =>
+            Update: asked =>
             {
+                if (FailsBefore != null) throw FailsBefore;
                 Asked.Add("update");
+                asked();
+                if (FailsAfter != null) throw FailsAfter;
                 var (exit, layout, took) = Update(++Updates);
                 Now += took;
                 (_from, _next, Layout) = (Now + AnswersAfterMs, layout, AnswersAfterMs > 0 ? null : layout);
                 return exit;
             },
+            Failed: why => Noted = why,
+            Filter: () => Asked.Add("filter"),
             Layout: () => { if (Asked[^1] != "answer") Asked.Add("answer"); return Now >= _from ? _next : Layout; },
             Clock: () => Now, Sleep: ms => Now += ms);
 
@@ -51,7 +67,7 @@ internal static partial class Program
     static (UsbipDriverInstaller.MoveResult? Result, string? Error) RunMove(Bench b, bool unfinished = false)
     {
         try { return (UsbipDriverInstaller.Move(b.Steps(), unfinished), null); }
-        catch (InvalidOperationException e) { return (null, e.Message); }
+        catch (Exception e) when (e is InvalidOperationException or IOException) { return (null, e.Message); }
     }
 
     static void MoveChecks()
@@ -64,7 +80,7 @@ internal static partial class Program
         {
             var b = new Bench();
             var (r, _) = RunMove(b);
-            Check("the checks come first, and once more right before the update", b.Order == "use, holders, package, use, holders, update, answer", b.Order);
+            Check("the checks come first, and once more right before the update", b.Order == "use, holders, doubt, package, use, holders, update, answer, filter", b.Order);
             Check("the pinned driver's answer finishes the move", r?.End == UsbipDriverInstaller.MoveEnd.Current && b.Updates == 1);
 
             b = new Bench { InUse = _ => "2 attached device(s)" };
@@ -86,6 +102,106 @@ internal static partial class Program
             b = new Bench { HeldBy = now => now < 600 ? window : null };
             (r, _) = RunMove(b);
             Check("a program that lets go within that second does not stop the move", r?.End == UsbipDriverInstaller.MoveEnd.Current, $"{b.Now} ms");
+
+            const string doubt = "the handles of guarded (process 77) could not be read";
+            b = new Bench { Doubt = doubt };
+            (r, _) = RunMove(b);
+            Check("a program whose handles nobody can read leaves a driver that works alone, with nothing asked of Windows",
+                  r is { End: UsbipDriverInstaller.MoveEnd.LeftAlone, HeldBy: null, Why: doubt } && b.Order == "use, holders, doubt", $"{b.Order}: {r?.Why}");
+            b = new Bench { Doubt = doubt };
+            (r, _) = RunMove(b, unfinished: true);
+            Check("it does not stop the move of one that takes no device anyway", r?.End == UsbipDriverInstaller.MoveEnd.Current && b.Updates == 1, b.Order);
+            var met = new DateTime(2026, 12, 27, 12, 0, 0, DateTimeKind.Utc);
+            Check("the doubt lasts a day and no longer",
+                  UsbipDriverInstaller.DoubtHolds(null, met) && UsbipDriverInstaller.DoubtHolds(met, met) && UsbipDriverInstaller.DoubtHolds(met, met.AddHours(23))
+                  && !UsbipDriverInstaller.DoubtHolds(met, met.AddHours(24)) && !UsbipDriverInstaller.DoubtHolds(met, met.AddDays(30)));
+            Check("and is over when the clock was set back since", !UsbipDriverInstaller.DoubtHolds(met, met.AddHours(-1)));
+        }
+
+        Console.WriteLine("\n-- The root hub filter over the new driver --");
+        {
+            // The move runs under the gate every attach waits for, so its
+            // last step comes before the attach of any program.
+            var b = new Bench();
+            var (r, _) = RunMove(b);
+            Check("it goes on once the pinned driver answers, as the move's last step", b.Order.EndsWith("answer, filter"), b.Order);
+            b = new Bench();
+            (r, _) = RunMove(b, unfinished: true);
+            Check("the create that finishes an earlier move puts it on too", r?.End == UsbipDriverInstaller.MoveEnd.Current && b.Asked.Count(a => a == "filter") == 1, b.Order);
+            b = new Bench { Update = _ => (restart, Older, 5800) };
+            (r, _) = RunMove(b);
+            Check("an older driver that stays gets none", r?.End == UsbipDriverInstaller.MoveEnd.Unfinished && !b.Asked.Contains("filter"), b.Order);
+            b = new Bench { Update = _ => (0, null, 300) };
+            (r, _) = RunMove(b);
+            Check("nor does a host controller that does not answer", r == null && !b.Asked.Contains("filter"), b.Order);
+        }
+
+        Console.WriteLine("\n-- What a failed update leaves --");
+        {
+            var full = new IOException("There is not enough space on the disk.");
+            var b = new Bench { FailsBefore = full };
+            var (r, error) = RunMove(b);
+            Check("one that fails before hmswd.exe runs is no failed update: Windows was never asked, and the older driver works on",
+                  r == null && error == full.Message && b.Noted == null, $"noted: {b.Noted ?? "nothing"}");
+            b = new Bench { FailsBefore = full };
+            (r, error) = RunMove(b, unfinished: true);
+            Check("on a driver that an earlier update left running it leaves the move unfinished, with its reason, for the next create",
+                  r is { End: UsbipDriverInstaller.MoveEnd.Unfinished, HeldBy: null } && r.Why.Contains("not enough space") && b.Noted == null, $"{error ?? r?.Why}, noted: {b.Noted ?? "nothing"}");
+            b = new Bench { FailsAfter = new InvalidOperationException("hmswd force-driver returned 5: ") };
+            (r, error) = RunMove(b);
+            Check("one that fails once hmswd.exe runs is noted", r == null && b.Noted == "InvalidOperationException: hmswd force-driver returned 5: ", $"noted: {b.Noted ?? "nothing"}");
+            b = new Bench { Update = _ => (0, null, 300) };
+            (r, error) = RunMove(b);
+            Check("so is one after which no driver answers", r == null && b.Noted != null, $"noted: {b.Noted ?? "nothing"}");
+        }
+
+        Console.WriteLine("\n-- What a create that fails after a move says --");
+        {
+            const string note = "TimeoutException: The driver install did not return in time.";
+            var refused = new Win32Exception(995, "attach failed with Windows error 995.");
+            var slow = new TimeoutException("the interface did not arrive");
+            var unfinishedMove = new UsbipDriverInstaller.MoveResult(UsbipDriverInstaller.MoveEnd.Unfinished, "held", window);
+            Exception? Told(Exception failure, UsbipDriverInstaller.MoveResult? unfinished, string? noted, string? layout) =>
+                UsbipDriverInstaller.MoveFailure(failure, unfinished, noted, () => layout);
+            string Said(Exception failure, UsbipDriverInstaller.MoveResult? unfinished, string? noted, string? layout) =>
+                Told(failure, unfinished, noted, layout)?.Message ?? "nothing";
+            Check("after an update that failed, with no driver answering, it asks for one restart of Windows",
+                  Told(slow, null, note, null) is { } a && a.Message.Contains("Restart Windows once"), Said(slow, null, note, null));
+            Check("the same with the older driver refusing the device as one that was asked to go does",
+                  Told(refused, null, note, Older) is { } c && c.Message.Contains("Restart Windows once"), Said(refused, null, note, Older));
+            Check("the pinned driver that answers in the end has nothing to do with a later failure",
+                  Told(slow, null, note, pinned) == null && Told(refused, null, note, pinned) == null, Said(slow, null, note, pinned));
+            Check("nor has a move another program finished", Told(slow, unfinishedMove, null, pinned) == null, Said(slow, unfinishedMove, null, pinned));
+            Check("a failure of another kind keeps its own message while the older driver answers",
+                  Told(slow, null, note, Older) == null && Told(new Win32Exception(632), unfinishedMove, null, Older) == null, Said(slow, null, note, Older));
+            Check("the program that holds the older driver open is named",
+                  Told(refused, unfinishedMove, null, Older) is HIDMaestro.HMResourceInUseException named && named.Message.Contains(window), Said(refused, unfinishedMove, null, Older));
+            Check("with no move behind it a failure is asked nothing", UsbipDriverInstaller.MoveFailure(slow, null, null, () => throw new InvalidOperationException("asked")) == null);
+        }
+
+        Console.WriteLine("\n-- A move that another program finished --");
+        {
+            // This process as its own unfinished move left it, and the
+            // pinned driver answering when it creates again.
+            FieldInfo Kept(string name) => typeof(UsbipDriverInstaller).GetField(name, BindingFlags.NonPublic | BindingFlags.Static)!;
+            FieldInfo done = Kept("s_legacyChecked"), left = Kept("s_unfinished"), passed = Kept("s_hubFilteredFor");
+            var before = (done.GetValue(null), left.GetValue(null), passed.GetValue(null));
+            try
+            {
+                done.SetValue(null, false);
+                left.SetValue(null, new UsbipDriverInstaller.MoveResult(UsbipDriverInstaller.MoveEnd.Unfinished, "held", window));
+                passed.SetValue(null, @"\\?\ROOT#USB#0000#{usbip}");
+                UsbipDriverInstaller.ReplaceLegacyTransportOnce(null, olderAnswers: () => false);
+                Check("the next create finds nothing left to move", done.GetValue(null) is true);
+                Check("and forgets its own move that was not finished", left.GetValue(null) == null, $"{left.GetValue(null)}");
+                Check("and looks at the root hub again, which it left alone while the older driver ran", passed.GetValue(null) == null, $"{passed.GetValue(null)}");
+            }
+            finally
+            {
+                done.SetValue(null, before.Item1);
+                left.SetValue(null, before.Item2);
+                passed.SetValue(null, before.Item3);
+            }
         }
 
         Console.WriteLine("\n-- What finishes the move --");
@@ -191,12 +307,14 @@ internal static partial class Program
         Console.WriteLine("\n-- The programs that hold a device open --");
         {
             string device = @"\\.\NUL";
-            string? Holders() => VhciClient.HoldersOf(new[] { device }, 20_000);
+            VhciClient.HandleLook Look() => VhciClient.LookForHolders(new[] { device }, 20_000);
+            string? Holders() => Look().HeldBy;
             string self = Environment.ProcessPath!;
-            using var child = Process.Start(new ProcessStartInfo(self, new[] { "--hold", device })
+            Process Holder(params string[] how) => Process.Start(new ProcessStartInfo(self, new[] { "--hold", device }.Concat(how))
             {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardInput = true,
             })!;
+            using var child = Holder();
             string? ready = child.StandardOutput.ReadLine();
             string named = $"{child.ProcessName} (process {child.Id})";
             var sw = Stopwatch.StartNew();
@@ -207,19 +325,60 @@ internal static partial class Program
             child.WaitForExit(10_000);
             Check("and no longer once it let go", Holders() is var after && (after == null || !after.Contains(named)));
             Check("a device that is not there names no program and counts as held",
-                  VhciClient.HoldersOf(new[] { @"\\.\HidMaestroNoSuchDevice" }, 20_000) is { } unknown && !unknown.Contains("process"));
+                  VhciClient.LookForHolders(new[] { @"\\.\HidMaestroNoSuchDevice" }, 20_000).HeldBy is { } unknown && !unknown.Contains("process"));
+
+            // A program that gives nobody a right to it, as a service's
+            // gives an administrator none to its handles. SeDebugPrivilege,
+            // which an elevated program has, reads it all the same.
+            using var locked = Holder("locked");
+            ready = locked.StandardOutput.ReadLine();
+            named = $"{locked.ProcessName} (process {locked.Id})";
+            var look = Look();
+            bool elevated = Environment.IsPrivilegedProcess;
+            Check(elevated ? "a program this one has no right to is named too" : "a program this one has no right to is reported as not read, and as not protected (not elevated)",
+                  ready == "holding" && (elevated
+                      ? look.HeldBy != null && look.HeldBy.Contains(named) && !look.Guarded.Contains(locked.Id)
+                      : (look.HeldBy == null || !look.HeldBy.Contains(named)) && look.Guarded.Contains(locked.Id)) && !look.Protected.Contains(locked.Id),
+                  $"{ready}: {named}");
+            Check("the look leaves its privilege behind on no thread of the pool or this one", !OpenThreadToken(new IntPtr(-2), 8, true, out _) && Marshal.GetLastWin32Error() == 1008 /* ERROR_NO_TOKEN */);
+            if (elevated)
+                Check("Windows' own protected processes are told from the rest", look.Protected.Any(pid => VhciClient.Named(pid).StartsWith("csrss ")) && !look.Guarded.Any(pid => VhciClient.Named(pid).StartsWith("LsaIso ")));
+            Console.WriteLine($"  [NOTE] not read on this PC{(elevated ? "" : ", without the privilege")}: {look.Protected.Count} protected ({string.Join(", ", look.Protected.Select(VhciClient.Named))}), " +
+                $"{look.Guarded.Count} other{(elevated ? $" ({string.Join(", ", look.Guarded.Select(VhciClient.Named))})" : "")}");
+            locked.StandardInput.Close();
+            locked.WaitForExit(10_000);
         }
     }
 
     /// <summary>The other program of the check above: holds the device until
-    /// its input closes.</summary>
-    static int Hold(string device)
+    /// its input closes. A <paramref name="locked"/> one first takes every
+    /// right to it from everyone, with an empty DACL on its process.</summary>
+    static int Hold(string device, bool locked)
     {
+        if (locked)
+        {
+            // SECURITY_DESCRIPTOR_RELATIVE: revision 1, SE_SELF_RELATIVE and
+            // SE_DACL_PRESENT, and an ACL of revision 2 with no entry.
+            var nobody = new byte[28];
+            nobody[0] = 1;
+            nobody[2] = 0x04;
+            nobody[3] = 0x80;
+            nobody[16] = 20;
+            nobody[20] = 2;
+            nobody[22] = 8;
+            if (!SetKernelObjectSecurity(new IntPtr(-1), 4 /* DACL_SECURITY_INFORMATION */, nobody)) { Console.WriteLine($"not locked: error {Marshal.GetLastWin32Error()}"); return 1; }
+        }
         IntPtr h = CreateFileW(device, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
         Console.WriteLine(h == new IntPtr(-1) ? $"error {Marshal.GetLastWin32Error()}" : "holding");
         Console.In.ReadToEnd();
         return 0;
     }
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool SetKernelObjectSecurity(IntPtr handle, uint info, byte[] descriptor);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool OpenThreadToken(IntPtr thread, uint access, bool openAsSelf, out IntPtr token);
 
     [DllImport("ntdll.dll")]
     static extern int NtQuerySystemInformation(int infoClass, byte[] info, int length, out int written);

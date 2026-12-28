@@ -301,7 +301,10 @@ public sealed class HMContext : IDisposable
     /// through <paramref name="progress"/>, on the calling thread. The
     /// install runs on a thread of its own, so a callback that blocks holds
     /// up no other program, and an exception the callback throws is dropped
-    /// and does not change the outcome.</summary>
+    /// and does not change the outcome. When an older host controller is
+    /// updated from a thread that owns a window, the window goes on
+    /// answering Windows meanwhile, and the update's messages come once it
+    /// has ended.</summary>
     /// <exception cref="HMPayloadMissingException">This build carries no
     /// USB/IP transport for this machine's architecture.</exception>
     /// <exception cref="InvalidOperationException">This process is running
@@ -314,7 +317,10 @@ public sealed class HMContext : IDisposable
         // another process runs and a removal sees this program.
         if (!Internal.MachineClaims.ClaimBeforeWrite())
             throw new InvalidOperationException(Internal.MachineClaims.RemovingHereMessage);
-        Internal.Usbip.UsbipDriverInstaller.EnsureInstalled(progress);
+        // The move off an older host controller as a create makes it, with a
+        // window of this thread answering meanwhile.
+        Internal.Usbip.UsbipDriverInstaller.MoveLegacyTransport(progress);
+        Internal.Usbip.UsbipDriverInstaller.EnsureReady(progress);
     }
 
     /// <summary>Install the driver of the context's backend: the context's

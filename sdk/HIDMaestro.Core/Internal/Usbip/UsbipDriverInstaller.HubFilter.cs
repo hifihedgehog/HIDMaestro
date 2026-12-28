@@ -81,6 +81,11 @@ internal static partial class UsbipDriverInstaller
     /// create found every hub of filtered for, or null.</summary>
     private static string? s_hubFilteredFor;
 
+    /// <summary>Has the next pass look at every hub again. The list is the
+    /// same before and after a move off an older host controller, whose hub
+    /// the passes left alone.</summary>
+    private static void ForgetHubFilterPass() => Volatile.Write(ref s_hubFilteredFor, null);
+
     /// <summary>What the last pass in this process found, for the probes:
     /// hubs seen, hubs whose stack holds a usbip filter, and hubs that list
     /// the filter and wait for their next start because devices are
@@ -112,12 +117,15 @@ internal static partial class UsbipDriverInstaller
         }
     }
 
-    /// <summary>The pass inside a host controller install's own work, which
-    /// holds the transport lock: the new root hub carries no device yet, so
-    /// the filter loads before the create attaches its own.</summary>
-    private static void HubFilterPassInInstall()
+    /// <summary>The pass inside the work of a host controller's install or
+    /// of a move, which holds the transport lock: the new root hub carries
+    /// no device yet, so the filter loads before the create attaches its
+    /// own. A move holds the hub restart gate as well
+    /// (<paramref name="gateHeld"/>), so the filter also comes before the
+    /// attach of a program that waits for the move.</summary>
+    private static void HubFilterPassInInstall(bool gateHeld = false)
     {
-        try { RunHubFilterPass(VhciClient.InterfaceList()); }
+        try { RunHubFilterPass(VhciClient.InterfaceList(), gateHeld); }
         catch (Exception ex)
         {
             DeviceOrchestrator.LogDiag($"UsbipDriverInstaller: root hub filter not checked after the install: {ex.GetType().Name}: {ex.Message}");
@@ -129,13 +137,15 @@ internal static partial class UsbipDriverInstaller
     /// process changes (the filter loaded, waiting for the hub's next start,
     /// its service marked for deletion until Windows next starts, or this
     /// pin's filter failed on the hub) keeps the list, so creates pass over
-    /// it. A hub not checked, because a lock was held elsewhere, the hub was
-    /// down for another reason or a step failed, leaves it for the next
+    /// it. So does one that left the hub of an older host controller alone,
+    /// until a move changes that (<see cref="ForgetHubFilterPass"/>). A hub
+    /// not checked, because a lock was held elsewhere, the hub was down for
+    /// another reason or a step failed, leaves it for the next
     /// create.</summary>
-    private static void RunHubFilterPass(string? list)
+    private static void RunHubFilterPass(string? list, bool gateHeld = false)
     {
         long from = Stopwatch.GetTimestamp();
-        var (hubs, filtered, waiting, unchecked_) = AttachHubFilters();
+        var (hubs, filtered, waiting, unchecked_) = AttachHubFilters(gateHeld);
         if (DeviceOrchestrator.DiagEnabled)
             DeviceOrchestrator.LogDiag($"UsbipDriverInstaller: root hub filter pass: {hubs} hub(s), {filtered} filtered, {waiting} waiting, " +
                 $"{unchecked_} not checked, {Stopwatch.GetElapsedTime(from).TotalMilliseconds:F1} ms.");
@@ -227,14 +237,15 @@ internal static partial class UsbipDriverInstaller
     }
 
     /// <summary>One pass over the driven host controllers. The caller holds
-    /// the transport lock.</summary>
-    private static (int Hubs, int Filtered, int Waiting, int Unchecked) AttachHubFilters()
+    /// the transport lock, and the hub restart gate when
+    /// <paramref name="gateHeld"/> says so.</summary>
+    private static (int Hubs, int Filtered, int Waiting, int Unchecked) AttachHubFilters(bool gateHeld)
     {
         int hubs = 0, filtered = 0, waiting = 0, unchecked_ = 0;
         foreach (uint controller in DrivenHostControllerNodes())
         {
             hubs++;
-            switch (AttachHubFilter(controller, WaitForRootHub(controller)))
+            switch (AttachHubFilter(controller, WaitForRootHub(controller), gateHeld))
             {
                 case HubFilterState.Loaded: filtered++; break;
                 case HubFilterState.Waiting: waiting++; break;
@@ -264,9 +275,10 @@ internal static partial class UsbipDriverInstaller
     /// device lands on a hub that a restart takes away. A replug holds it
     /// only for its attach: a restart between its unplug and its plug finds
     /// the hub empty, takes nothing, and the plug waits for it. The move off
-    /// an older host controller holds it from its first check to the new
-    /// driver's answer (<see cref="ReplaceLegacyTransport"/>), and takes it
-    /// after the transport lock, in the order a restart does.</summary>
+    /// an older host controller holds it from its first check until the new
+    /// driver's root hub runs the filter
+    /// (<see cref="ReplaceLegacyTransport"/>), and takes it after the
+    /// transport lock, in the order a restart does.</summary>
     internal const string HubRestartGateObject = "UsbipHubRestart";
 
     /// <summary>Hold the hub restart gate until the scope ends, waiting up to
@@ -345,11 +357,16 @@ internal static partial class UsbipDriverInstaller
     /// from its last check that the hub is empty to its end, so a restart
     /// that outlasts the budget still has no device on its hub: the create's
     /// attach waits for the gate. Each hub is restarted at most once each
-    /// Windows session (<see cref="HubRestartKey"/>).</para></summary>
-    private static HubFilterState AttachHubFilter(uint controller, uint hub)
+    /// Windows session (<see cref="HubRestartKey"/>).</para>
+    ///
+    /// <para>In a move the caller holds the gate already
+    /// (<paramref name="gateHeld"/>), and the programs that wait for it
+    /// attach as soon as it opens. So this waits two seconds for the PnP
+    /// lock, and up to a minute for the restart's end.</para></summary>
+    private static HubFilterState AttachHubFilter(uint controller, uint hub, bool gateHeld)
     {
         string id = hub != 0 ? DeviceIdOf(hub) : DeviceIdOf(controller) + @"\root hub";
-        using var pnp = DeviceManager.TryHoldPnpLock(0, out _);
+        using var pnp = DeviceManager.TryHoldPnpLock(gateHeld ? TimeoutScale.Apply(2_000) : 0, out _);
         if (pnp == null) return HubFilterState.NotChecked;
 
         // The hub's restart on its own thread, in the steps of the host
@@ -369,10 +386,13 @@ internal static partial class UsbipDriverInstaller
                 bool held = false;
                 try
                 {
-                    gate = new Mutex(false, AdminNamespace.Name(HubRestartGateObject));
-                    try { held = gate.WaitOne(0); }
-                    catch (AbandonedMutexException) { held = true; }
-                    if (!held) return;
+                    if (!gateHeld)
+                    {
+                        gate = new Mutex(false, AdminNamespace.Name(HubRestartGateObject));
+                        try { held = gate.WaitOne(0); }
+                        catch (AbandonedMutexException) { held = true; }
+                        if (!held) return;
+                    }
                     // Every removal is of a hub with no device on it and no
                     // import on its host controller, checked under the gate.
                     bool Empty() => CM_Get_Child(out _, target, 0) != CR_SUCCESS && VhciClient.GetImportedDevices().Count == 0;
@@ -401,7 +421,7 @@ internal static partial class UsbipDriverInstaller
             worker.Start();
             int budget = TimeoutScale.Apply(15_000);
             HubRestart outcome =
-                !worker.Join(budget) ? HubRestart.Running
+                !worker.Join(gateHeld ? TimeoutScale.Apply(60_000) : budget) ? HubRestart.Running
                 : tried == 0 ? HubRestart.Busy
                 : removeFirst && remove != CR_SUCCESS ? HubRestart.Refused
                 : HubBack(controller, withFilter, Math.Max(TimeoutScale.Apply(5_000), budget - (int)sw.ElapsedMilliseconds)) ? HubRestart.Back
