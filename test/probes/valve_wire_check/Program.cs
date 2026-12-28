@@ -696,11 +696,11 @@ static class Program
                 // over. The median gap carries the clock: load delays a few
                 // frames, while a clock held to the tick delays every one.
                 // Load that lasts can delay most of a window, so a slow one
-                // is read again, up to three times.
+                // is read again, up to twice.
                 double slowest = Math.Max(1.5 * t.IdleMs, TickBoundMs);
                 var idle = Collect(path, inLen, l => l.Count >= WindowFrames);
                 double idleGap = MedianGap(idle);
-                for (int again = 0; again < 3 && (idle.Count < WindowFrames || idleGap > slowest); again++)
+                for (int again = 0; again < 2 && (idle.Count < WindowFrames || idleGap > slowest); again++)
                 {
                     Console.WriteLine($"     {idle.Count} idle frames, median gap {idleGap:F1} ms, read again");
                     idle = Collect(path, inLen, l => l.Count >= WindowFrames);
@@ -774,7 +774,7 @@ static class Program
                 var quiet = Collect(path, inLen, l => l.Count >= WindowFrames);
                 double quietGap = MedianGap(quiet);
                 int quietForeign = quiet.FindAll(r => !Ours(r.F)).Count;
-                for (int again = 0; again < 3 && (quiet.Count < WindowFrames || quietGap > slowest); again++)
+                for (int again = 0; again < 2 && (quiet.Count < WindowFrames || quietGap > slowest); again++)
                 {
                     Console.WriteLine($"     {quiet.Count} quiet frames, median gap {quietGap:F1} ms, read again");
                     quiet = Collect(path, inLen, l => l.Count >= WindowFrames);
