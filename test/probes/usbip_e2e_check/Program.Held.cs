@@ -75,10 +75,16 @@ internal static partial class Program
                 bool waits = Wait(() => !server.Serves(device) && Attaches());
                 Thread.Sleep(500);
                 waits &= Attaches();
+                var disposes = new Thread(c.Dispose);
                 var sw = Stopwatch.StartNew();
-                c.Dispose();
-                long took = sw.ElapsedMilliseconds;
-                Check("a dispose does not wait for the attach of another program", waits && other.Holds && took < TimeoutScale.Apply(20_000), $"{took} ms, the other attach {(other.Holds ? "goes on" : "is over")}");
+                disposes.Start();
+                bool gaveUp = Wait(() => device.Retired && !Attaches());
+                Check("a dispose ends the device's own attach behind another program's", waits && gaveUp && other.Holds, $"{sw.ElapsedMilliseconds} ms, the other attach {(other.Holds ? "goes on" : "is over")}");
+                // The host controller takes the dropped import off in the
+                // same queue, so it is still listed, and the dispose's
+                // plug-out has its turn after the other attach.
+                other.Dispose();
+                Check("and is done once the other attach is over", disposes.Join(TimeoutScale.Apply(VhciClient.PlugoutWaitMs - 5_000)), $"{sw.ElapsedMilliseconds} ms");
             }
             Thread.Sleep(500);
             Check("and the canceled attach plugs nothing in once the other one is over", VhciClient.FindLocation("127.0.0.1", server.Port, device.BusId) == 0, $"ports {PortList()}");
