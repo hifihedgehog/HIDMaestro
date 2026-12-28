@@ -279,8 +279,53 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
     // one the connection's reader is sending from, two in all for a device
     // that holds one frame and MaxFrameQueue + 1 at most. Guarded by
     // _hidLock.
-    private readonly Queue<QueuedFrame> _frameQueue = new();
+    private readonly FrameQueue _frameQueue = new();
     private readonly Stack<byte[]> _spareFrames = new();
+
+    /// <summary>The queue above, with the frame that left it last, which is
+    /// the one a read carries.</summary>
+    private sealed class FrameQueue : Queue<QueuedFrame>
+    {
+        public QueuedFrame Last;
+        public new QueuedFrame Dequeue() => Last = base.Dequeue();
+    }
+
+    // Windows keeps a key or button down whose keyboard or mouse went away,
+    // and lifts it when a device reports it down and then up. So after an
+    // import that ended without a plug-out of HIDMaestro's, the next one
+    // starts with what the host had (SendStateAgainLocked).
+    // _taken is the last report the host's next read confirmed, for each slot
+    // of _inputReports, and _carried is the one on its way, with a length of
+    // 0 once it is confirmed. They stay out of the queue, which drops its
+    // oldest frame when it is full. _kbm is null, and none of this is kept,
+    // on any other device and on a touchscreen, touchpad or pen, where one
+    // report can be a part of a frame. Guarded by _hidLock.
+    private readonly KeyboardMousePacker? _kbm;
+    private readonly QueuedFrame[] _taken = Array.Empty<QueuedFrame>();
+    private QueuedFrame _carried;
+
+    // The import is owed what the host had, and its reads and the frames
+    // written meanwhile wait until Windows reads the collection (StateWaits).
+    // _stateReadAt is when its first read came, 0 before it, and
+    // _windowsReads says that the keyboard's LED report has come.
+    // _endedUnasked says that no read has come since an import ended without
+    // a plug-out of HIDMaestro's: a key or button that is down by then,
+    // pressed while the device was away, waits for Windows the same way.
+    private bool _endedUnasked;
+    private volatile bool _stateOwed;
+    private long _stateReadAt;
+    private volatile bool _windowsReads;
+
+    // HID class reads a device as soon as it starts, and drops a report that
+    // comes before a driver has opened the collection. In 30 lives of a
+    // keyboard, a mouse and two more collections Windows read each at most
+    // 27 ms after Raw Input listed it, and a keyboard had its LED state by
+    // then (kbm_live_check, Readable). This is the longest wait for that LED
+    // report from the import's first read.
+    internal const int LedWaitMs = 1000;
+    // The wait of a mouse and of a keyboard with no LEDs, which get no such
+    // report: the 27 ms, and the start of the collection's drivers before.
+    internal const int ReadWaitMs = 500;
     // Parked interrupt-IN URBs, keyed by endpoint address (issue #56). A
     // composite with more than one interrupt-IN endpoint must never answer
     // one endpoint's read with another endpoint's data: the Steam Deck
@@ -599,6 +644,13 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
             _inputReportLength[r] = Math.Clamp(declared[r].ByteSize, 1, _reportCapacity);
             _inputSlot[declared[r].Id] = r;
         }
+        if (_deliverEvery && profile.GetOrBuildKeyboardMousePacker() is { HasTouch: false, HasPen: false } kbm)
+        {
+            _kbm = kbm;
+            _taken = new QueuedFrame[declared.Count];
+            for (int r = 0; r < declared.Count; r++) _taken[r] = new QueuedFrame(new byte[_reportCapacity], 0, 0);
+            _carried = new QueuedFrame(new byte[_reportCapacity], 0, 0);
+        }
         // Until its first frame a derived device is at rest. Zeros would put
         // its sticks in a corner and press the pedals of a wheel that counts
         // them down.
@@ -741,6 +793,15 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
         ResetAltSettings();
         lock (_hidLock)
         {
+            // After a plug-out of HIDMaestro's nothing is sent again, except
+            // what an earlier end left owed.
+            if (_kbm != null && !connection.EndsWithPlugout)
+            {
+                _endedUnasked = true;
+                if (MayHoldLocked()) _stateOwed = true;
+            }
+            _stateReadAt = 0;
+            _windowsReads = false;
             foreach (var q in _pendingInterruptIn.Values) q.Clear();
             _parkedInLength.Clear();
             ForgetReadsLocked();
@@ -788,7 +849,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                 if (heldAfter)
                 {
                     heldAfter = false;
-                    DeliverHeld(Volatile.Read(ref _answersHeld));
+                    DeliverHeld(MayGoOut(Volatile.Read(ref _answersHeld)));
                 }
                 if (_inputWaitEvent != IntPtr.Zero)
                 {
@@ -862,8 +923,8 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                     // the parked read is spent on the older one. A keyboard
                     // or mouse sends every report, and a reply goes ahead of a
                     // report, so on those what waits goes first.
-                    if (fresh && !_deliverEvery && !RepliesOnLayoutEndpoint) heldAfter = true;
-                    else DeliverHeld(held);
+                    if (fresh && (_stateOwed || (!_deliverEvery && !RepliesOnLayoutEndpoint))) heldAfter = true;
+                    else DeliverHeld(MayGoOut(held));
                 }
                 if (!fresh) continue;
                 var report = new ReadOnlySpan<byte>(_pumpReport, 0, length);
@@ -934,7 +995,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                     // A message goes ahead of any report, and a keyboard's
                     // or mouse's reports go in order. On any other device
                     // this frame replaces one that still waits.
-                    bool ahead = _messages?[_primaryInEndpoint & 0x0F] is { Count: > 0 } || (_deliverEvery && _frameQueue.Count > 0);
+                    bool ahead = _messages?[_primaryInEndpoint & 0x0F] is { Count: > 0 } || (_deliverEvery && (_frameQueue.Count > 0 || _stateOwed));
                     if (!ahead && MayAnswerLocked(_primaryInEndpoint, pending.Count))
                     {
                         ClearFrameQueue();
@@ -942,7 +1003,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                         send = TakeInLengthLocked(seq, length);
                         answer = true;
                         CountPrimaryCompletionLocked();
-                        NoteCarriedLocked(_lastSharedSeqNo);
+                        NoteCarriedLocked(_lastSharedSeqNo, report);
                         conn = HoldSendLocked();
                         behind = FollowWithGuideLocked();
                     }
@@ -952,7 +1013,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                         // the buffer of the frame no read took, which it
                         // replaces, or for a keyboard or mouse the buffer of
                         // the oldest frame a full queue drops.
-                        behind = pending.Count > 0;
+                        behind = pending.Count > 0 && !_stateOwed;
                         byte[] buffer = _frameQueue.Count >= (_deliverEvery ? MaxFrameQueue : 1) ? _frameQueue.Dequeue().Buffer
                             : _spareFrames.Count > 0 ? _spareFrames.Pop()
                             : new byte[_reportCapacity];
@@ -990,12 +1051,20 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
         || declared[_declaredUsesIds ? firstByte : 0] == length;
 
     /// <summary>A read is answered with the frame written with
-    /// <paramref name="seq"/>. Its acknowledgement waits for the host's
-    /// next read. Caller holds <see cref="_hidLock"/>.</summary>
-    private void NoteCarriedLocked(uint seq)
+    /// <paramref name="seq"/>, which left the queue last. Its
+    /// acknowledgement waits for the host's next read. Caller holds
+    /// <see cref="_hidLock"/>.</summary>
+    private void NoteCarriedLocked(uint seq) =>
+        NoteCarriedLocked(seq, _frameQueue.Last.Buffer.AsSpan(0, _frameQueue.Last.Length));
+
+    /// <summary>The same for a frame that went past the queue.</summary>
+    private void NoteCarriedLocked(uint seq, ReadOnlySpan<byte> report)
     {
         _ackPending = true;
         _ackSeq = seq;
+        if (_kbm == null) return;
+        report.CopyTo(_carried.Buffer);
+        _carried = new QueuedFrame(_carried.Buffer, report.Length, seq);
     }
 
     /// <summary>Caller holds <see cref="_hidLock"/>.</summary>
@@ -1226,6 +1295,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
 
     private void PublishOutput(byte source, byte reportId, ReadOnlySpan<byte> data)
     {
+        if (_stateOwed && source == SourceHidOutput && _kbm!.DecodeLeds(reportId, data) != null) _windowsReads = true;
         IntPtr view = _outputView;
         if (view == IntPtr.Zero) return;
         int size = Math.Min(data.Length, SharedMemoryIO.DATA_CAPACITY);
@@ -1333,7 +1403,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                 }
 
                 uint delivered = 0;
-                bool ack = false;
+                bool ack = false, waits;
                 lock (_hidLock)
                 {
                     // The host's next read on the endpoint: the report the
@@ -1343,6 +1413,8 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                         ack = true;
                         delivered = _ackSeq;
                         _ackPending = false;
+                        if (_carried.Length > 0 && SlotOf(_carried) is >= 0 and var slot)
+                            (_taken[slot], _carried) = (_carried, new QueuedFrame(_taken[slot].Buffer, 0, 0));
                     }
                     // Only the primary HID interface's endpoint has frames.
                     // A secondary interface (the Deck's keyboard and mouse)
@@ -1352,9 +1424,21 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                     if (DiagPath != null)
                         _readsPerEp[epAddr] = _readsPerEp.TryGetValue(epAddr, out var rc) ? rc + 1 : 1;
                     ParkInLocked(epAddr, cmd.Seqnum, cmd.TransferBufferLength);
+                    if (_endedUnasked && epAddr == _primaryInEndpoint)
+                    {
+                        _endedUnasked = false;
+                        if (MayHoldLocked()) _stateOwed = true;
+                    }
+                    waits = _stateOwed && epAddr == _primaryInEndpoint;
+                    if (waits)
+                    {
+                        if (_stateReadAt == 0) _stateReadAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                        SetHeldLocked(epAddr, true);
+                    }
                 }
                 if (ack) SharedMemoryIO.StoreDeviceDelivered(_index, _ackGeneration, delivered, _ackSignal);
-                DeliverWaiting(epAddr);
+                if (waits) WakeInputPump();
+                else DeliverWaiting(epAddr);
                 return;
             }
 
@@ -2033,6 +2117,8 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
             ForgetReadsLocked();
             ClearFrameQueue();
             _ackPending = false;
+            _stateReadAt = 0;
+            _windowsReads = false;
             QueueLastReportLocked();
         }
         ResetLayoutState();
@@ -2053,6 +2139,121 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
         byte[] buffer = _spareFrames.Count > 0 ? _spareFrames.Pop() : new byte[_reportCapacity];
         _inputReports[slot].AsSpan(0, length).CopyTo(buffer);
         _frameQueue.Enqueue(new QueuedFrame(buffer, length, _lastSharedSeqNo));
+    }
+
+    private int SlotOf(in QueuedFrame frame) => _inputSlot[_inputReportIds ? frame.Buffer[0] : 0];
+
+    /// <summary>Whether what the import is owed still waits for Windows to
+    /// read the collection: for the LED report of a keyboard with LEDs, else
+    /// for a time. The input pump asks once a read is parked, each
+    /// millisecond, and what is owed is in the queue once this says
+    /// no.</summary>
+    private bool StateWaits()
+    {
+        if (!_stateOwed) return false;
+        lock (_hidLock)
+        {
+            if (!_stateOwed) return false;
+            if (_stateReadAt == 0) return true;
+            if (!_windowsReads && System.Diagnostics.Stopwatch.GetElapsedTime(_stateReadAt).TotalMilliseconds
+                < (_kbm!.HasKeyboardLeds ? LedWaitMs : ReadWaitMs)) return true;
+            SendStateAgainLocked();
+            return false;
+        }
+    }
+
+    /// <summary>The endpoints in <paramref name="held"/> the input pump may
+    /// answer now: not the one with what the import is owed while that
+    /// waits.</summary>
+    private int MayGoOut(int held) => StateWaits() ? held & ~(1 << (_primaryInEndpoint & 0x0F)) : held;
+
+    /// <summary>The controller goes away, and what the import is owed goes
+    /// out now. True when it was still owed.</summary>
+    internal bool EndStateWait()
+    {
+        if (!_stateOwed) return false;
+        _windowsReads = true;
+        WakeInputPump();
+        return true;
+    }
+
+    /// <summary>Whether Windows may hold a key or button of this device down,
+    /// or has not had one that is down. Caller holds
+    /// <see cref="_hidLock"/>.</summary>
+    private bool MayHoldLocked()
+    {
+        if (HoldsKeyOrButton(_carried)) return true;
+        for (int s = 0; s < _taken.Length; s++)
+            if (HoldsKeyOrButton(_taken[s]) || HoldsKeyOrButton(new QueuedFrame(_inputReports[s], _inputReportLength[s], 0))) return true;
+        return false;
+    }
+
+    /// <summary>An import after one that ended without a plug-out of
+    /// HIDMaestro's. Of each input report the host gets the last one it took,
+    /// then the one that was on its way, each if it holds a key or button,
+    /// then the frames written since, and the current one if none of those is
+    /// it. A press on its way that the host had taken reads as a key repeat.
+    /// A media or power key is not pressed again, since Windows acts on its
+    /// press and keeps none down, and movement is not made again. Caller
+    /// holds <see cref="_hidLock"/>.</summary>
+    private void SendStateAgainLocked()
+    {
+        _stateOwed = false;
+        int waiting = _frameQueue.Count;
+        // The last report queued for each slot.
+        var last = new byte[]?[_taken.Length];
+        foreach (var f in _taken) Again(f);
+        Again(_carried);
+        _carried = new QueuedFrame(_carried.Buffer, 0, 0);
+        for (; waiting > 0; waiting--)
+        {
+            var f = _frameQueue.Dequeue();
+            _frameQueue.Enqueue(f);
+            if (SlotOf(f) is >= 0 and var slot) last[slot] = f.Buffer;
+        }
+        for (int s = 0; s < last.Length; s++)
+        {
+            var now = new QueuedFrame(_inputReports[s], _inputReportLength[s], _lastSharedSeqNo);
+            if (last[s] is not { } sent) Again(now);
+            else if (_kbm!.Holds(sent, now.Buffer)) QueueStateLocked(now);
+        }
+
+        void Again(in QueuedFrame f)
+        {
+            if (SlotOf(f) is >= 0 and var slot && HoldsKeyOrButton(f)) last[slot] = QueueStateLocked(f);
+        }
+    }
+
+    /// <summary>Whether a keyboard key (usage page 0x07) or a button (0x09)
+    /// is down in <paramref name="report"/>.</summary>
+    private bool HoldsKeyOrButton(in QueuedFrame report)
+    {
+        int id = _inputReportIds ? 1 : 0;
+        if (report.Length <= id || !report.Buffer.AsSpan(id, report.Length - id).ContainsAnyExcept((byte)0)) return false;
+        var b = new KeyboardMouseBuffers();
+        if (_kbm!.ReleaseOf(report.Buffer.AsSpan(0, report.Length), b) < 0
+            || _kbm.Map.Find(HidReportKind.Input, _inputReportIds ? report.Buffer[0] : (byte)0) is not { } layout) return false;
+        foreach (var f in layout.Fields)
+        {
+            if (f.Constant || f.Relative || HidField.PageOf(f.UsageAt(0)) is not (0x07 or 0x09)) continue;
+            for (int e = 0; e < f.Count; e++)
+                if (HidReportMap.ReadData(report.Buffer.AsSpan(id), f, e) != HidReportMap.ReadData(b.Release.AsSpan(id), f, e)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>Queue a copy of <paramref name="report"/> with its relative
+    /// fields at zero, so no movement is made twice. Returns the copy. Caller
+    /// holds <see cref="_hidLock"/>.</summary>
+    private byte[] QueueStateLocked(in QueuedFrame report)
+    {
+        byte[] buffer = _spareFrames.Count > 0 ? _spareFrames.Pop() : new byte[_reportCapacity];
+        report.Buffer.AsSpan(0, report.Length).CopyTo(buffer);
+        if (_kbm!.Map.Find(HidReportKind.Input, _inputReportIds ? buffer[0] : (byte)0) is { } layout)
+            foreach (var f in layout.Fields)
+                for (int e = 0; f.Relative && !f.Constant && e < f.Count; e++) HidReportMap.Write(buffer, f, e, 0);
+        _frameQueue.Enqueue(new QueuedFrame(buffer, report.Length, report.Seq));
+        return buffer;
     }
 
     /// <summary>Drop the queued reports and keep their buffers: the reads

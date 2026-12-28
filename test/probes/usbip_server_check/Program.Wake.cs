@@ -1237,6 +1237,11 @@ internal static partial class Program
             SharedMemoryIO.WriteInputFrame(_view, _inputEvent, ref _frameSeq, data, data.Length, null);
         }
 
+        /// <summary>One whole report on the extended lane, as SubmitKeyboard
+        /// and SubmitMouse write it.</summary>
+        public void Report(byte[] report) =>
+            SharedMemoryIO.WriteInputFrame(_view, _inputEvent, ref _frameSeq, Array.Empty<byte>(), 0, null, 0, report, report.Length);
+
         /// <summary>One frame while no read is parked, then a wait until the
         /// input pump has taken it up into the frames the device holds.
         /// False when it has not within the hang bound.</summary>

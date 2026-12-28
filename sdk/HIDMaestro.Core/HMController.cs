@@ -2427,6 +2427,9 @@ public sealed partial class HMController : IDisposable
         lock (_submitLock)
         {
             if (_disposed || _releaseFrames.Count == 0) return;
+            // A key an earlier import left down goes up first, and Windows
+            // gets its time to read that too.
+            bool owed = UsbipHandle?.Device.EndStateWait() ?? false;
             foreach (var f in _releaseFrames.ToArray())
             {
                 AwaitPreviousDelivery();
@@ -2434,7 +2437,7 @@ public sealed partial class HMController : IDisposable
                 NoteFrameWritten();
             }
             AwaitPreviousDelivery();
-            if (_holding.Count > 0) _lastInputTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (_holding.Count > 0 || owed) _lastInputTicks = System.Diagnostics.Stopwatch.GetTimestamp();
             _holding.Clear();
         }
     }
