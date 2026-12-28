@@ -147,6 +147,10 @@ internal static partial class Program
             (r, error) = RunMove(b, unfinished: true);
             Check("on a driver that an earlier update left running it leaves the move unfinished, with its reason, for the next create",
                   r is { End: UsbipDriverInstaller.MoveEnd.Unfinished, HeldBy: null } && r.Why.Contains("not enough space") && b.Noted == null, $"{error ?? r?.Why}, noted: {b.Noted ?? "nothing"}");
+            b = new Bench { InUse = _ => throw new InvalidOperationException("the host controller was not read") };
+            (r, error) = RunMove(b, unfinished: true);
+            Check("the same when its host controller cannot be read",
+                  r is { End: UsbipDriverInstaller.MoveEnd.Unfinished } && r.Why.Contains("was not read"), error ?? r?.Why ?? "");
             b = new Bench { FailsAfter = new InvalidOperationException("hmswd force-driver returned 5: ") };
             (r, error) = RunMove(b);
             Check("one that fails once hmswd.exe runs is noted", r == null && b.Noted == "InvalidOperationException: hmswd force-driver returned 5: ", $"noted: {b.Noted ?? "nothing"}");
@@ -195,6 +199,15 @@ internal static partial class Program
                 Check("the next create finds nothing left to move", done.GetValue(null) is true);
                 Check("and forgets its own move that was not finished", left.GetValue(null) == null, $"{left.GetValue(null)}");
                 Check("and looks at the root hub again, which it left alone while the older driver ran", passed.GetValue(null) == null, $"{passed.GetValue(null)}");
+                // Only an elevated program can take the transport lock.
+                if (!Environment.IsPrivilegedProcess)
+                {
+                    done.SetValue(null, false);
+                    left.SetValue(null, new UsbipDriverInstaller.MoveResult(UsbipDriverInstaller.MoveEnd.Unfinished, "held", window));
+                    UsbipDriverInstaller.ReplaceLegacyTransportOnce(null, olderAnswers: () => true);
+                    Check("a create that cannot take the transport lock keeps what the process knows of its move",
+                          done.GetValue(null) is false && left.GetValue(null) is UsbipDriverInstaller.MoveResult { HeldBy: window }, $"{done.GetValue(null)}, {left.GetValue(null)}");
+                }
             }
             finally
             {

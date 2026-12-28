@@ -511,9 +511,11 @@ internal static partial class UsbipDriverInstaller
                     : $"UsbipDriverInstaller: legacy replace not checked, the transport lock was not taken: {ex.GetType().Name}: {ex.Message}");
             }
             if (Volatile.Read(ref removing)) throw new InvalidOperationException(MachineClaims.RemovingHereMessage);
-            // The next create tries a move that is not finished again.
+            // The next create tries a move that is not finished again. One
+            // that did not get the lock learned nothing new.
+            if (!Volatile.Read(ref ran)) return;
             s_unfinished = result is { End: MoveEnd.Unfinished } ? result : null;
-            if (Volatile.Read(ref ran)) s_legacyChecked = s_unfinished == null;
+            s_legacyChecked = s_unfinished == null;
         }
     }
 
@@ -603,12 +605,12 @@ internal static partial class UsbipDriverInstaller
             }
         }
 
-        if (steps.InUse() is { } use) return Stays(use);
-        if (WaitForHolders() is { } holder) return Held(holder);
-        if (steps.Doubt() is { } doubt && !unfinished) return Stays(doubt);
         bool asked = false;
         try
         {
+            if (steps.InUse() is { } use) return Stays(use);
+            if (WaitForHolders() is { } holder) return Held(holder);
+            if (steps.Doubt() is { } doubt && !unfinished) return Stays(doubt);
             steps.Prepare();
             for (int attempt = 1; ; attempt++)
             {
