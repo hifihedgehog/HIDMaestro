@@ -610,6 +610,47 @@ internal static class Program
         Check("PidReportIdExtractor: a vendor collection with usage 0x21 leaves Create New Effect at 0x11",
             ids.CreateNewEffectReportId == 0x11 && !ids.AnyOverride, ids.ToString());
 
+        // What decides about a pool from the start and about a full pool's
+        // number: the feature reports the descriptor declares, and the
+        // highest number its Block Load carries.
+        const string head = "05 01 09 04 A1 01 85 01 15 00 26 FF 00 75 08 95 01 09 30 81 02 05 0F ";
+        Check("PidReportIdExtractor: a descriptor with no PID report declares no Pool and no Block Load",
+            !ids.DeclaresPool && !ids.DeclaresBlockLoad && ids.BlockLoadIndexMax == 0);
+        ids = PidReportIdExtractor.Extract(H(pid));
+        Check("PidReportIdExtractor: a Pool alone is declared, with no Block Load and no highest number",
+            ids.DeclaresPool && !ids.DeclaresBlockLoad && ids.BlockLoadIndexMax == 0);
+        ids = PidReportIdExtractor.Extract(new HidDescriptorBuilder().Joystick().AddStick("Left").AddPidFfbBlock().Build());
+        Check("PidReportIdExtractor: AddPidFfbBlock declares Pool 0x13, State 0x14 and Block Load 0x12, whose number goes to 41",
+            ids is { DeclaresPool: true, DeclaresBlockLoad: true, BlockLoadIndexMax: 41, AnyOverride: false, PoolReportId: 0x13, StateReportId: 0x14,
+                     BlockLoadReportId: 0x12, CreateNewEffectReportId: 0x11, BlockFreeReportId: 0x1B, DeviceControlReportId: 0x1C },
+            $"{ids} highest {ids.BlockLoadIndexMax}");
+
+        // Create New Effect is usage 0xAB. 0x88 is another usage of the page.
+        ids = PidReportIdExtractor.Extract(H(head + "09 AB A1 02 85 05 09 25 B1 02 C0 C0"));
+        Check("PidReportIdExtractor: Create New Effect is found under usage 0xAB", ids.CreateNewEffectReportId == 0x05 && ids.AnyOverride, ids.ToString());
+        ids = PidReportIdExtractor.Extract(H(head + "09 88 A1 02 85 05 09 25 B1 02 C0 C0"));
+        Check("PidReportIdExtractor: a report under usage 0x88 is no Create New Effect", ids.CreateNewEffectReportId == 0x11 && !ids.AnyOverride, ids.ToString());
+        ids = PidReportIdExtractor.Extract(H(head + "09 21 A1 02 85 06 09 22 91 02 C0 C0"));
+        Check("PidReportIdExtractor: with none declared it is Set Effect's report", ids.CreateNewEffectReportId == 0x06, ids.ToString());
+
+        // The number's Logical Maximum is a signed global item, which Push
+        // and Pop save and restore. Block Load without an Effect Block Index
+        // gives none.
+        foreach (var (what, items, highest) in new[]
+        {
+            ("16", "25 10 09 22 B1 02", 16),
+            ("255 in two bytes", "26 FF 00 09 22 B1 02", 255),
+            ("more than a byte holds", "26 E8 03 09 22 B1 02", 255),
+            ("a negative one", "25 FF 09 22 B1 02", 0),
+            ("16, with another inside a Push and a Pop", "25 10 A4 25 28 B4 09 22 B1 02", 16),
+            ("no Effect Block Index", "25 10 09 8B B1 02", 0),
+        })
+        {
+            ids = PidReportIdExtractor.Extract(H(head + "09 89 A1 02 85 02 " + items + " C0 C0"));
+            Check($"PidReportIdExtractor: Block Load's highest number, {what}: {highest}",
+                ids.DeclaresBlockLoad && ids.BlockLoadReportId == 0x02 && ids.BlockLoadIndexMax == highest, $"{ids.BlockLoadIndexMax}");
+        }
+
         // The shape the GameInput table was measured on, with a Push, a
         // Button page and a Pop between Z+Rz and Rx: Rx and Ry are still
         // Generic Desktop values.

@@ -31,6 +31,14 @@ internal static partial class Program
               GameInputMapping.HasMeasuredShape(Canonical(16, 8, 11).Build()));
         Check("the same with 8-bit sticks and 16 buttons qualifies",
               GameInputMapping.HasMeasuredShape(Canonical(8, 8, 16).Build()));
+        // With the force feedback block X and Y have an Input item each, and
+        // the pad was measured with it too. Only the block makes them two
+        // items: a pad without it that has them so was not measured.
+        byte[] withBlock = Canonical(16, 16, 11).AddPidFfbBlock().Build();
+        Check("the same with the force feedback block qualifies", GameInputMapping.HasMeasuredShape(withBlock));
+        int blockAt = withBlock.AsSpan().IndexOf(HidDescriptorBuilder.MinimumViablePidFfbBlock);
+        byte[] split = withBlock[..blockAt].Append((byte)0xC0).ToArray();
+        Check("X and Y in an item each without the block does not", blockAt > 0 && !GameInputMapping.HasMeasuredShape(split));
 
         var joy = new HidDescriptorBuilder().Joystick();
         joy.AddStick("Left", 16); joy.AddStick("Right", 16); joy.AddTrigger("Left", 16); joy.AddTrigger("Right", 16);

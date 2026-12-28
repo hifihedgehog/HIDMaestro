@@ -1,7 +1,9 @@
 // Keyboards and mice without a device (issue #67).
 //
 //   1. HidDescriptorBuilder: recipes that worked before v1.12.0 build the
-//      same bytes (each pinned below is what v1.11.0 built), and a stick
+//      same bytes (each pinned below is what v1.11.0 built). The force
+//      feedback block adds Block Load, PID Pool and PID State, gives the
+//      X/Y stick an Input item for each axis, and moves no other axis. A stick
 //      after buttons or a Simulation axis now gets its Generic Desktop page.
 //   2. The Mouse, Keyboard, KeyboardNkro, ConsumerControl and VendorButtons
 //      starters, and the guards on combining them.
@@ -85,10 +87,94 @@ internal static class Program
         }
         var pf = new HidDescriptorBuilder().Joystick().AddStick("Left", 16).AddStick("Right", 16)
             .AddTrigger("Left", 16).AddTrigger("Right", 16).AddHat().AddButtons(11).AddPidFfbBlock().Build();
-        string pfHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(pf));
-        Check("PadForge's custom recipe with the PID block is v1.11.0's 1,154 bytes",
-              pf.Length == 1154 && pfHash == "B6EBFF1CCE866CBABAC561B6103378181A7EF5403737EC99FA06985B557D3812",
-              $"{pf.Length} bytes, SHA-256 {pfHash[..16]}");
+        // The feature reports 0x12 to 0x14 stand between a Push and a Pop at
+        // the block's end. With them taken out and X and Y put back into one
+        // item, the recipe is what v1.11.0 built.
+        const string answers = "A4050F0989A1028512092215012529350145297508" + "9501B102098BA102098C098D098E15012503350145037508" + "9501B100C0"
+            + "09AC150027FFFF0000350047FFFF000075109501B102C0" + "097FA10285130980" + "75109501B102098326FF0046FF0075089501B10209A909AA25014501"
+            + "75019502B10275069501B103C0" + "0992A102851409222528452875089501B102099F09A009A409A509A6099425014501" + "75019506B10275029501B103C0B4";
+        string pfHex = Hex(pf);
+        Check("the block ends with Block Load, PID Pool and PID State between a Push and a Pop",
+              pfHex.EndsWith(answers + "C0", StringComparison.Ordinal), pfHex);
+        byte[] before = Convert.FromHexString(pfHex.Replace(answers, "").Replace(XyItemEach, XyOneItem));
+        string pfHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(before));
+        Check("the rest of PadForge's custom recipe with the PID block is v1.11.0's 1,154 bytes",
+              before.Length == 1154 && pfHash == "B6EBFF1CCE866CBABAC561B6103378181A7EF5403737EC99FA06985B557D3812",
+              $"{before.Length} bytes, SHA-256 {pfHash[..16]}");
+
+        // The same pad with the block, called at each place in the recipe. An
+        // input added after the block goes in front of it, so the place
+        // changes no byte. The second recipe has a stick after buttons, which
+        // states its usage page again.
+        const string open = "05010905A101";
+        string block = Hex(HidDescriptorBuilder.MinimumViablePidFfbBlock);
+        foreach (var (name, calls) in new (string, Func<HidDescriptorBuilder, HidDescriptorBuilder>[])[]
+        {
+            ("gamepad-canonical", new Func<HidDescriptorBuilder, HidDescriptorBuilder>[] { b => b.AddStick("Left", 16), b => b.AddStick("Right", 16),
+                b => b.AddTrigger("Left", 8), b => b.AddTrigger("Right", 8), b => b.AddHat(), b => b.AddButtons(11) }),
+            ("buttons-then-stick (fixed)", new Func<HidDescriptorBuilder, HidDescriptorBuilder>[] { b => b.AddButtons(8), b => b.AddStick("Left"), b => b.AddStick("Right") }),
+        })
+        {
+            string plain = BuilderPins.Single(p => p.Name == name).Hex;
+            string want = open + "8501" + plain[open.Length..^2].Replace(XyOneItem, XyItemEach) + block + "C0";
+            string without = Slots(Convert.FromHexString(plain), out int size, out _);
+            var bytes = new List<string>();
+            var slots = new List<string>();
+            for (int at = 0; at <= calls.Length; at++)
+            {
+                var b = new HidDescriptorBuilder().Gamepad();
+                for (int i = 0; i <= calls.Length; i++)
+                {
+                    if (i == at) b.AddPidFfbBlock();
+                    if (i < calls.Length) calls[i](b);
+                }
+                byte[] built = b.Build();
+                if (Hex(built) != want) bytes.Add($"with {at} controls before it: {Hex(built)}");
+                string with = Slots(built, out int sizeWith, out byte id);
+                if (with != without || sizeWith != size + 1 || id != 1) slots.Add($"with {at} controls before it: report 0x{id:X2} of {sizeWith} bytes, {with}, without it {size} bytes, {without}");
+            }
+            Check($"{name} with the block, called at any of {calls.Length + 1} places, differs in the X/Y stick, the report ID and the block alone", bytes.Count == 0, string.Join(" | ", bytes));
+            Check($"{name}: sticks, triggers, hat and buttons are the same with the block, behind report ID 1", slots.Count == 0, string.Join(" | ", slots));
+        }
+
+        string one = Hex(new HidDescriptorBuilder().Gamepad().AddStick("Left").AddPidFfbBlock().AddButtons(8).Build());
+        string two = Hex(new HidDescriptorBuilder().Gamepad().AddStick("Left").AddPidFfbBlock().AddButtons(8).AddPidFfbBlock().Build());
+        Check("a second AddPidFfbBlock changes nothing", two == one, two);
+        Check("AddPidFfbBlock on an empty builder throws InvalidOperationException",
+              Throws<InvalidOperationException>(() => new HidDescriptorBuilder().AddPidFfbBlock()));
+
+        // Raw bytes after the block stand behind it. While they leave its
+        // collection open, the next input still goes in front of the block,
+        // on the page in effect there. Once they end it, inputs go to the end.
+        const string buttons = "05091901290815002501950875018102";
+        byte[] vendor = Convert.FromHexString("0600FF851E0901150026FF00750895048102");
+        string mixed = Hex(new HidDescriptorBuilder().Gamepad().AddPidFfbBlock().AddRaw(vendor).AddStick("Left").AddButtons(8).Build());
+        Check("raw bytes after the block follow it, and later inputs go in front of it",
+              mixed == open + "8501" + XyItemEach + buttons + block + Hex(vendor) + "C0", mixed);
+        byte[] nested = Convert.FromHexString("0600FF851E0901A102150026FF00750895048102C0");
+        mixed = Hex(new HidDescriptorBuilder().Gamepad().AddPidFfbBlock().AddRaw(nested).AddStick("Left").AddButtons(8).Build());
+        Check("a collection that the raw bytes begin and end themselves changes nothing in that",
+              mixed == open + "8501" + XyItemEach + buttons + block + Hex(nested) + "C0", mixed);
+        byte[] next = Convert.FromHexString("C005010904A1018502");
+        mixed = Hex(new HidDescriptorBuilder().Gamepad().AddStick("Left").AddPidFfbBlock().AddRaw(next).AddButtons(8).Build());
+        Check("raw bytes that end the block's collection and begin another send later inputs to the end",
+              mixed == open + "8501" + XyItemEach + block + Hex(next) + buttons + "C0", mixed);
+    }
+
+    // One 16-bit stick on X and Y: both axes in one Input item, and an item
+    // each.
+    const string XyOneItem = "A10009300931150027FFFF0000950275108102C0", XyItemEach = "A100150027FFFF0000950175100930810209318102C0";
+
+    /// <summary>Which axis the library takes for which part of a pad, and
+    /// where in the report it is.</summary>
+    static string Slots(byte[] descriptor, out int size, out byte id)
+    {
+        var b = HidReportBuilder.Parse(descriptor);
+        size = b.InputReportByteSize;
+        id = b.InputReportId;
+        static string At(HidReportBuilder.InputField? f) => f == null ? "none" : $"{f.UsagePage:X2}:{f.Usage:X2}@{f.BitOffset}+{f.BitSize}[{f.LogicalMin},{f.LogicalMax}]";
+        return $"left {At(b.LeftStickX)} {At(b.LeftStickY)} right {At(b.RightStickX)} {At(b.RightStickY)}"
+            + $" triggers {At(b.LeftTrigger)} {At(b.RightTrigger)} hat {At(b.HatSwitch)} buttons {string.Join(' ', b.Buttons.Select(At))}";
     }
 
     static void Starters()
