@@ -33,7 +33,7 @@ internal static class UsbipBackend
     {
         // Deploy on demand. Idempotent, and a no-op on every machine that
         // already has it.
-        UsbipDriverInstaller.EnsureInstalled(progress);
+        UsbipDriverInstaller.EnsureReady(progress);
 
         var server = UsbipServer.GetOrStart();
         SweepStaleOnce(server);

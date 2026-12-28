@@ -6,8 +6,9 @@ namespace HIDMaestro;
 /// A create asked for something it cannot have now: an identity key a live
 /// controller holds, a transport index or a USB/IP port when none is free or
 /// another program takes it during the create, a device path another
-/// program's device has, or a key under which a program left a device that
-/// stays after its removal. Derived from
+/// program's device has, a key under which a program left a device that
+/// stays after its removal, or the USB/IP host controller while a program
+/// keeps an older driver on it. Derived from
 /// <see cref="InvalidOperationException"/>, so code that catches that keeps
 /// working.
 ///
@@ -36,8 +37,8 @@ public sealed class HMResourceInUseException : InvalidOperationException
     /// <summary>The holder's HIDMaestro version, when known.</summary>
     public string? OwnerSdkVersion { get; }
 
-    internal HMResourceInUseException(string message, string resource, Internal.MachineClaims.OwnerRecord? holder)
-        : base(message)
+    internal HMResourceInUseException(string message, string resource, Internal.MachineClaims.OwnerRecord? holder, Exception? inner = null)
+        : base(message, inner)
     {
         Resource = resource;
         if (holder != null)

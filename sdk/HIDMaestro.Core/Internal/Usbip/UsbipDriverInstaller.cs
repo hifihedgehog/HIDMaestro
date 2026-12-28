@@ -74,9 +74,18 @@ internal static partial class UsbipDriverInstaller
     public static bool EnsureInstalled(Action<string>? progress = null)
     {
         HMBuildInfo.ThrowIfMissing(HMPayload.UsbipTransport);
+        if (IsInstalled) ReplaceLegacyTransportOnce(progress);
+        return EnsureReady(progress);
+    }
+
+    /// <summary>The same for the device of a create, whose move off an older
+    /// host controller came at its start
+    /// (<see cref="MoveLegacyTransport"/>).</summary>
+    internal static bool EnsureReady(Action<string>? progress)
+    {
+        HMBuildInfo.ThrowIfMissing(HMPayload.UsbipTransport);
         if (IsInstalled)
         {
-            ReplaceLegacyTransportOnce(progress);
             ClearStaleVerifierOnce();
             CompleteRecordOnce();
             // One read of the host controllers' interface list for both
@@ -390,6 +399,11 @@ internal static partial class UsbipDriverInstaller
     // found. Written under s_lock.
     private static volatile bool s_legacyChecked;
 
+    // The last move of this process that Windows did not finish, for the
+    // message of a create that then fails (AfterFailedMove). Written under
+    // s_lock, null once a move is finished.
+    private static volatile MoveResult? s_unfinished;
+
     private static int s_legacyMoves;
 
     /// <summary>How many times this process moved the host controller off
@@ -400,9 +414,9 @@ internal static partial class UsbipDriverInstaller
     /// holds a lock, a lease or the host controller: Windows takes a driver
     /// off a device only once every handle to it is closed. Where no host
     /// controller answers there is nothing to move, and the install comes
-    /// with the device (<see cref="EnsureInstalled"/>).</summary>
-    /// <exception cref="InvalidOperationException">The host controller takes
-    /// no device until its move is finished, or this process is removing
+    /// with the device (<see cref="EnsureReady"/>). A create goes on whatever
+    /// came of the move, on the driver that answers.</summary>
+    /// <exception cref="InvalidOperationException">This process is removing
     /// HIDMaestro.</exception>
     internal static void MoveLegacyTransport()
     {
@@ -438,7 +452,7 @@ internal static partial class UsbipDriverInstaller
             // the host controller. A lock this process could not take leaves
             // the move for its next composite create.
             bool ran = false, removing = false;
-            MoveResult result = default;
+            MoveResult? result = null;
             try
             {
                 TransportWork.Run(work =>
@@ -466,10 +480,9 @@ internal static partial class UsbipDriverInstaller
                     : $"UsbipDriverInstaller: legacy replace not checked, the transport lock was not taken: {ex.GetType().Name}: {ex.Message}");
             }
             if (Volatile.Read(ref removing)) throw new InvalidOperationException(MachineClaims.RemovingHereMessage);
-            // A move that is not finished is tried again by the next create.
-            // Until then the host controller takes no device.
-            if (result.End == MoveEnd.Unfinished) throw NotFinished(result);
-            if (Volatile.Read(ref ran)) s_legacyChecked = true;
+            // The next create tries a move that is not finished again.
+            s_unfinished = result is { End: MoveEnd.Unfinished } ? result : null;
+            if (Volatile.Read(ref ran)) s_legacyChecked = s_unfinished == null;
         }
     }
 
@@ -482,11 +495,16 @@ internal static partial class UsbipDriverInstaller
     {
         try
         {
-            using var gate = HoldHubRestartGate();
+            using var gate = HoldHubRestartGate(EndExitedAttaches);
             return InstalledLegacyUde() != null;
         }
         catch (Exception e) when (e is InvalidOperationException or UnauthorizedAccessException) { return true; }
     }
+
+    /// <summary>What a wait for the gate does as it goes: a program killed
+    /// inside its attach holds the gate until its connection ends
+    /// (<see cref="VhciClient.Attach"/>).</summary>
+    private static void EndExitedAttaches() => TcpConnectionOwner.EndConnectionsToExitedServers(UsbipBackend.IsOurPort);
 
     /// <summary>How a move ended.</summary>
     internal enum MoveEnd
@@ -495,14 +513,14 @@ internal static partial class UsbipDriverInstaller
         Current,
         /// <summary>The older driver runs on and takes devices.</summary>
         LeftAlone,
-        /// <summary>The older driver runs on, and takes no device until the
-        /// pinned one replaces it.</summary>
+        /// <summary>The older driver runs on after Windows asked it to go,
+        /// and may take no device until the pinned one replaces it.</summary>
         Unfinished,
     }
 
     /// <summary>A move's end, why the older driver runs on, and the programs
     /// that hold its host controller open when that is the reason.</summary>
-    internal readonly record struct MoveResult(MoveEnd End, string Why = "", string? HeldBy = null);
+    internal sealed record MoveResult(MoveEnd End, string Why = "", string? HeldBy = null);
 
     /// <summary>What a move does and asks, in one place, so the order can be
     /// checked with no host controller: why the host controller is in use,
@@ -571,29 +589,27 @@ internal static partial class UsbipDriverInstaller
         }
     }
 
-    /// <summary>What a create says while the older driver runs on and takes
-    /// no device.</summary>
-    private static InvalidOperationException NotFinished(MoveResult result)
-    {
-        string what = $"usbip-win2's USB/IP host controller takes no device until its driver of release {Version} runs";
-        return result.HeldBy is { } by
-            ? new HMResourceInUseException($"{what}, and {by} holds the older driver open. Close that program and create the controller again, or restart Windows.",
-                "USB/IP host controller", null)
-            : new InvalidOperationException($"{what} ({result.Why}). {RestartOnce}");
-    }
-
     /// <summary>Fast Startup keeps the drivers of the last session through a
     /// shutdown, and a restart does not.</summary>
     private const string RestartOnce = "Restart Windows once, with Restart and not Shut down, and create the controller again.";
 
-    /// <summary>The exception of a USB/IP create that failed after a driver
-    /// update failed in this Windows session, or null when none did or the
-    /// create failed for a reason of its own.</summary>
-    internal static InvalidOperationException? AfterFailedMove(Exception failure) =>
-        (failure is System.ComponentModel.Win32Exception or TimeoutException || failure.GetType() == typeof(InvalidOperationException))
-        && SessionValue(MoveFailedValue) is { } why
-            ? new InvalidOperationException($"The move of usbip-win2's USB/IP host controller to release {Version} failed in this Windows session ({why}). {RestartOnce}", failure)
+    /// <summary>The exception of a USB/IP create that failed after a move
+    /// that is not finished, or after a driver update that failed in this
+    /// Windows session. It says what a user can do. Null when there was
+    /// neither, or the create failed for a reason of its own.</summary>
+    internal static InvalidOperationException? AfterFailedMove(Exception failure)
+    {
+        if (failure is not (System.ComponentModel.Win32Exception or TimeoutException) && failure.GetType() != typeof(InvalidOperationException)) return null;
+        string what = $"usbip-win2's USB/IP host controller takes no device until its driver of release {Version} runs";
+        if (s_unfinished is { } open)
+            return open.HeldBy is { } by
+                ? new HMResourceInUseException($"{what}, and {by} holds the older driver open. Close that program and create the controller again, or restart Windows.",
+                    "USB/IP host controller", null, failure)
+                : new InvalidOperationException($"{what} ({open.Why}). {RestartOnce}", failure);
+        return SessionValue(MoveFailedValue) is { } why
+            ? new InvalidOperationException($"{what}, and its update failed in this Windows session ({why}). {RestartOnce}", failure)
             : null;
+    }
 
     /// <summary>The older host controller this machine runs, or null when it
     /// runs none, or its owner keeps the transport as it is. The driver that
@@ -668,32 +684,41 @@ internal static partial class UsbipDriverInstaller
         bool unfinished = IsPinnedUde(old.SysSha256), asked = false;
         var sw = Stopwatch.StartNew();
         string inf = "";
-        using var gate = HoldHubRestartGate(() => TcpConnectionOwner.EndConnectionsToExitedServers(UsbipBackend.IsOurPort));
-        MoveResult result;
-        try
+        IDisposable gate;
+        try { gate = HoldHubRestartGate(EndExitedAttaches); }
+        catch (InvalidOperationException)
         {
-            result = Move(new MoveSteps(
-                InUse, VhciClient.HeldBy,
-                Prepare: () =>
-                {
-                    work.Report($"Updating the USB audio transport to usbip-win2 {Version}...");
-                    DeviceOrchestrator.LogDiag($"UsbipDriverInstaller: replacing the usbip-win2 {old.Version} host controller with {Version}" +
-                        $"{(unfinished ? ", which an earlier update left running" : "")}.");
-                    inf = StageUdePackage();
-                    // The 0.9.7.5 INF wrote KMDF's debug values, and the
-                    // pinned INF does not: clear them before the new driver
-                    // loads.
-                    ClearStaleVerifier(new[] { ReadInfText(inf) }, "before the move");
-                },
-                // hmswd force-driver puts this INF on every device carrying
-                // the hardware id whatever the installed package's DriverVer.
-                Update: () => { asked = true; return RunForceDriver(inf); },
-                VhciClient.InstalledLayout, () => Environment.TickCount64, Thread.Sleep), unfinished);
+            return new(unfinished ? MoveEnd.Unfinished : MoveEnd.LeftAlone, "another program's attach or a hub restart did not end in time");
         }
-        catch (Exception ex) when (asked)
+        MoveResult result;
+        using (gate)
         {
-            NoteForThisSession(MoveFailedValue, $"{ex.GetType().Name}: {ex.Message}");
-            throw;
+            try
+            {
+                result = Move(new MoveSteps(
+                    InUse, VhciClient.HeldBy,
+                    Prepare: () =>
+                    {
+                        work.Report($"Updating the USB audio transport to usbip-win2 {Version}...");
+                        DeviceOrchestrator.LogDiag($"UsbipDriverInstaller: replacing the usbip-win2 {old.Version} host controller with {Version}" +
+                            $"{(unfinished ? ", after an update that left it running" : "")}.");
+                        inf = StageUdePackage();
+                        // The 0.9.7.5 INF wrote KMDF's debug values, and the
+                        // pinned INF does not: clear them before the new
+                        // driver loads.
+                        ClearStaleVerifier(new[] { ReadInfText(inf) }, "before the move");
+                    },
+                    // hmswd force-driver puts this INF on every device
+                    // carrying the hardware id whatever the installed
+                    // package's DriverVer.
+                    Update: () => { asked = true; return RunForceDriver(inf); },
+                    VhciClient.InstalledLayout, () => Environment.TickCount64, Thread.Sleep), unfinished);
+            }
+            catch (Exception ex) when (asked)
+            {
+                NoteForThisSession(MoveFailedValue, $"{ex.GetType().Name}: {ex.Message}");
+                throw;
+            }
         }
 
         if (result.End != MoveEnd.Current)
@@ -701,7 +726,7 @@ internal static partial class UsbipDriverInstaller
             // The package of the driver that runs on stays in the store, and
             // its version is kept for the create that finishes the move.
             if (result.End == MoveEnd.Unfinished && old.DriverVer.Length > 0) NoteForThisSession(MovedFromValue, old.DriverVer);
-            DeviceOrchestrator.LogDiag($"UsbipDriverInstaller: {old.Version} host controller {(result.End == MoveEnd.LeftAlone ? "left alone" : "still runs, and takes no device")}: {result.Why}.");
+            DeviceOrchestrator.LogDiag($"UsbipDriverInstaller: {old.Version} host controller {(result.End == MoveEnd.LeftAlone ? "left alone" : "still runs after an update")}: {result.Why}.");
             return result;
         }
 

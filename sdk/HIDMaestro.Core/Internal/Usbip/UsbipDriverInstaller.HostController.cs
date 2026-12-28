@@ -234,6 +234,7 @@ internal static partial class UsbipDriverInstaller
                 if (Uninstall.RemovalGate.RemovingHere) return;
                 s_recordChecked = true;
                 s_lateBindResult = UsbipInstallRecord.CompleteLateBind() ? 1 : 0;
+                CompleteRestartedMove();
             }
             finally { m.ReleaseMutex(); }
         }
@@ -243,6 +244,25 @@ internal static partial class UsbipDriverInstaller
             DeviceOrchestrator.LogDiag($"UsbipInstallRecord: not checked: {ex.GetType().Name}: {ex.Message}");
         }
     }
+
+    /// <summary>A move that Windows finished at a restart left the older
+    /// package in the driver store and in the install record. Once the pinned
+    /// driver answers, the record takes the package its devnode runs
+    /// (<see cref="UsbipInstallRecord.RefreshDriver"/>), and the older one
+    /// goes when HIDMaestro's install had added it.</summary>
+    private static void CompleteRestartedMove()
+    {
+        if (UsbipInstallRecord.Read() is not { OemInf: string older } r
+            || DriverInfPathOf(r.Instance) is not string now || now.Equals(older, StringComparison.OrdinalIgnoreCase)
+            || VhciClient.InstalledLayout() != VhciClient.Layouts[0].Name) return;
+        UsbipInstallRecord.RefreshDriver();
+        if (!string.Equals(UsbipInstallRecord.Read()?.OemInf, now, StringComparison.OrdinalIgnoreCase) || !r.PackageAdded) return;
+        // The name is a usbip2_ude package's still, and not one the driver
+        // store gave to another since.
+        if (!UdePackageNames().Contains(older, StringComparer.OrdinalIgnoreCase)) return;
+        DeviceOrchestrator.LogDiag($"UsbipDriverInstaller:   pnputil /delete-driver {older} -> {RunPnputil($"/delete-driver {older}")}, after a move a restart finished");
+    }
+
     /// <summary>The state of usbip-win2's Apps entry in the two views of HKLM
     /// its installer writes: each view's key, its last-write time and its
     /// DisplayVersion, or "" when there is none. An install records it, and

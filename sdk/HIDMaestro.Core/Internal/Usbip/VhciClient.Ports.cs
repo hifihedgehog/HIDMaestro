@@ -67,14 +67,7 @@ internal static partial class VhciClient
     {
         try
         {
-            if (RootHub() is not (_, string hubId)) return null;
-
-            var guid = UsbHubInterfaceGuid;
-            if (CM_Get_Device_Interface_List_SizeW(out uint len, ref guid, hubId, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != 0 || len <= 1) return null;
-            var list = new char[len];
-            if (CM_Get_Device_Interface_ListW(ref guid, hubId, list, len, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != 0) return null;
-            string path = new string(list).Split('\0')[0];
-            if (path.Length == 0) return null;
+            if (RootHubPath() is not string path) return null;
 
             IntPtr h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
             if (h == INVALID_HANDLE_VALUE) return null;
@@ -103,6 +96,19 @@ internal static partial class VhciClient
             finally { CloseHandle(h); }
         }
         catch { return null; }
+    }
+
+    /// <summary>The path a program opens the host controller's root hub by,
+    /// or null.</summary>
+    private static string? RootHubPath()
+    {
+        if (RootHub() is not (_, string hubId)) return null;
+        var guid = UsbHubInterfaceGuid;
+        if (CM_Get_Device_Interface_List_SizeW(out uint len, ref guid, hubId, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != 0 || len <= 1) return null;
+        var list = new char[len];
+        if (CM_Get_Device_Interface_ListW(ref guid, hubId, list, len, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != 0) return null;
+        string path = new string(list).Split('\0')[0];
+        return path.Length == 0 ? null : path;
     }
 
     /// <summary>The host controller's root hub: the one child of the

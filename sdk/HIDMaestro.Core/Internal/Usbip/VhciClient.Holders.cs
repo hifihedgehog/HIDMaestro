@@ -15,14 +15,17 @@ internal static partial class VhciClient
 {
     private const string HolderUnknown = "a program that Windows did not name";
 
-    /// <summary>The programs that hold a host controller open, this one
-    /// included, such as <c>wusbip (process 1234)</c>, or null when none
-    /// does. A list Windows does not give within five seconds counts as
-    /// held.</summary>
+    /// <summary>The programs that hold a host controller or its root hub
+    /// open, this one included, such as <c>wusbip (process 1234)</c>, or null
+    /// when none does. The hub goes with the host controller, so a handle to
+    /// it counts the same. A list Windows does not give within five seconds
+    /// counts as held.</summary>
     internal static string? HeldBy()
     {
-        string? list = InterfaceList();
-        return list == null ? null : HoldersOf(list.Split('\0', StringSplitOptions.RemoveEmptyEntries), TimeoutScale.Apply(5_000));
+        if (InterfaceList() is not string list) return null;
+        var paths = new List<string>(list.Split('\0', StringSplitOptions.RemoveEmptyEntries));
+        if (RootHubPath() is string hub) paths.Add(hub);
+        return HoldersOf(paths, TimeoutScale.Apply(5_000));
     }
 
     /// <summary>The same for the devices at <paramref name="paths"/>. The
@@ -68,9 +71,15 @@ internal static partial class VhciClient
         {
             foreach (string path in paths)
             {
-                // No access is needed for the two questions.
-                IntPtr h = CreateFileW(path, 0, 3 /* share read and write */, IntPtr.Zero, 3 /* OPEN_EXISTING */, 0, IntPtr.Zero);
-                if (h == new IntPtr(-1)) throw new Win32Exception(Marshal.GetLastWin32Error(), $"CreateFile('{path}') failed.");
+                // No access is needed for the two questions. A root hub that
+                // does not open leaves the look at the host controller, which
+                // comes first.
+                IntPtr h = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+                if (h == INVALID_HANDLE_VALUE)
+                {
+                    if (own.Count > 0) continue;
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), $"CreateFile('{path}') failed.");
+                }
                 own.Add(h);
                 if (DeviceKind(h) is not long kind || DeviceName(h) is not string name) return null;
                 kinds.Add(kind);
