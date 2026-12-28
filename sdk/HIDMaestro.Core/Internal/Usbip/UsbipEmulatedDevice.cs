@@ -778,11 +778,18 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
     private void InputPump()
     {
         var failures = new LoopFailures();
+        bool heldAfter = false;
         while (!_stop)
         {
             failures.NextPass();
             try
             {
+                // What the last pass's frame did not replace.
+                if (heldAfter)
+                {
+                    heldAfter = false;
+                    DeliverHeld(Volatile.Read(ref _answersHeld));
+                }
                 if (_inputWaitEvent != IntPtr.Zero)
                 {
                     // A wait that fails returns at once, and with no new
@@ -849,7 +856,15 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                     if (_stop) break;
                     fresh = TryReadInputFrame(_pumpReport, out length, out extended);
                 }
-                if (Volatile.Read(ref _answersHeld) is int held and not 0) DeliverHeld(held);
+                if (Volatile.Read(ref _answersHeld) is int held and not 0)
+                {
+                    // A new frame takes the place of one that waits, before
+                    // the parked read is spent on the older one. A keyboard
+                    // or mouse sends every report, and a reply goes ahead of a
+                    // report, so on those what waits goes first.
+                    if (fresh && !_deliverEvery && !RepliesOnLayoutEndpoint) heldAfter = true;
+                    else DeliverHeld(held);
+                }
                 if (!fresh) continue;
                 var report = new ReadOnlySpan<byte>(_pumpReport, 0, length);
 

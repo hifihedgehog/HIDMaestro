@@ -28,6 +28,8 @@ internal static partial class Program
             Contained("a second report behind one on its way", () => SecondReportWaits(ds));
             Contained("a keyboard's reports behind one on its way", KeyboardReportsWaitInOrder);
             Contained("a host with one read", () => SingleReadHost(ds));
+            Contained("a new report beside one that waited", () => NewReportBesideHeld("a game pad", ds, HandoffIndex + 46, every: false));
+            Contained("a keyboard's new report beside one that waited", () => NewReportBesideHeld("a keyboard", KeyboardCopy("s43-keyboard-new-beside-held"), HandoffIndex + 47, every: true));
         }
         finally { UsbipEmulatedDevice.AnswerHoldMicros = hold; }
         Contained("two reads and a burst", () => BurstOverTwoReads(ds));
@@ -95,6 +97,34 @@ internal static partial class Program
         Check("a keyboard's reports behind one on its way go out in order, one for each read",
               ra.IsFrame(a, 61) && two && rb.IsFrame(b, 62) && one && rc.IsFrame(c, 63) && rig.QueuedFrames == 0,
               $"{ra}, two wait {two}, {rb}, one waits {one}, {rc}");
+    }
+
+    /// <summary>The input pump comes late: one report has waited its whole
+    /// hold, and a newer one is in the section. A game pad's parked read gets
+    /// the newer one and nothing stays behind. A keyboard's gets the older
+    /// one, and the next read the newer.</summary>
+    static void NewReportBesideHeld(string what, ControllerProfile profile, int index, bool every)
+    {
+        using var rig = new HandoffRig(profile, index);
+        uint a = rig.SubmitIn(rig.PrimaryIn, 64), b = rig.SubmitIn(rig.PrimaryIn, 64);
+        rig.Frame(61);
+        var ra = rig.Next();
+        rig.Frame(62);
+        bool waits = WaitUntil(() => rig.NewestHeldMark == 62, Hang) && rig.Available == 0;
+        // The pump reads the section under this lock.
+        lock (rig.LifetimeLock)
+        {
+            rig.Frame(63);
+            Thread.Sleep(UsbipEmulatedDevice.AnswerHoldMicros / 1000 + 50);
+        }
+        var rb = rig.NextWithin(Hang);
+        bool taken = rig.WaitTaken();
+        uint c = rig.SubmitIn(rig.PrimaryIn, 64);
+        var rc = rig.NextWithin(every ? Hang : 100);
+        Check(every ? $"{what} whose new report finds one that waited sends both, in order"
+                    : $"{what} whose new report finds one that waited sends the new one at once and the old one never",
+              ra.IsFrame(a, 61) && waits && taken && rb.IsFrame(b, (byte)(every ? 62 : 63)) && (every ? rc.IsFrame(c, 63) : rc.Data == null),
+              $"first read {ra}, second frame waits {waits}, second read {rb}, next read {rc}");
     }
 
     /// <summary>A host that keeps a single read has no answer on its way
