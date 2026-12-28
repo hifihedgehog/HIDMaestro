@@ -96,6 +96,8 @@ The HID device a profile presents can carry other attributes than the device its
 
 On both backends the joy.cpl name and the GameInput table are keyed by the HID device's PID, the key DirectInput, Game Controllers and GameInput read. On USB/IP Windows' own drivers make the HID device, so the GIP form keeps `hidPid` for those keys alone. Windows.Gaming.Input alone reports the pad's own PID, on both backends since 2.4.4.
 
+The joy.cpl name itself is the profile's `joystickName`, else its `deviceDescription`, else its `productString`. `replacesJoystickNames` lists the names earlier releases wrote for the same IDs, and a create deletes the copy Windows made of one of them in the user's key ([oem-name-override.md](oem-name-override.md)). `hidDeviceDescription` names the HID device node on UMDF2, the name Windows.Gaming.Input reports. A profile without it keeps Windows' own name there.
+
 ### Switch Pro Protocol
 
 The Switch Pro Controller is not a passive HID device: hosts (SDL's `HIDAPI_DriverSwitch`, Steam, BetterJoy) drive a Nintendo init and subcommand protocol and stall without a device that answers. Since v2.0.0 that protocol is data in `profiles/nintendo/switch-pro.json`, and the SDK runs it (`Internal/ProtocolHost.cs`) behind a driver that keeps no Switch Pro code. The driver sends each frame the SDK writes and publishes each output report as written. The SDK's output reader hands the report to the protocol before it raises `OutputReceived`, and a reply goes out ahead of the next report once the driver has delivered the frame before it. A frame the program submits on a device whose frames do not pass through the protocol, such as `sinput`, waits the same way for a reply the driver has not delivered.
