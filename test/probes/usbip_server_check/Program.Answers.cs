@@ -35,6 +35,7 @@ internal static partial class Program
         Contained("two reads and a burst", () => BurstOverTwoReads(ds));
         Contained("a new import of a pad that reports on change", NewImportGetsLastReport);
         Contained("the first report of a pad that reports on change", FirstReportAtRest);
+        Contained("a new start of a pad that reports on change", RestartGetsLastReport);
         Contained("a stream open as its import drops", () => StreamEndsWithImport(ds));
         Contained("a stream that closes beside another", () => StreamsApart(ds));
         Contained("a recording's start", () => RecordingStartsNow(ds));
@@ -248,6 +249,34 @@ internal static partial class Program
             rig.Device.DetachConnection(rig.Connection);
             if (!rig.Device.TryClaimConnection(rig.Connection)) throw new InvalidOperationException("the device refused the new import");
         });
+    }
+
+    /// <summary>HID class starts such a pad anew, as when someone turns the
+    /// device off and on in Device Manager: it asks for the report descriptor
+    /// with no read parked, and knows nothing of what the pad sent. Its first
+    /// read gets the last report, once.</summary>
+    static void RestartGetsLastReport()
+    {
+        var bt = Catalog("xbox-series-xs-bt").BluetoothHidForm();
+        byte[] held = bt.ReportAtRest(), moved = bt.ReportAtRest();
+        held[2] ^= 0x40;
+        moved[2] ^= 0x20;
+        using var rig = new HandoffRig(bt, HandoffIndex + 44);
+        uint a = rig.SubmitIn(rig.PrimaryIn, 64);
+        rig.Frame(held);
+        var ra = rig.NextWithin(Hang);
+        uint start = rig.ControlIn(0x81, 0x06, 0x2200, rig.Device.Descriptors.HidInterfaceNumber, 4096);
+        var descriptor = rig.Next();
+        rig.Frame(held);
+        bool taken = rig.WaitTaken();
+        uint b = rig.SubmitIn(rig.PrimaryIn, 64), c = rig.SubmitIn(rig.PrimaryIn, 64);
+        rig.Frame(moved);
+        var rb = rig.NextWithin(Hang);
+        var rc = rb.Data != null && rb.Data.AsSpan().SequenceEqual(held) ? rig.NextWithin(Hang) : default;
+        Check("a pad that reports on change gives its last report again, once, when HID class starts it anew",
+              ra.Seq == a && ra.Data.AsSpan().SequenceEqual(held) && descriptor.Seq == start && descriptor.Status == 0 && taken
+              && rb.Seq == b && rb.Data.AsSpan().SequenceEqual(held) && rc.Seq == c && rc.Data.AsSpan().SequenceEqual(moved),
+              $"before {ra}, descriptor {descriptor.Data?.Length} bytes status {descriptor.Status}, first read {rb} {Convert.ToHexString(rb.Data ?? Array.Empty<byte>())}, next {rc}");
     }
 
     /// <summary>The end of an import and what the next one reads, one read

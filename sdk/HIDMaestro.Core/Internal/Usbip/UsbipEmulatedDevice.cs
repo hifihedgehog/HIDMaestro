@@ -1786,7 +1786,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                     if (recipient == 1 && descType == 0x22)
                     {
                         _enumerated = true;
-                        if (_kbm != null && (wIndex & 0xFF) == Descriptors.HidInterfaceNumber)
+                        if ((_kbm != null || _reportsOnChange) && (wIndex & 0xFF) == Descriptors.HidInterfaceNumber)
                             lock (_hidLock)
                                 // With a read parked its collections are open.
                                 if (_primaryPending.Count == 0)
@@ -1794,6 +1794,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                                     OweStateLocked();
                                     _stateReadAt = 0;
                                     _windowsReads = false;
+                                    if (_lastSharedSeqNo != 0 && _frameQueue.Count == 0) QueueLastReportLocked();
                                 }
                         HostStartsHid();
                     }
@@ -2195,10 +2196,10 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
     }
 
     /// <summary>A pad that reports on change has sent the host nothing since
-    /// the port reset or the new import, and sends nothing more until its
-    /// state changes: the report it last sent goes to the host's first read,
-    /// as a pad reports its state when it connects. Caller holds
-    /// <see cref="_hidLock"/>.</summary>
+    /// the port reset, the new import or HID class's new start, and sends
+    /// nothing more until its state changes: the report it last sent goes to
+    /// the host's first read, as a pad reports its state when it connects.
+    /// Caller holds <see cref="_hidLock"/>.</summary>
     private void QueueLastReportLocked()
     {
         if (!_reportsOnChange) return;
