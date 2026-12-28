@@ -75,6 +75,25 @@
 //               restart). Held entries under usbip-win2's folders fail the
 //               removal with nothing queued for the next start, and the next
 //               removal takes them.
+//   M. move     A program's first CreateController of a USB/IP profile on a
+//               host controller of an older usbip-win2 that has carried no
+//               device since Windows started, a fresh sandbox for each case.
+//               One program on 0.9.8.0 and one on 0.9.7.5: the create moves
+//               the host controller to the pinned release, a second create
+//               works too, and a HID read of each controller returns the
+//               submitted state. Two programs whose creates come at the same
+//               moment move it once. While another program holds the host
+//               controller open, as usbip-win2's own window does as long as
+//               it runs, every create works through the older driver, which
+//               stays whole. On a host controller whose move Windows refused
+//               before, a create fails and names the program that holds it
+//               open, and once that one has ended the next create finishes
+//               the move. The releases are fetched by the build and checked
+//               against ForeignUsbipPackage.json and LegacyUsbipPackage.json.
+//               One case runs alone by its name, such as move:0.9.8.0:held.
+//               These run only by name: "hub", with the root hub held open,
+//               and "brief", "late" and "unfinished-late", with a program
+//               that lets go while the create runs (Moved).
 //   N. nostream A, with the composite's profile loaded from a file without
 //               its idle stream ("stream"), the one change in what the
 //               device sends between v1.12.0 and 2.0.0. Runs only when named.
@@ -103,14 +122,13 @@
 // The host role starts a sandbox with wsb.exe, which opens no window, runs
 // this program inside it as SYSTEM, and reports what it wrote back. B, C, A
 // and E share one sandbox: B plants its entry, C installs on that machine,
-// A's checks read C's install and a composite created over it, and E runs
-// the two probes over the same install. R runs in a sandbox of its own, and
-// so does each of F's profiles and of N and V's runs. Inside, the programs
-// run as self-contained copies published beside this one (sandbox\,
+// A's checks read C's install and a composite created over it, and E runs the
+// two probes over the same install. R runs in a sandbox of its own, and so
+// does each of F's profiles, of M's cases and of N and V's runs. Inside, the
+// programs run as self-contained copies published beside this one (sandbox\,
 // sandbox-e2e\, sandbox-switch2\ and sandbox-first\), since the sandbox has
-// no .NET runtime. Run with
-// /VERYSILENT as its first argument, it is the planted uninstaller of
-// scenario B and only leaves a marker.
+// no .NET runtime. Run with /VERYSILENT as its first argument, it is the
+// planted uninstaller of scenario B and only leaves a marker.
 //
 // Requires elevation for nothing on the host. Exit 0 PASS, 1 FAIL, 2 when
 // Windows Sandbox is not available.
@@ -173,13 +191,20 @@ internal static partial class Program
                 DiagLog.Start(Path.Combine(Path.GetDirectoryName(args[2])!, $"child{args[3]}-diag.log"));
             return CreateComposite(args[1], args[2], args[3]);
         }
+        if (args.Length >= 4 && args[0] == "--move-create")
+        {
+            if (args.Length >= 5 && args[4] == "diag") DiagLog.Start(Path.Combine(args[1], $"move-{args[2]}-diag.log"));
+            return MoveCreate(args[1], args[2], args[3].Split(','));
+        }
+        if (args.Length >= 4 && args[0] == "--hold-open")
+            return HoldOpen(args[2], args[3]);
         if (args.Length > 0 && args[0] == "--offline")
             return Offline();
         if (args.Length > 0 && args[0] == "--preview")
             return Preview();
         int at = Array.IndexOf(args, "--diag");
         if (at >= 0 && at + 1 < args.Length) s_diagDir = Path.GetFullPath(args[at + 1]);
-        return Host(args.Length > 0 && !args[0].StartsWith("--", StringComparison.Ordinal) ? args[0].ToUpperInvariant() : "ABCEFR");
+        return Host(args.Length > 0 && !args[0].StartsWith("--", StringComparison.Ordinal) ? args[0].ToUpperInvariant() : "ABCEFMR");
     }
 
     // ── Host ───────────────────────────────────────────────────────────
@@ -205,6 +230,9 @@ internal static partial class Program
             Check("the self-contained copy for the sandbox was published", false, publish);
             return 1;
         }
+        // One case of M runs alone by its name, such as move:0.9.8.0:held.
+        string[] moves = only.Contains('M') ? MoveSubjects : Array.Empty<string>();
+        if (only.StartsWith("MOVE:", StringComparison.Ordinal)) (moves, only) = (new[] { only.ToLowerInvariant() }, "");
 
         if (only.Contains('A') || only.Contains('B') || only.Contains('C') || only.Contains('E'))
         {
@@ -233,6 +261,16 @@ internal static partial class Program
             Console.WriteLine("R. the usbip-win2 part of a full removal");
             try { RunInSandbox(wsb, publish, "remove"); }
             catch (Exception ex) { Check("R ran to the end", false, $"{ex.GetType().Name}: {ex.Message}"); }
+        }
+        if (moves.Length > 0)
+        {
+            Console.WriteLine();
+            Console.WriteLine("M. a program's first create on a machine with an older host controller, a fresh sandbox for each case");
+            foreach (string subject in moves)
+            {
+                try { RunInSandbox(wsb, publish, subject); }
+                catch (Exception ex) { Check($"{subject} ran to the end", false, $"{ex.GetType().Name}: {ex.Message}"); }
+            }
         }
         if (only.Contains('N'))
         {
@@ -284,13 +322,18 @@ internal static partial class Program
         return subjects.ToArray();
     }
 
+    /// <summary>M's runs, each "move:release:case" (Moved).</summary>
+    static readonly string[] MoveSubjects =
+        { "move:0.9.8.0:one", "move:0.9.8.0:two", "move:0.9.7.5:one", "move:0.9.8.0:held", "move:0.9.7.5:unfinished" };
+
     static void RunInSandbox(string wsb, string publish, string scenario)
     {
         // F's scenario names carry colons, which a folder name cannot.
         string folder = scenario.Replace(':', '-');
         string results = Path.Combine(Path.GetTempPath(), $"HIDMaestro_sandbox_{folder}_{Guid.NewGuid():N}");
         Directory.CreateDirectory(results);
-        if (scenario == "remove") CopyForeignPackage(Path.Combine(results, "foreign"));
+        if (scenario == "remove") CopyForeignPackage("0.9.8.0", Path.Combine(results, "foreign"));
+        if (scenario.StartsWith("move:", StringComparison.Ordinal)) CopyForeignPackage(scenario.Split(':')[1], Path.Combine(results, "foreign"));
         string? id = null;
         double startS = double.NaN, readyS = double.NaN, runS = double.NaN;
         int tries = 0;
@@ -440,21 +483,24 @@ internal static partial class Program
               $"exit {exit}, {pass} passed, {fail} failed");
     }
 
-    /// <summary>R01's other release: the host controller files the probe's
-    /// build unpacked into foreign-usbip\&lt;arch&gt; from the release
-    /// ForeignUsbipPackage.json pins, checked again against its hashes and
-    /// copied for the sandbox with a note of the release. Only its usbip2_ude
-    /// files, never the filter's. Nothing is copied when a file is missing or
-    /// its hash differs, and R01 fails.</summary>
-    static void CopyForeignPackage(string to)
+    /// <summary>An older release for R01, R02 and M: the host controller
+    /// files the probe's build unpacked into foreign-usbip\&lt;arch&gt; from
+    /// the release ForeignUsbipPackage.json pins, 0.9.8.0, or into
+    /// legacy-usbip\&lt;arch&gt; from LegacyUsbipPackage.json's, 0.9.7.5,
+    /// checked again against its hashes and copied for the sandbox with a
+    /// note of the release. Only its usbip2_ude files, never the filter's.
+    /// Nothing is copied when a file is missing or its hash differs, and the
+    /// check that asks for the package fails.</summary>
+    static void CopyForeignPackage(string release, string to)
     {
         string arch = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture == System.Runtime.InteropServices.Architecture.Arm64 ? "arm64" : "x64";
-        string manifestPath = Path.Combine(AppContext.BaseDirectory, "ForeignUsbipPackage.json");
+        var (manifestName, folder) = release == "0.9.7.5" ? ("LegacyUsbipPackage.json", "legacy-usbip") : ("ForeignUsbipPackage.json", "foreign-usbip");
+        string manifestPath = Path.Combine(AppContext.BaseDirectory, manifestName);
         if (!File.Exists(manifestPath)) return;
         using var manifest = JsonDocument.Parse(File.ReadAllText(manifestPath));
         string version = manifest.RootElement.GetProperty("version").GetString()!;
         if (!manifest.RootElement.GetProperty("architectures").TryGetProperty(arch, out var package)) return;
-        string from = Path.Combine(AppContext.BaseDirectory, "foreign-usbip", arch);
+        string from = Path.Combine(AppContext.BaseDirectory, folder, arch);
         var files = package.GetProperty("files").EnumerateObject().ToList();
         foreach (var f in files)
         {
@@ -466,7 +512,7 @@ internal static partial class Program
         Directory.CreateDirectory(to);
         foreach (var f in files)
             File.Copy(Path.Combine(from, f.Name), Path.Combine(to, f.Name), true);
-        File.WriteAllText(Path.Combine(to, "source.txt"), $"usbip-win2 {version} {arch}, hash-checked against ForeignUsbipPackage.json");
+        File.WriteAllText(Path.Combine(to, "source.txt"), $"usbip-win2 {version} {arch}, hash-checked against {manifestName}");
     }
 
     // ── Inside the sandbox ─────────────────────────────────────────────
@@ -497,6 +543,9 @@ internal static partial class Program
                     break;
                 case "remove":
                     Removal();
+                    break;
+                case var move when move.StartsWith("move:", StringComparison.Ordinal):
+                    Moved(results, move.Split(':')[1], move.Split(':')[2]);
                     break;
                 case "verifier-on":
                 case "verifier-off":

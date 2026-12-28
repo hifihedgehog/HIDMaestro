@@ -2952,13 +2952,18 @@ function Scenario-Protected-Staging {
 # on ARM64, has that profile be the first game controller its Windows installs:
 # Windows restarts that controller's HID collection at its install, and
 # first_create_check checks that what the create handed back
-# stays as it is. A last sandbox runs the usbip-win2 part of a full removal,
-# an install cut short among its cases. Exit 2 when Windows Sandbox is not
-# available. The sandboxes are machines of their own, so the battery starts
-# this probe before S01 and the slot collects its result.
+# stays as it is. One sandbox runs the usbip-win2 part of a full removal, an
+# install cut short among its cases. Five more each start on a host controller
+# of an older usbip-win2 with no device since Windows started, which a
+# program's first create moves to the pinned release: one program on 0.9.8.0
+# and one on 0.9.7.5, two at once, one beside a program that holds the host
+# controller open, whose creates go through the older driver, and one after a
+# move Windows refused, which the create finishes. Exit 2 when Windows Sandbox
+# is not available. The sandboxes are machines of their own, so the battery
+# starts this probe before S01 and the slot collects its result.
 function Scenario-Usbip-Clean-Install {
-    $message = 'the usbip-win2 host controller install left a filter, Apps entry, folder, task or shortcut, broke a composite, ran a planted uninstaller, installed twice for two programs at once, a controller that was its Windows'' first game controller went away, restarted or lost its XInput slot after its create returned, or the usbip-win2 removal took the wrong thing (see probe stdout)'
-    # About two and a half minutes, so a deadline of 45 minutes is far past
+    $message = 'the usbip-win2 host controller install left a filter, Apps entry, folder, task or shortcut, broke a composite, ran a planted uninstaller, installed twice for two programs at once, a controller that was its Windows'' first game controller went away, restarted or lost its XInput slot after its create returned, a first create on an older usbip-win2 host controller failed or left it half moved, or the usbip-win2 removal took the wrong thing (see probe stdout)'
+    # About four minutes, so a deadline of 45 minutes is far past
     # anything load or another program can cause.
     if ($script:S73Run) {
         $run = $script:S73Run
@@ -4062,10 +4067,10 @@ if ($notHere.Count -eq 0) {
 
 $totalSw = [System.Diagnostics.Stopwatch]::StartNew()
 
-# S73 runs in Windows Sandbox, ten sandboxes one after the other, seven on
-# ARM64, for about two and a half minutes. The sandboxes add no devnode to
-# this machine and its probe loads no HIDMaestro.Core.dll here, so it starts
-# now, beside S01 to S72, and its slot collects the result.
+# S73 runs in Windows Sandbox, fifteen sandboxes one after the other, twelve
+# on ARM64, for about four minutes. The sandboxes add no devnode to this
+# machine and its probe loads no HIDMaestro.Core.dll here, so it starts now,
+# beside S01 to S72, and its slot collects the result.
 $script:S73Run = $null
 if ('S73_Usbip_Clean_Install' -like $Filter) {
     $script:S73Run = Start-BackgroundProbe -Dir 'usbip_install_check' -Exe 'UsbipInstallCheck.exe'

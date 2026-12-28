@@ -7,11 +7,11 @@
 # Every input and output is hash-checked against UsbipPackage.json. The
 # unpacker is fetched from a pinned commit and hash-checked too.
 #
-# -ManifestPath names another manifest of the same shape, such as S73's
-# other release (test\probes\usbip_install_check\ForeignUsbipPackage.json),
-# and -FetchInstallers fetches each installer from its manifest URL when it
-# is not already in -InstallerDirectory. Only the files a manifest lists
-# are unpacked.
+# -ManifestPath names another manifest of the same shape, such as those of
+# S73's older releases (ForeignUsbipPackage.json and LegacyUsbipPackage.json
+# in test\probes\usbip_install_check), and -FetchInstallers fetches each
+# installer from its manifest URL when it is not already in
+# -InstallerDirectory. Only the files a manifest lists are unpacked.
 
 param(
     [Parameter(Mandatory=$true)][string]$InstallerDirectory,
