@@ -2420,8 +2420,10 @@ public sealed partial class HMController : IDisposable
     }
 
     /// <summary>Send every release frame, so a key or button the consumer
-    /// still holds is let go before the device goes away.</summary>
-    private void SendReleaseFrames()
+    /// still holds is let go before the device goes away. With
+    /// <paramref name="wait"/> a device whose connection dropped comes back
+    /// first (<see cref="Internal.Usbip.UsbipEmulatedDevice.EndStateWait"/>).</summary>
+    private void SendReleaseFrames(bool wait = true)
     {
         if (!_deliverEvery) return;
         lock (_submitLock)
@@ -2429,7 +2431,9 @@ public sealed partial class HMController : IDisposable
             if (_disposed || _releaseFrames.Count == 0) return;
             // A key an earlier import left down goes up first, and Windows
             // gets its time to read that too.
-            bool owed = UsbipHandle?.Device.EndStateWait() ?? false;
+            bool owed = UsbipHandle?.Device.EndStateWait(wait) ?? false;
+            // The device is read again, whatever it missed while it was away.
+            if (owed && wait) _deliveryMisses = 0;
             foreach (var f in _releaseFrames.ToArray())
             {
                 AwaitPreviousDelivery();
@@ -2512,7 +2516,7 @@ public sealed partial class HMController : IDisposable
         {
             if (_disposed || !_deliverEvery) return;
             if (!wait) _deliveryMisses = 3;
-            try { SendReleaseFrames(); } catch { }
+            try { SendReleaseFrames(wait); } catch { }
             _inputView = SharedMemoryIO.UnreadInput();
             _inputEvent = IntPtr.Zero;
             _deliverEvery = false;

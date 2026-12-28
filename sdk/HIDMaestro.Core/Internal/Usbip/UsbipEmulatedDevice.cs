@@ -2267,11 +2267,32 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
     /// waits.</summary>
     private int MayGoOut(int held) => StateWaits() ? held & ~(1 << (_primaryInEndpoint & 0x0F)) : held;
 
+    // How long a Dispose waits for a device that is away, unscaled. On an
+    // idle ARM64 PC a dropped keyboard was read again within half a second.
+    private const int AwayWaitMs = 2000;
+    // How soon after an import's first read a report goes out at a Dispose:
+    // a keyboard's LED report took 14 ms, and a mouse lost nothing after
+    // 10.5 ms.
+    private const int OpenedMs = 50;
+
     /// <summary>The controller goes away, and what the import is owed goes
-    /// out now. True when it was still owed.</summary>
-    internal bool EndStateWait()
+    /// out before it. A device that is away comes back first, for the SDK is
+    /// plugging it in again and Windows keeps its key down: with
+    /// <paramref name="wait"/> this waits for that import's first read, up to
+    /// <see cref="AwayWaitMs"/>, and for the keyboard's LED report or
+    /// <see cref="OpenedMs"/> after the read. True when it was still
+    /// owed.</summary>
+    internal bool EndStateWait(bool wait)
     {
         if (!_stateOwed) return false;
+        long from = System.Diagnostics.Stopwatch.GetTimestamp();
+        int away = TimeoutScale.Apply(AwayWaitMs);
+        while (wait && _stateOwed && !_windowsReads && !_stop && !Retired)
+        {
+            long read = Volatile.Read(ref _stateReadAt);
+            if (System.Diagnostics.Stopwatch.GetElapsedTime(read != 0 ? read : from).TotalMilliseconds >= (read != 0 ? OpenedMs : away)) break;
+            Thread.Sleep(1);
+        }
         _windowsReads = true;
         WakeInputPump();
         return true;

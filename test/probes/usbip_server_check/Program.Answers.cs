@@ -565,13 +565,45 @@ internal static partial class Program
             rig.SubmitIn(rig.PrimaryIn, 64);
             rig.SubmitIn(rig.PrimaryIn, 64);
             bool quiet = rig.NextWithin(60).Data == null;
-            bool owed = (bool?)typeof(UsbipEmulatedDevice).GetMethod("EndStateWait", Private)?.Invoke(rig.Device, null) ?? false;
+            bool owed = EndWait(rig);
             var a = rig.NextWithin(300);
             var b = rig.NextWithin(300);
             Check("a Dispose while the import waits sends the key down and up first",
                   quiet && owed && a.Data != null && a.Data.SequenceEqual(k) && b.Data != null && b.Data.SequenceEqual(up),
                   $"quiet {quiet}, owed {owed}, read {a}, then {b}");
         });
+        On(One, (rig, _, k, m, up) =>
+        {
+            Take(rig, k);
+            rig.Device.DetachConnection(rig.Connection);
+            var dispose = System.Threading.Tasks.Task.Run(() => EndWait(rig));
+            bool waits = !dispose.Wait(150);
+            rig.Device.TryClaimConnection(rig.Connection);
+            rig.SubmitIn(rig.PrimaryIn, 64);
+            rig.SubmitIn(rig.PrimaryIn, 64);
+            var read = System.Diagnostics.Stopwatch.StartNew();
+            var a = rig.NextWithin(1000);
+            double ms = read.Elapsed.TotalMilliseconds;
+            bool owed = dispose.Wait(Hang) && dispose.Result;
+            rig.Report(up);
+            var b = rig.NextWithin(1000);
+            Check("a Dispose while the keyboard is away waits for the next import and sends the key down and up on it",
+                  waits && owed && a.Data != null && a.Data.SequenceEqual(k) && ms >= 45 && b.Data != null && b.Data.SequenceEqual(up),
+                  $"waited {waits}, owed {owed}, read {a} {ms:F0} ms after the first read, then {b}");
+        });
+        On(One, (rig, _, k, m, up) =>
+        {
+            Take(rig, k);
+            rig.Device.DetachConnection(rig.Connection);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            bool owed = EndWait(rig);
+            double ms = sw.Elapsed.TotalMilliseconds;
+            bool brief = EndWait(rig, false) && sw.Elapsed.TotalMilliseconds - ms < 500;
+            Check("a Dispose goes on after two seconds when the keyboard does not come back, and at once when it may not wait",
+                  owed && ms is >= 1900 and < 10_000 && brief, $"owed {owed}, went on after {ms:F0} ms, at once {brief}");
+        });
+
+        static bool EndWait(HandoffRig rig, bool wait = true) => rig.Device.EndStateWait(wait);
     }
 
     /// <summary>The same for a mouse button. The movement in the two reports
