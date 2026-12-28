@@ -396,6 +396,21 @@ internal static partial class Program
         On(One, (rig, _, k, m, up) =>
         {
             Take(rig, k);
+            Take(rig, up);
+            rig.SubmitIn(rig.PrimaryIn, 64);
+            rig.Device.DetachConnection(rig.Connection);
+            Write(rig, k);
+            rig.Device.TryClaimConnection(rig.Connection);
+            rig.ControlOut(0x21, 0x09, 0x0200, rig.Device.Descriptors.HidInterfaceNumber, leds);
+            rig.Next();
+            rig.SubmitIn(rig.PrimaryIn, 64);
+            var first = rig.NextWithin(UsbipEmulatedDevice.LedWaitMs / 2);
+            Check("a key pressed while the keyboard is away goes to the first read when the LED state came before it",
+                  first.Data != null && first.Data.SequenceEqual(k), $"read {first}");
+        });
+        On(One, (rig, _, k, m, up) =>
+        {
+            Take(rig, k);
             rig.SubmitIn(rig.PrimaryIn, 64);
             Expect("reports written while the import waits for Windows follow in order",
                    NextImport(rig, leds, beforeLeds: () => { Write(rig, up); Write(rig, m); Write(rig, up); }), 0, k, up, m, up);

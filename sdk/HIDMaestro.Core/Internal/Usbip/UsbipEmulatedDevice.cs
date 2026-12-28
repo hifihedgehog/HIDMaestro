@@ -316,15 +316,16 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
     private long _stateReadAt;
     private volatile bool _windowsReads;
 
-    // HID class reads a device as soon as it starts, and drops a report that
-    // comes before a driver has opened the collection. In 30 lives of a
-    // keyboard, a mouse and two more collections Windows read each at most
-    // 27 ms after Raw Input listed it, and a keyboard had its LED state by
-    // then (kbm_live_check, Readable). This is the longest wait for that LED
-    // report from the import's first read.
+    // HID class reads a device as soon as it starts, and a report that comes
+    // before a driver has opened the collection is lost. On an idle ARM64 PC,
+    // over 20 dropped connections of each device, a keyboard's LED report
+    // came at most 14 ms after the import's first read, and no report sent
+    // after it was lost. This is the longest wait for it, with room for a PC
+    // whose cores are all busy.
     internal const int LedWaitMs = 1000;
     // The wait of a mouse and of a keyboard with no LEDs, which get no such
-    // report: the 27 ms, and the start of the collection's drivers before.
+    // report. A mouse lost what it sent on the first read in 19 of the 20,
+    // and nothing it sent 10.5 ms after it or later.
     internal const int ReadWaitMs = 500;
     // Parked interrupt-IN URBs, keyed by endpoint address (issue #56). A
     // composite with more than one interrupt-IN endpoint must never answer
@@ -1295,7 +1296,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
 
     private void PublishOutput(byte source, byte reportId, ReadOnlySpan<byte> data)
     {
-        if (_stateOwed && source == SourceHidOutput && _kbm!.DecodeLeds(reportId, data) != null) _windowsReads = true;
+        if ((_stateOwed || _endedUnasked) && source == SourceHidOutput && _kbm!.DecodeLeds(reportId, data) != null) _windowsReads = true;
         IntPtr view = _outputView;
         if (view == IntPtr.Zero) return;
         int size = Math.Min(data.Length, SharedMemoryIO.DATA_CAPACITY);
