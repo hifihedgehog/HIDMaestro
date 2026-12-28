@@ -2465,6 +2465,7 @@ function Scenario-Usbip-Server-Protocol {
                                'an exception thrown to the connection when its event thread does not start, a stale IsStreaming, ' +
                                'a change made before Dispose not raised, more than one waiting write per control, ' +
                                'a failed start missing from the diagnostic log, its event thread not counted as its own, ' +
+                               'a stream that starts with older sound, loses some or is on the wrong clock, ' +
                                'a Dispose that waits out the input pump, a wrong connection owner, ' +
                                'an import service string matched to the wrong port, or a gamecube-adapter copy with getReport "input" that does not load or compile (see probe stdout)')
     } catch { $failed += $_.Exception.Message }

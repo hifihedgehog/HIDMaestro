@@ -31,8 +31,9 @@
 //     control while a handler blocks, every handle closed and nothing
 //     thrown to the connection when a thread does not start, a change
 //     queued then raised at Dispose, its event thread known as its own),
-//     the device's input pump woken by Dispose's signal, and
-//     the connection owner lookup and location match of Program.Lookup.cs
+//     the device's input pump woken by Dispose's signal, a stream's start
+//     with its own sound and clock (Program.Recording.cs), and the
+//     connection owner lookup and location match of Program.Lookup.cs
 //   - teardown: the connection's detach racing the device's Dispose, and a
 //     transfer that arrives after Dispose, neither touching a disposed
 //     object or ending the process ("teardown" runs these alone)

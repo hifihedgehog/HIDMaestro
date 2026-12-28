@@ -115,7 +115,8 @@ internal sealed partial class UsbAudioEngine : IDisposable
 
     // Whether the bus time Windows reads on this device's hub is Windows' own
     // interrupt time, in milliseconds, which every transfer's start frame is
-    // then given in: 1 when it is, 2 when not, 0 until a stream opens.
+    // then given in: 1 when it is, 2 when not, 0 until a stream starts. Read
+    // again as each stream starts.
     private int _frameClock;
 
     // When the pump last sent a microphone transfer. The pump's alone.
@@ -198,13 +199,15 @@ internal sealed partial class UsbAudioEngine : IDisposable
     // SET_INTERFACE has it parked. A parked interface has no endpoint for
     // audio, so its host has stopped forwarding SET_INTERFACE: Windows
     // restarted the device without the filter
-    // (UsbipEmulatedDevice.Restart.cs).
+    // (UsbipEmulatedDevice.Restart.cs). Traffic lasts to the end of its last
+    // transfer, however long one is, and it is a stream from its first
+    // transfer on, also while it does not yet count as open.
     private readonly HashSet<byte> _explicitAlt = new();
-    private readonly Dictionary<byte, (long From, long Last)> _stray = new();
+    private readonly Dictionary<byte, (long From, long End)> _stray = new();
     private static readonly long StrayTicks = 200 * TicksPerMs;
     private static readonly long StrayGapTicks = 100 * TicksPerMs;
     private readonly HashSet<byte> _inferredOpen = new();
-    private readonly Dictionary<byte, long> _lastIsoTick = new();
+    private readonly Dictionary<byte, long> _trafficEnd = new();
     private static readonly long StopAfterTicks = 200 * TicksPerMs;
     private static readonly long InferCheckTicks = 50 * TicksPerMs;
     private long _nextInferCheck;                       // pump thread only
@@ -359,32 +362,76 @@ internal sealed partial class UsbAudioEngine : IDisposable
             if (cursor < now - 50 * TicksPerMs) cursor = now; // (re)anchor
             cursor += urb.PacketCount * TicksPerMs;
             urb.DueTick = cursor;
-            _pending.Add(urb);
-
-            byte iface = urb.InterfaceNumber;
-            if (urb.AltSetting != 0 && _explicitAlt.Contains(iface) && _altSetting.TryGetValue(iface, out var set) && set == 0)
+            if (urb.AltSetting == 0 || !TrafficStartsLocked(urb, now))
             {
-                var stray = _stray.TryGetValue(iface, out var seen) && now - seen.Last <= StrayGapTicks ? (seen.From, now) : (now, now);
-                _stray[iface] = stray;
-                if (now - stray.Item1 >= StrayTicks) _explicitAlt.Remove(iface);
+                QueueUrbLocked(urb);
+                return;
             }
-            if (urb.AltSetting != 0 && !_explicitAlt.Contains(iface))
-            {
-                _lastIsoTick[iface] = now;
-                if (!_altSetting.TryGetValue(iface, out var cur) || cur == 0)
-                {
-                    _altSetting[iface] = urb.AltSetting;
-                    _inferredOpen.Add(iface);
-                    if (urb.IsIn) DropOldMicLocked();
-                    QueueAltLocked(iface, urb.AltSetting);
-                }
-            }
-            // The pump wakes for an URB due before the tick it waits for, or
-            // when it is parked. A later one it finds at that tick's pass,
-            // which scans the whole list. A subscriber to OutSubmitted hears
-            // of an OUT URB at once.
-            if (urb.DueTick < _armedDue || (!urb.IsIn && OutSubmitted != null)) _wake.Set();
         }
+        // Read here, on the connection's reader and outside the lock, so the
+        // other direction's transfers do not wait for it, and before the
+        // pump can complete the stream's first transfer.
+        FramesFollowInterruptTime(again: true);
+        lock (_lock)
+        {
+            if (_stop) ReturnUrbLocked(urb);
+            else QueueUrbLocked(urb);
+        }
+    }
+
+    /// <summary>Hands the pump an URB that has its due tick. Caller holds
+    /// <see cref="_lock"/>.</summary>
+    private void QueueUrbLocked(PendingIso urb)
+    {
+        _pending.Add(urb);
+        // The pump wakes for an URB due before the tick it waits for, or
+        // when it is parked. A later one it finds at that tick's pass,
+        // which scans the whole list. A subscriber to OutSubmitted hears
+        // of an OUT URB at once.
+        if (urb.DueTick < _armedDue || (!urb.IsIn && OutSubmitted != null)) _wake.Set();
+    }
+
+    /// <summary>Follows the traffic of an interface that no SET_INTERFACE
+    /// has opened, for an URB that has its due tick. True when the URB is the
+    /// first of a stream. A recording starts there: the sound fed before it
+    /// goes now, and the sound fed from here on is the recording's, so the
+    /// interface opening later drops nothing. Caller holds
+    /// <see cref="_lock"/>.</summary>
+    private bool TrafficStartsLocked(PendingIso urb, long now)
+    {
+        byte iface = urb.InterfaceNumber;
+        bool announced = _explicitAlt.Contains(iface);
+        long end = Math.Max(now, urb.DueTick);
+        if (_altSetting.TryGetValue(iface, out var alt) && alt != 0)
+        {
+            if (announced) return false;
+            bool over = _trafficEnd.TryGetValue(iface, out var last) && now - last > StopAfterTicks;
+            _trafficEnd[iface] = end;
+            if (!over) return false;
+            // The last stream is over, and the pump has not looked since.
+            QueueAltLocked(iface, 0);
+        }
+        bool starts = true;
+        if (announced)
+        {
+            starts = !_stray.TryGetValue(iface, out var seen) || now - seen.End > StrayGapTicks;
+            long from = starts ? now : seen.From;
+            _stray[iface] = (from, end);
+            if (now - from >= StrayTicks)
+            {
+                _explicitAlt.Remove(iface);
+                announced = false;
+            }
+        }
+        if (starts && urb.IsIn) DropOldMicLocked();
+        if (!announced)
+        {
+            _trafficEnd[iface] = end;
+            _altSetting[iface] = urb.AltSetting;
+            _inferredOpen.Add(iface);
+            QueueAltLocked(iface, urb.AltSetting);
+        }
+        return starts;
     }
 
     /// <summary>What a CMD_UNLINK found.</summary>
@@ -451,7 +498,7 @@ internal sealed partial class UsbAudioEngine : IDisposable
     {
         // Read here, on the connection's reader, so the pump does not stop
         // to ask as the stream's first transfer completes.
-        if (altSetting != 0) FramesFollowInterruptTime();
+        if (altSetting != 0) FramesFollowInterruptTime(again: true);
         lock (_lock) _explicitAlt.Add(interfaceNumber);
         ApplyAltSetting(interfaceNumber, altSetting);
     }
@@ -632,7 +679,7 @@ internal sealed partial class UsbAudioEngine : IDisposable
             if (_inferredOpen.Count == 0) return;
             foreach (var iface in _inferredOpen)
             {
-                if (!_lastIsoTick.TryGetValue(iface, out var last) || now - last > StopAfterTicks)
+                if (!_trafficEnd.TryGetValue(iface, out var end) || now - end > StopAfterTicks)
                     _inferClosing.Add(iface);
             }
             foreach (var iface in _inferClosing)
@@ -964,11 +1011,14 @@ internal sealed partial class UsbAudioEngine : IDisposable
         return unchecked((int)(uint)(now / 10_000) - p.PacketCount);
     }
 
-    /// <summary>Asked once for each engine, as its first stream opens: the
-    /// hub's filter cannot change while a device sits on the hub.</summary>
-    private bool FramesFollowInterruptTime()
+    /// <summary>Whether a transfer's start frame is on Windows' interrupt
+    /// time. Asked <paramref name="again"/> as each stream starts, on the
+    /// connection's reader. A hub takes another filter only as it restarts.
+    /// That ends every stream on it, and this engine lives on, so the answer
+    /// holds while a stream runs and not from one to the next.</summary>
+    private bool FramesFollowInterruptTime(bool again = false)
     {
-        int clock = Volatile.Read(ref _frameClock);
+        int clock = again ? 0 : Volatile.Read(ref _frameClock);
         if (clock == 0) Volatile.Write(ref _frameClock, clock = UsbipDriverInstaller.BusTimeIsInterruptTime() ? 1 : 2);
         return clock == 1;
     }

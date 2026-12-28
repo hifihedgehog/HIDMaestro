@@ -101,6 +101,7 @@ internal static partial class Program
         Contained("a bulk command on a poll clock", BulkCommandWakesPollClock);
         Contained("bulk replies to other command paths", RepliesReachParkedBulkRead);
         AnswersOffline(ds);
+        StreamStartsOffline(ds);
     }
 
     /// <summary>A scenario that throws fails its own check, and the run
