@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Linq;
 using HIDMaestro.Internal;
 
 namespace HIDMaestro;
@@ -30,9 +31,9 @@ public sealed class HidDescriptorBuilder
     private bool _collectionOpen;
     private int _totalInputBits;
     // Position immediately after the `A1 01` Collection (Application) bytes.
-    // AddPidFfbBlock injects a `85 01` Report ID prefix here when no Report
-    // ID has been emitted yet, so input items get tagged matching the FFB
-    // block's tagged Output reports.
+    // AddPidFfbBlock injects a Report ID here, `85 01`, when the collection's
+    // first report has none, so its items get tagged matching the FFB block's
+    // tagged Output reports.
     private int _appCollectionEndPos;
 
     // Per-Usage claim flags so AddStick/AddTrigger can pull from a fixed pool
@@ -61,12 +62,24 @@ public sealed class HidDescriptorBuilder
     // Where AddPidFfbBlock's bytes begin. An input added later goes in front
     // of them (PutInput), because an item behind the block would inherit its
     // report ID 0x11. Null without the block, and once raw bytes have ended
-    // the collection the block is in.
+    // the application collection or begun a report of their own (AddRaw).
     private int? _pidFfbBlockAt;
 
     // Where they end, 0 without the block. The input report among them gets
     // its ID when the descriptor is built (Build).
     private int _pidFfbBlockEnd;
+
+    // The report ID in effect where the next control goes, as far as raw bytes
+    // state it, and how many collections are open there.
+    private byte _reportId;
+    private int _open;
+
+    // The Usage Page and the report ID in effect behind the block and the raw
+    // bytes that follow it, and how many collections and Push items those
+    // bytes have left open.
+    private ushort _pageBehindBlock;
+    private byte _idBehindBlock;
+    private int _openBehindBlock, _pushedBehindBlock;
 
     // The Usage Page in effect after the last emitted item, or 0xFFFF when
     // unknown. AddStick emits no page of its own, so a stick added after
@@ -75,9 +88,10 @@ public sealed class HidDescriptorBuilder
     // descriptor that already worked byte for byte the same.
     private ushort _currentPage = 0xFFFF;
 
-    // The pages Push items in raw bytes saved, which their Pop items put
-    // back (HID 1.11, 6.2.2.7). This builder emits no Push or Pop itself.
-    private readonly Stack<ushort> _pushedPages = new();
+    // The pages and report IDs Push items in raw bytes saved, which their Pop
+    // items put back (HID 1.11, 6.2.2.7). This builder emits no Push or Pop
+    // itself but in the force feedback block, which pops what it pushes.
+    private readonly Stack<(ushort Page, byte ReportId)> _pushed = new();
 
     // Keyboard and mouse starters (issue #67): complete top-level
     // collections. More than one needs a report ID on each.
@@ -126,6 +140,7 @@ public sealed class HidDescriptorBuilder
         _bytes.AddRange(new byte[] { 0x05, 0x01 });       // Usage Page (Generic Desktop)
         _bytes.AddRange(new byte[] { 0x09, 0x05 });       // Usage (Game Pad)
         _bytes.AddRange(new byte[] { 0xA1, 0x01 });       // Collection (Application)
+        _open++;
         _appCollectionEndPos = _bytes.Count;
         _collectionOpen = true;
         _currentPage = 0x01;
@@ -139,6 +154,7 @@ public sealed class HidDescriptorBuilder
         _bytes.AddRange(new byte[] { 0x05, 0x01 });       // Usage Page (Generic Desktop)
         _bytes.AddRange(new byte[] { 0x09, 0x04 });       // Usage (Joystick)
         _bytes.AddRange(new byte[] { 0xA1, 0x01 });       // Collection (Application)
+        _open++;
         _appCollectionEndPos = _bytes.Count;
         _collectionOpen = true;
         _currentPage = 0x01;
@@ -590,6 +606,8 @@ public sealed class HidDescriptorBuilder
             b.AddRange(new byte[] { 0x09, usage2 });
         }
         b.AddRange(new byte[] { 0x81, 0x02 });              // Input (Data,Var,Abs)
+        // The two forms leave the same count for raw bytes behind the stick.
+        if (itemPerAxis) b.AddRange(new byte[] { 0x95, 0x02 });  // Report Count (2)
         b.Add(0xC0);                                        // End Collection
         return b.ToArray();
     }
@@ -809,57 +827,92 @@ public sealed class HidDescriptorBuilder
     }
 
     /// <summary>Add raw descriptor bytes. For advanced use: appends arbitrary
-    /// HID descriptor items without validation. After
-    /// <see cref="AddPidFfbBlock"/> they follow the block, whose last report
-    /// ID is 0x11, so an input item there needs a Report ID item of its
-    /// own.</summary>
+    /// HID descriptor items without validation.
+    ///
+    /// <para>Behind <see cref="AddPidFfbBlock"/>'s bytes an item would be in
+    /// the block's last report, 0x11. So bytes added after the block stand in
+    /// front of it, as a control does. Bytes that have a Report ID item, or
+    /// that end the controller's collection, follow the block, and the
+    /// controls that later calls add are then in the report whose ID the
+    /// bytes leave in effect. They find the block's last sizes and ranges in
+    /// effect, so they state their own.</para></summary>
     public HidDescriptorBuilder AddRaw(byte[] bytes)
     {
+        if (_pidFfbBlockAt == null || GoInFrontOfBlock(bytes))
+        {
+            PutInput(bytes);
+            Follow(bytes, ref _currentPage, ref _reportId, ref _open);
+            return this;
+        }
         _bytes.AddRange(bytes);
-        ushort page = _currentPage;
-        bool ended = TrackPage(bytes);
-        if (_pidFfbBlockAt == null) return this;
-        // The next input still goes in front of the block, on the page in
-        // effect there, unless these bytes ended the collection it is in.
-        if (ended) _pidFfbBlockAt = null;
-        else _currentPage = page;
+        int pushed = _pushed.Count, open = _open + _openBehindBlock;
+        int lowest = Follow(bytes, ref _pageBehindBlock, ref _idBehindBlock, ref open);
+        _openBehindBlock = open - _open;
+        _pushedBehindBlock += _pushed.Count - pushed;
+        if (lowest < 1 || _idBehindBlock != PidCreateNewEffectId)
+        {
+            _pidFfbBlockAt = null;
+            (_currentPage, _reportId, _open) = (_pageBehindBlock, _idBehindBlock, open);
+        }
         return this;
     }
 
-    /// <summary>Follow the Usage Page, Push and Pop items in bytes this
-    /// builder did not write itself. True when the bytes end the collection
-    /// they begin in.</summary>
-    private bool TrackPage(byte[] bytes)
+    /// <summary>Whether raw bytes added after the block stand in front of it:
+    /// they begin no report of their own, they leave the application
+    /// collection open, and no earlier ones behind the block wait for their
+    /// end.</summary>
+    private bool GoInFrontOfBlock(byte[] bytes)
     {
-        int i = 0, depth = 0;
-        bool ended = false;
-        while (i < bytes.Length)
+        if (_openBehindBlock != 0 || _pushedBehindBlock != 0) return false;
+        int open = _open;
+        foreach (var (prefix, _, size, _) in Items(bytes))
         {
-            byte head = bytes[i];
+            if (prefix == 0x84 && size > 0) return false;
+            if (prefix == 0xA0) open++;
+            if (prefix == 0xC0 && --open < 1) return false;
+        }
+        return true;
+    }
+
+    /// <summary>Follow the Usage Page, Report ID, Push, Pop and collection
+    /// items in bytes this builder did not write itself. Returns the lowest
+    /// number of open collections among them.</summary>
+    private int Follow(byte[] bytes, ref ushort page, ref byte reportId, ref int open)
+    {
+        int lowest = open;
+        foreach (var (prefix, data, size, _) in Items(bytes))
+        {
+            if (prefix == 0x04 && size > 0) page = (ushort)data;
+            else if (prefix == 0x84 && size > 0) reportId = (byte)data;
+            else if (prefix == 0xA4) _pushed.Push((page, reportId));
+            else if (prefix == 0xB4 && _pushed.Count > 0) (page, reportId) = _pushed.Pop();
+            else if (prefix == 0xA0) open++;
+            else if (prefix == 0xC0) lowest = Math.Min(lowest, --open);
+        }
+        return lowest;
+    }
+
+    /// <summary>The short items in descriptor bytes: the prefix without the
+    /// size in its low two bits, the data, its size, and where the item ends.
+    /// A long item is passed over.</summary>
+    private static IEnumerable<(int Prefix, uint Data, int Size, int End)> Items(IReadOnlyList<byte> bytes)
+    {
+        for (int i = 0; i < bytes.Count;)
+        {
+            byte head = bytes[i++];
             if (head == 0xFE)
             {
-                if (i + 1 >= bytes.Length) break;
-                i += 3 + bytes[i + 1];
+                if (i >= bytes.Count) yield break;
+                i += 2 + bytes[i];
                 continue;
             }
-            int len = (head & 0x03) == 3 ? 4 : head & 0x03;
-            if ((head & 0xFC) == 0x04 && len > 0 && i + len < bytes.Length)
-            {
-                uint v = 0;
-                for (int k = 0; k < len; k++) v |= (uint)bytes[i + 1 + k] << (8 * k);
-                _currentPage = (ushort)v;
-            }
-            else if ((head & 0xFC) == 0xA4)
-                _pushedPages.Push(_currentPage);
-            else if ((head & 0xFC) == 0xB4 && _pushedPages.Count > 0)
-                _currentPage = _pushedPages.Pop();
-            else if ((head & 0xFC) == 0xA0)
-                depth++;
-            else if ((head & 0xFC) == 0xC0 && --depth < 0)
-                ended = true;
-            i += 1 + len;
+            int size = (head & 0x03) == 3 ? 4 : head & 0x03;
+            if (i + size > bytes.Count) yield break;
+            uint data = 0;
+            for (int k = 0; k < size; k++) data |= (uint)bytes[i + k] << (8 * k);
+            i += size;
+            yield return (head & 0xFC, data, size, i);
         }
-        return ended;
     }
 
     /// <summary>Append the HID PID 1.0 force-feedback report block to the
@@ -896,12 +949,16 @@ public sealed class HidDescriptorBuilder
     /// has ID 0x14, or the first free one from 0x1F up where an input report
     /// of your own has 0x14.</para>
     ///
-    /// <para><b>The place of the call does not matter.</b> The block stands
-    /// behind every input that this builder adds, before the call or after it,
-    /// and the descriptor is the same byte for byte. A second call changes
-    /// nothing. Through 2.4.4 a control added after the block took the block's
-    /// report ID, and with other controls in front of the block it never
-    /// moved.</para>
+    /// <para><b>The place of the call among the controls does not
+    /// matter.</b> The block stands behind every control that this builder
+    /// adds, before the call or after it, and the descriptor is the same byte
+    /// for byte. A second call changes nothing. Through 2.4.4 a control added
+    /// after the block took the block's report ID, and with other controls in
+    /// front of the block it never moved. Bytes from <see cref="AddRaw"/>
+    /// stand in front of the block too, unless they begin a report of their
+    /// own after it. Where they have a Block Load or PID Pool report, or
+    /// another feature report 0x12 or 0x13, the block leaves its own out, and
+    /// PID State with them.</para>
     ///
     /// <para><b>A descriptor from an earlier release.</b> One that a program
     /// saved with 2.4.4 or older, or read with
@@ -913,11 +970,14 @@ public sealed class HidDescriptorBuilder
     /// <para><b>Report ID prefix on input is required and auto-injected.</b>
     /// HID validation rejects a descriptor that mixes untagged input
     /// items with the FFB block's tagged Output reports (0x11, 0x14,
-    /// 0x15, ...). If no Report ID has been emitted at the time
-    /// <c>AddPidFfbBlock</c> is called, this method inserts <c>85 01</c>
-    /// (Report ID 0x01) immediately after the Application Collection
-    /// open so all preceding input items pick up the tag. The total
-    /// wire input report size is then <c>InputReportByteSize + 1</c>;
+    /// 0x15, ...). Where the collection's first report has no Report ID,
+    /// this method inserts <c>85 01</c> (Report ID 0x01, or the first free
+    /// one when raw bytes have 0x01) immediately after the Application
+    /// Collection open so all preceding input items pick up the tag. Another
+    /// application collection that raw bytes begin in front of the block gets
+    /// the next free ID the same way, since two collections cannot share a
+    /// report. The
+    /// total wire input report size is then <c>InputReportByteSize + 1</c>;
     /// <see cref="HMProfileBuilder.FromDescriptorBuilder"/> derives
     /// this automatically.</para>
     ///
@@ -939,24 +999,77 @@ public sealed class HidDescriptorBuilder
             _bytes.InsertRange(xy.At, StickCollection(0x30, 0x31, xy.Bits, itemPerAxis: true));
         }
 
-        // Auto-inject Report ID 0x01 prefix on input items if no Report
-        // ID has been emitted yet. The FFB block's tagged Output reports
-        // (0x11, 0x14, 0x15, ...) require input items to also be tagged
-        // or HID validation rejects the mix. Position: immediately after
-        // the Application Collection open, so every prior input item
-        // inherits the tag. If the caller already emitted a Report ID
-        // via AddRaw or by manually composing items, we leave it alone.
-        if (_appCollectionEndPos > 0 && !DescriptorContainsReportId())
-        {
-            _bytes.Insert(_appCollectionEndPos, 0x85);
-            _bytes.Insert(_appCollectionEndPos + 1, 0x01);
-        }
+        // Auto-inject a Report ID prefix, 0x01, on input items that have
+        // none. The FFB block's tagged Output reports (0x11, 0x14, 0x15,
+        // ...) require input items to also be tagged or HID validation
+        // rejects the mix. Position: immediately after the Application
+        // Collection open, so every prior input item inherits the tag. If
+        // the caller already emitted a Report ID for them via AddRaw or by
+        // manually composing items, we leave it alone.
+        NumberFirstReports();
 
         _hasPidFfbBlock = true;
         _pidFfbBlockAt = _bytes.Count;
         _bytes.AddRange(MinimumViablePidFfbBlock);
         _pidFfbBlockEnd = _bytes.Count;
+        // What Create New Effect, the last collection in front of the
+        // block's Push and behind its Pop, leaves in effect.
+        _pageBehindBlock = 0x01;
+        _idBehindBlock = PidCreateNewEffectId;
         return this;
+    }
+
+    /// <summary>Give each application collection whose first report lacks an
+    /// ID the first that no report has, right behind the item that opens it.
+    /// A report has one when a Report ID item stands in front of the first
+    /// Input, Output or Feature item in the collection, or right in front of
+    /// the collection. Windows wants one in an empty collection too, and an ID
+    /// that another collection states is that one's. The collection Gamepad
+    /// or Joystick began last comes first.</summary>
+    private void NumberFirstReports()
+    {
+        var taken = new bool[256];
+        foreach (var r in HidReportMap.Parse(MinimumViablePidFfbBlock).Reports) taken[r.ReportId] = true;
+        var lacking = new List<int>();
+        // Whether an ID is in effect that no other collection has.
+        bool free = false;
+        int open = 0;
+        // Where the application collection's items begin, null once its first
+        // report is known.
+        int? undecided = null;
+        foreach (var (prefix, data, size, end) in Items(_bytes))
+        {
+            if (prefix == 0xA0) { if (open++ == 0) undecided = end; }
+            else if (prefix == 0xC0)
+            {
+                if (--open != 0) continue;
+                if (undecided is int empty && !free) lacking.Add(empty);
+                (free, undecided) = (false, null);
+            }
+            else if (prefix == 0x84 && size > 0)
+            {
+                taken[(byte)data] = true;
+                (free, undecided) = (data != 0, null);
+            }
+            // Input, Output, Feature.
+            else if (prefix is 0x80 or 0x90 or 0xB0)
+            {
+                if (undecided is int at && !free) lacking.Add(at);
+                (free, undecided) = (false, null);
+            }
+        }
+        if (undecided is int last && !free) lacking.Add(last);
+
+        var ids = new SortedList<int, byte>();
+        foreach (int at in lacking.OrderBy(a => a != _appCollectionEndPos))
+        {
+            int id = Array.IndexOf(taken, false, 1);
+            if (id < 0) break;
+            taken[id] = true;
+            ids.Add(at, (byte)id);
+        }
+        foreach (var (at, id) in ids.Reverse())
+            _bytes.InsertRange(at, new byte[] { 0x85, id });
     }
 
     /// <summary>True if the descriptor (as built so far) contains at least
@@ -1204,8 +1317,20 @@ public sealed class HidDescriptorBuilder
         return d.ToArray();
     }
 
-    /// <summary>The report ID of the block's PID State report.</summary>
-    private const byte PidStateId = 0x14;
+    /// <summary>The report IDs of the block's Create New Effect, Block Load,
+    /// PID Pool and PID State.</summary>
+    private const byte PidCreateNewEffectId = 0x11, PidBlockLoadId = 0x12, PidPoolId = 0x13, PidStateId = 0x14;
+
+    /// <summary>Whether a descriptor has a Block Load or PID Pool report, or
+    /// feature reports of another kind under the IDs the block gives
+    /// them.</summary>
+    internal static bool HasPidAnswers(byte[] descriptor)
+    {
+        var map = HidReportMap.Parse(descriptor);
+        if (map.Find(HidReportKind.Feature, PidBlockLoadId) != null || map.Find(HidReportKind.Feature, PidPoolId) != null) return true;
+        var ids = PidReportIdExtractor.Extract(descriptor);
+        return ids.DeclaresBlockLoad || ids.DeclaresPool;
+    }
 
     /// <summary>The ID that report gets beside the other reports of a
     /// descriptor: 0x14, or where an input report among them has that ID, the
@@ -1288,14 +1413,12 @@ public sealed class HidDescriptorBuilder
             // Known only now, since an input can come before the block or
             // after it.
             int length = PidAnswerReports().Length, at = _pidFfbBlockEnd - length;
-            var others = new List<byte>(result);
-            others.RemoveRange(at, length);
-            byte id = PidStateIdBeside(others.ToArray());
-            if (id != PidStateId)
-            {
-                result.RemoveRange(at, length);
-                result.InsertRange(at, PidAnswerReports(id));
-            }
+            result.RemoveRange(at, length);
+            byte[] others = result.ToArray();
+            // A program that numbers the effects in reports of its own, as it
+            // had to through 2.4.4, keeps them.
+            if (!HasPidAnswers(others))
+                result.InsertRange(at, PidAnswerReports(PidStateIdBeside(others)));
         }
         return result.ToArray();
     }

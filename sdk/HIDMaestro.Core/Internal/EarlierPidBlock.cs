@@ -53,7 +53,12 @@ internal static class EarlierPidBlock
                 case 0xB4: if (pushed.Count > 0) g = pushed.Pop(); break;
                 case 0x08: usages.Add((i, size == 4 ? value : g.Page << 16 | value)); break;
                 case 0xA0: depth++; inBlock |= usages.Count > 0 && usages[0].Usage == CreateNewEffect; break;
-                case 0xC0: if (--depth == 0 && inBlock) end = i; break;
+                case 0xC0:
+                    if (--depth != 0) break;
+                    // Each top-level collection has its own X and Y.
+                    if (inBlock) end = i;
+                    else stick = null;
+                    break;
                 case 0x80:
                     // Data, Variable, with the two usages and nothing else.
                     if (stick == null && !others && (value & 3) == 2 && g.Count == 2 && usages.Count == 2
@@ -102,14 +107,15 @@ internal static class EarlierPidBlock
     /// reports have other IDs or lengths, and stay as they are.</summary>
     private static bool HasBlock(byte[] d)
     {
+        if (HidDescriptorBuilder.HasPidAnswers(d)) return false;
         var map = HidReportMap.Parse(d);
         foreach (var r in HidReportMap.Parse(HidDescriptorBuilder.MinimumViablePidFfbBlock).Reports)
         {
             // An input report under PID State's ID is the pad's own.
             if (r.Kind == HidReportKind.Input) continue;
-            var own = map.Find(r.Kind, r.ReportId);
-            bool answer = r.Kind == HidReportKind.Feature && r.ReportId is 0x12 or 0x13;
-            if (answer ? own != null : own?.Bits != r.Bits) return false;
+            // Block Load and PID Pool, which it lacks.
+            if (r.Kind == HidReportKind.Feature && r.ReportId is 0x12 or 0x13) continue;
+            if (map.Find(r.Kind, r.ReportId)?.Bits != r.Bits) return false;
         }
         return true;
     }

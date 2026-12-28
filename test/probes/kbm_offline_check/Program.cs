@@ -89,12 +89,12 @@ internal static class Program
         }
         var pf = new HidDescriptorBuilder().Joystick().AddStick("Left", 16).AddStick("Right", 16)
             .AddTrigger("Left", 16).AddTrigger("Right", 16).AddHat().AddButtons(11).AddPidFfbBlock().Build();
-        // The feature reports 0x12 to 0x14 stand between a Push and a Pop at
-        // the block's end. With them taken out and X and Y put back into one
-        // item, the recipe is what v1.11.0 built.
+        // The feature reports 0x12 and 0x13 and the input report 0x14 stand
+        // between a Push and a Pop at the block's end. With them taken out and
+        // X and Y put back into one item, the recipe is what v1.11.0 built.
         const string answers = "A4050F0989A1028512092215012529350145297508" + "9501B102098BA102098C098D098E15012503350145037508" + "9501B100C0"
             + "09AC150027FFFF0000350047FFFF000075109501B102C0" + "097FA10285130980" + "75109501B102098326FF0046FF0075089501B10209A909AA25014501"
-            + "75019502B10275069501B103C0" + "0992A102851409222528452875089501B102099F09A009A409A509A6099425014501" + "75019506B10275029501B103C0B4";
+            + "75019502B10275069501B103C0" + "0992A102851409221501252835014528750895018102" + "099F09A009A409A509A609941500250135004501" + "750195068102750295018103C0B4";
         string pfHex = Hex(pf);
         Check("the block ends with Block Load, PID Pool and PID State between a Push and a Pop",
               pfHex.EndsWith(answers + "C0", StringComparison.Ordinal), pfHex);
@@ -147,21 +147,125 @@ internal static class Program
               Throws<InvalidOperationException>(() => new HidDescriptorBuilder().AddPidFfbBlock()));
 
         // Raw bytes after the block stand behind it. While they leave its
-        // collection open, the next input still goes in front of the block,
-        // on the page in effect there. Once they end it, inputs go to the end.
+        // collection open and its last report ID in effect, the next input
+        // still goes in front of the block, on the page in effect there. Once
+        // they end the collection or begin a report of their own, inputs go to
+        // the end, as they did through 2.4.4.
         const string buttons = "05091901290815002501950875018102";
-        byte[] vendor = Convert.FromHexString("0600FF851E0901150026FF00750895048102");
-        string mixed = Hex(new HidDescriptorBuilder().Gamepad().AddPidFfbBlock().AddRaw(vendor).AddStick("Left").AddButtons(8).Build());
-        Check("raw bytes after the block follow it, and later inputs go in front of it",
-              mixed == open + "8501" + XyItemEach + buttons + block + Hex(vendor) + "C0", mixed);
-        byte[] nested = Convert.FromHexString("0600FF851E0901A102150026FF00750895048102C0");
-        mixed = Hex(new HidDescriptorBuilder().Gamepad().AddPidFfbBlock().AddRaw(nested).AddStick("Left").AddButtons(8).Build());
-        Check("a collection that the raw bytes begin and end themselves changes nothing in that",
-              mixed == open + "8501" + XyItemEach + buttons + block + Hex(nested) + "C0", mixed);
+        string After(string raw) => Hex(new HidDescriptorBuilder().Gamepad().AddPidFfbBlock().AddRaw(Convert.FromHexString(raw)).AddStick("Left").AddButtons(8).Build());
+        foreach (var (what, raw) in new[]
+        {
+            ("a feature item", "0600FF0901150026FF0075089504B102"),
+            ("a collection of their own", "0600FF0901A102150026FF0075089504B102C0"),
+        })
+        {
+            string got = After(raw);
+            Check($"raw bytes after the block with {what} go in front of it with the later inputs", got == open + "8501" + raw + "0501" + XyItemEach + buttons + block + "C0", got);
+        }
+        const string pushedReport = "A40600FF851E0901150026FF00750895049102B4";
+        string beside = After(pushedReport);
+        Check("raw bytes after the block with a report of their own between a Push and a Pop follow it, and later inputs go in front of it",
+              beside == open + "8501" + XyItemEach + buttons + block + pushedReport + "C0", beside);
+
+        // Raw bytes that begin no report of their own are controls like the
+        // builder's: the block's place among the calls changes nothing.
+        foreach (var (what, calls) in new (string, Func<HidDescriptorBuilder, HidDescriptorBuilder>[])[]
+        {
+            ("a slider", new Func<HidDescriptorBuilder, HidDescriptorBuilder>[] { b => b.AddStick("Left"), b => b.AddButtons(8), b => b.AddRaw(Convert.FromHexString("05010937150026FF00750895018102")) }),
+            ("a slider that counts on the hat's items", new Func<HidDescriptorBuilder, HidDescriptorBuilder>[] { b => b.AddStick("Left"), b => b.AddHat(8), b => b.AddRaw(Convert.FromHexString("09388102")) }),
+            ("a collection around a stick", new Func<HidDescriptorBuilder, HidDescriptorBuilder>[] { b => b.AddRaw(Convert.FromHexString("0901A102")), b => b.AddStick("Left"), b => b.AddRaw(new byte[] { 0xC0 }), b => b.AddButtons(8) }),
+            ("a page that a Push and a Pop keep", new Func<HidDescriptorBuilder, HidDescriptorBuilder>[] { b => b.AddStick("Left"), b => b.AddRaw(Convert.FromHexString("A40600FF")), b => b.AddRaw(Convert.FromHexString("0901150026FF00750895018102")), b => b.AddRaw(new byte[] { 0xB4 }), b => b.AddStick("Right") }),
+            ("a second application collection", new Func<HidDescriptorBuilder, HidDescriptorBuilder>[] { b => b.AddStick("Left") }),
+        })
+        {
+            byte[] With(int at, HidDescriptorBuilder b)
+            {
+                for (int i = 0; i <= calls.Length; i++)
+                {
+                    if (i == at) b.AddPidFfbBlock();
+                    if (i < calls.Length) calls[i](b);
+                }
+                return b.Build();
+            }
+            HidDescriptorBuilder Pad() => what.StartsWith("a second")
+                ? new HidDescriptorBuilder().Gamepad().AddButtons(8).AddRaw(Convert.FromHexString("C005010904A101"))
+                : new HidDescriptorBuilder().Joystick();
+            string last = Hex(With(calls.Length, Pad()));
+            for (int at = 0; at < calls.Length; at++)
+            {
+                string got = Hex(With(at, Pad()));
+                Check($"raw bytes with {what}: the block after {at} of {calls.Length} calls is the block after all", got == last, got);
+            }
+        }
+        string both = Hex(new HidDescriptorBuilder().Gamepad().AddStick("Left").AddRaw(Convert.FromHexString("C005010904A101")).AddPidFfbBlock().AddButtons(8).Build());
+        Check("a second application collection that raw bytes begin has a report ID of its own",
+              both == open + "8501" + XyItemEach + "C005010904A1018502" + buttons + block + "C0", both);
+
+        string behindEmpty = Hex(new HidDescriptorBuilder().Joystick().AddRaw(Convert.FromHexString("C005010904A101")).AddButtons(8).AddPidFfbBlock().Build());
+        Check("an empty collection in front of it has one too",
+              behindEmpty == "05010904A1018501C005010904A1018502" + buttons + block + "C0", behindEmpty);
+
+        // The pad's input report is its own, not the block's PID State, which
+        // stands first when the pad has only a report behind the block.
+        var vendorOnly = HidReportBuilder.Parse(new HidDescriptorBuilder().Gamepad().AddPidFfbBlock().AddRaw(Convert.FromHexString("0600FF85050901150026FF00750895048102")).Build());
+        Check("a pad with a vendor report alone has that report as its input", vendorOnly.InputReportId == 5 && vendorOnly.InputReportBitSize == 32, $"0x{vendorOnly.InputReportId:X2}, {vendorOnly.InputReportBitSize} bits");
+        foreach (var (what, raw) in new[]
+        {
+            ("a report of their own", "0600FF851E0901150026FF00750895048102"),
+            ("a report of their own in a collection", "0600FF851E0901A102150026FF00750895048102C0"),
+            ("two, the first between a Push and a Pop", "A4850AB40600FF851E0901150026FF00750895048102"),
+        })
+        {
+            string got = After(raw);
+            Check($"raw bytes after the block with {what} have the later inputs in their report", got == open + "8501" + block + raw + "0501" + XyItemEach + buttons + "C0", got);
+        }
         byte[] next = Convert.FromHexString("C005010904A1018502");
-        mixed = Hex(new HidDescriptorBuilder().Gamepad().AddStick("Left").AddPidFfbBlock().AddRaw(next).AddButtons(8).Build());
+        string mixed = Hex(new HidDescriptorBuilder().Gamepad().AddStick("Left").AddPidFfbBlock().AddRaw(next).AddButtons(8).Build());
         Check("raw bytes that end the block's collection and begin another send later inputs to the end",
               mixed == open + "8501" + XyItemEach + block + Hex(next) + buttons + "C0", mixed);
+
+        // An Input item in raw bytes that states no count has the stick's, two.
+        byte[] inherits = Convert.FromHexString("093209358102");
+        string Behind(bool with)
+        {
+            var b = new HidDescriptorBuilder().Gamepad().AddStick("Left").AddRaw(inherits);
+            if (with) b.AddPidFfbBlock();
+            return Slots(b.AddButtons(8).Build(), out _, out _);
+        }
+        Check("raw bytes that count on the stick's Report Count find it with the block too", Behind(true) == Behind(false), $"{Behind(true)}, without the block {Behind(false)}");
+
+        // The report ID the pad's first report gets.
+        const string raw4 = "0901150026FF00750895048102", vendorPad = "0600FF0901A1018505" + raw4 + "C0";
+        foreach (var (what, build, want) in new (string, Func<HidDescriptorBuilder>, string)[]
+        {
+            ("raw bytes begin a report behind the stick", () => new HidDescriptorBuilder().Gamepad().AddStick("Left").AddRaw(Convert.FromHexString("0600FF8502" + raw4)), open + "8501" + XyItemEach + "0600FF8502" + raw4),
+            ("that report has ID 1", () => new HidDescriptorBuilder().Gamepad().AddStick("Left").AddRaw(Convert.FromHexString("0600FF8501" + raw4)), open + "8502" + XyItemEach + "0600FF8501" + raw4),
+            ("another collection in front has a report ID", () => new HidDescriptorBuilder().AddRaw(Convert.FromHexString(vendorPad)).Gamepad().AddStick("Left"), vendorPad + open + "8501" + XyItemEach),
+            ("raw bytes give the stick an ID", () => new HidDescriptorBuilder().Gamepad().AddRaw(new byte[] { 0x85, 0x05 }).AddStick("Left"), open + "8505" + XyItemEach),
+            ("raw bytes do so in front of the collection", () => new HidDescriptorBuilder().AddRaw(new byte[] { 0x85, 0x05 }).Gamepad().AddStick("Left"), "8505" + open + XyItemEach),
+        })
+        {
+            string got = Hex(build().AddPidFfbBlock().Build());
+            Check($"the first report's ID when {what}", got == want + block + "C0", got[..^(block.Length + 2)]);
+        }
+
+        // A program that numbers the effects in reports of its own, as it had
+        // to through 2.4.4, or uses the IDs for something else.
+        string bare = block.Replace(answers, "");
+        foreach (var (what, raw) in new[]
+        {
+            ("Block Load and PID Pool under other IDs", "050F0989A102852209221501252975089501B102C0" + "097FA102852309801500" + "27FFFF000075109501B102C0"),
+            ("a feature report 0x12 of another kind", "0600FF85120901150026FF0075089504B102"),
+        })
+            foreach (bool inFront in new[] { false, true })
+            {
+                var b = new HidDescriptorBuilder().Gamepad().AddRaw(new byte[] { 0x85, 0x01 }).AddStick("Left");
+                if (inFront) b.AddRaw(Convert.FromHexString(raw)).AddPidFfbBlock();
+                else b.AddPidFfbBlock().AddRaw(Convert.FromHexString(raw));
+                string got = Hex(b.Build());
+                Check($"a program's own {what} {(inFront ? "in front of" : "behind")} the block stand alone",
+                      got == open + "8501" + XyItemEach + (inFront ? raw + bare : bare + raw) + "C0", got);
+            }
     }
 
     /// <summary>A descriptor that a program saved while the block had no
@@ -215,12 +319,20 @@ internal static class Program
         Check("with a report of the program's own behind the block, that one stays and the three follow it", Reports(tail) == want, Differs(Reports(tail), want));
         Check("a Unit that is in effect there is set back for the three", Hex(tail).Contains("A46500050F0989"), Hex(tail[^260..]));
 
+        // A mouse of the program's own in a collection in front of the pad.
+        byte[] mouse = new HidDescriptorBuilder().Mouse(reportId: 2).Build();
+        byte[] beside = Of(mouse.Concat(before).ToArray()).GetDescriptorBytes()!;
+        Check("a mouse in front of the pad keeps its X and Y in one Input item, and the pad gets one for each",
+              beside.AsSpan().StartsWith(mouse) && XAndYItems(beside) == "30 31 | 30 | 31", XAndYItems(beside));
+
         // Blocks that are not ours: another report ID, a report of another
         // length, and one of the three IDs in use.
         byte[] otherId = Convert.FromHexString(Hex(before).Replace("851A", "853A"));
         byte[] taken = before[..^1].Concat(Convert.FromHexString("0600FF85130901150026FF0075089504B102")).Append((byte)0xC0).ToArray();
         Check("a block with another report ID stays as it is", !otherId.AsSpan().SequenceEqual(before) && Of(otherId).GetDescriptorBytes()!.AsSpan().SequenceEqual(otherId));
         Check("a block beside a feature report 0x13 of the program's own stays as it is", Of(taken).GetDescriptorBytes()!.AsSpan().SequenceEqual(taken));
+        byte[] numbers = before[..^1].Concat(Convert.FromHexString("050F0989A102852209221501252975089501B102C0")).Append((byte)0xC0).ToArray();
+        Check("and so does one beside a Block Load of the program's own under another ID", Of(numbers).GetDescriptorBytes()!.AsSpan().SequenceEqual(numbers));
         // The SideWinder Force Feedback 2 has the block's report IDs in the
         // catalog, and reports of its own lengths.
         byte[] stick = ctx.GetProfile("sidewinder-force-feedback-2")!.GetDescriptorBytes()!;
@@ -235,7 +347,7 @@ internal static class Program
 
     // One 16-bit stick on X and Y: both axes in one Input item, and an item
     // each.
-    const string XyOneItem = "A10009300931150027FFFF0000950275108102C0", XyItemEach = "A100150027FFFF0000950175100930810209318102C0";
+    const string XyOneItem = "A10009300931150027FFFF0000950275108102C0", XyItemEach = "A100150027FFFF00009501751009308102093181029502C0";
 
     /// <summary>Which axis the library takes for which part of a pad, and
     /// where in the report it is.</summary>
