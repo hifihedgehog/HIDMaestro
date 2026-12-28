@@ -47,7 +47,7 @@ body:
     attributes:
       label: HIDMaestro version
       description: The release, or the commit if you built it yourself.
-      placeholder: "v2.4.4"
+      placeholder: "v2.4.5"
     validations:
       required: true
 

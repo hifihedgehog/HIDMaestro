@@ -21,7 +21,7 @@ Class       = XnaComposite
 ClassGuid   = {D61CA365-5AF4-4486-998B-9DB4734C6CA3}
 Provider    = %ProviderName%
 CatalogFile = hidmaestro_xusb.cat
-DriverVer   = 12/27/2026,2.4.4.0
+DriverVer   = 12/28/2026,2.4.5.0
 PnpLockdown = 1
 
 ; For a Windows that does not know the class yet, as xusb22.inf has it.
