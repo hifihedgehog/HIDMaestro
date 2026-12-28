@@ -22,6 +22,11 @@
 //      pre-install entry point, and availability is informational.
 //   6. The host controller answers exactly one of the request layouts the
 //      client knows, and it is the one its installed driver speaks.
+//   7. The move off an older host controller, with stand-ins for Windows'
+//      part (Program.Move.cs): the order of its checks, when it leaves the
+//      older driver alone, what counts as done, its time limit, the clock a
+//      device's arrival is compared with, the driver's saved devices, and
+//      the programs that hold a device open.
 //
 // The install itself, from an absent state, is covered by S73's run in
 // Windows Sandbox (usbip_install_check).
@@ -42,7 +47,7 @@ using System.Security.Cryptography;
 using HIDMaestro;
 using HIDMaestro.Internal.Usbip;
 
-internal static class Program
+internal static partial class Program
 {
     static int s_total, s_failures;
 
@@ -62,6 +67,7 @@ internal static class Program
 
     static int Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--hold") return Hold(args[1]);
         bool offline = args.Contains("--offline");
         Console.WriteLine("=== Bundled USB transport (issue #39) ===");
         var asm = typeof(HMProfile).Assembly;
@@ -300,6 +306,8 @@ internal static class Program
             Check("one that answers no known layout stays", Of(other, null) == null);
             Check("the newest layout is the pinned release's", VhciClient.Layouts[0].Name == UsbipDriverInstaller.Version, VhciClient.Layouts[0].Name);
         }
+
+        MoveChecks();
 
         // The request layout changed in 0.9.8.0 and again in 0.9.8.1, and
         // the client asks the driver which one it speaks. The answer has
