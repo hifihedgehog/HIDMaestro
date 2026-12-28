@@ -743,6 +743,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
             _wideView = SharedMemoryIO.WideView(index);
             _outputView = SharedMemoryIO.EnsureOutputMapping(index);
             SharedMemoryIO.MarkOutputStart(index);
+            if (_pidCandidate != null) SharedMemoryIO.PreparePidState(index, profile.GetDescriptorBytes());
             _outputEvent = SharedMemoryIO.EnsureOutputEvent(index);
             _inputWaitEvent = SharedMemoryIO.OpenInputEventForWait(index);
 
@@ -1537,8 +1538,9 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                 // The transfer's own length is the whole report's.
                 var packet = _unnumberedOutputs && payload.Length > 1 ? payload[1..] : payload;
                 byte rid = packet.Length > 0 ? packet[0] : (byte)0;
-                PublishOutput(SourceHidOutput, rid,
-                    packet.Length > 0 ? packet[1..] : ReadOnlySpan<byte>.Empty);
+                var data = packet.Length > 0 ? packet[1..] : ReadOnlySpan<byte>.Empty;
+                if (_pidCandidate != null) PidOnSetReport(0x02, rid, data);
+                PublishOutput(SourceHidOutput, rid, data);
             }
             SendRetSubmit(cmd.Seqnum, 0, payload.Length, null);
             return;

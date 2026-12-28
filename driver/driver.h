@@ -790,7 +790,9 @@ typedef struct _HIDMAESTRO_SHARED_OUTPUT {
  * mapping because HIDMaestro is UMDF2 (driver runs in user-mode WUDFHost).
  *
  * PidEnabled gate: zero-initialized when the SDK creates the section.
- * First call to HMController.PublishPidPool flips it to 1, atomic with
+ * The first Pool flips it to 1, the one the SDK publishes for a descriptor
+ * that declares a Pool or Block Load report (SharedMemoryIO.PreparePidState)
+ * or HMController.PublishPidPool's, atomic with
  * the Pool fields write under the same seqlock cycle. Driver checks
  * PidEnabled before reading any other field: when 0, returns
  * STATUS_NO_SUCH_DEVICE for Pool (matches vJoy's "FFB not enabled"
@@ -801,7 +803,7 @@ typedef struct _HIDMAESTRO_SHARED_OUTPUT {
 #pragma pack(push, 1)
 typedef struct _HIDMAESTRO_SHARED_PID_STATE {
     volatile ULONG  SeqNo;           /* Incremented each write: seqlock */
-    UCHAR           PidEnabled;      /* 0 until first PublishPidPool */
+    UCHAR           PidEnabled;      /* 0 until the first Pool */
     UCHAR           _pad0[3];
 
     /* Block Load Report (Report ID 0x12, per HID PID 1.0 §5.5) */
@@ -820,12 +822,11 @@ typedef struct _HIDMAESTRO_SHARED_PID_STATE {
     UCHAR           _pad1[2];
 
     /* v1.1.37: driver-side EBI free-list. Bit N (0..31) set ⇒ EBI N+1
-     * is allocated. Driver atomically allocates next free EBI on
+     * is allocated, and EbiAllocBitmapHigh below goes on with 33 to 40.
+     * Driver atomically allocates next free EBI on
      * SetFeature(0x11 Create New Effect) inside the IOCTL handler so
      * dinput8's follow-up GetFeature(0x12) reads consistent state.
-     * Mirrors vJoy's `Ffb_GetNextFreeEffect`. The 32-bit width caps
-     * us at 32 simultaneous effects, well above any consumer-pool
-     * value we'd realistically advertise via Pool_MaxSimultaneousEffects.
+     * Mirrors vJoy's `Ffb_GetNextFreeEffect`.
      *
      * Update protocol: driver uses InterlockedOr/And to flip bits;
      * the field is OUTSIDE the seqlock'd block intentionally so EBI
@@ -861,9 +862,33 @@ typedef struct _HIDMAESTRO_SHARED_PID_STATE {
     UCHAR CreateNewEffectReportId;
     UCHAR BlockFreeReportId;
     UCHAR DeviceControlReportId;
-    UCHAR _pad2[2];
+
+    /* 2.4.5: the highest effect number the descriptor's Block Load report
+     * can carry, written by the SDK with the IDs above. Zero when the
+     * descriptor declares no Block Load, and from a program before 2.4.5.
+     * The driver keeps one number of that range for the answer to a full
+     * pool (AllocateEbiInBlockLoad). */
+    UCHAR BlockLoadIndexMax;
+    UCHAR _pad2;
+
+    /* 2.4.5: bits 0 to 7 are EBI 33 to 40. The section has been 40 bytes
+     * long and zeroed by the SDK since v1.3.7, so a program before 2.4.5
+     * leaves zeros here. */
+    volatile ULONG  EbiAllocBitmapHigh;
 } HIDMAESTRO_SHARED_PID_STATE, *PHIDMAESTRO_SHARED_PID_STATE;
 #pragma pack(pop)
+C_ASSERT(FIELD_OFFSET(HIDMAESTRO_SHARED_PID_STATE, BlockLoadIndexMax) == 34);
+C_ASSERT(FIELD_OFFSET(HIDMAESTRO_SHARED_PID_STATE, EbiAllocBitmapHigh) == 36);
+C_ASSERT(sizeof(HIDMAESTRO_SHARED_PID_STATE) == 40);
+
+/* The most effects a game holds at once on any device: the effect numbers
+ * the PID reports of HidDescriptorBuilder.AddPidFfbBlock declare, 1 to 40. */
+#define HIDMAESTRO_PID_MAX_EFFECTS 40
+
+/* State_Flags bits (PidStateFlags): what runs, Device Paused and Effect
+ * Playing, and Actuators Enabled. */
+#define HIDMAESTRO_PID_STATE_RUN     0x21
+#define HIDMAESTRO_PID_STATE_ENABLED 0x02
 
 /* Default PID Report IDs per the canonical HID PID 1.0 descriptor.
  * Profiles may use different IDs; the driver falls back to STATUS_NOT_SUPPORTED

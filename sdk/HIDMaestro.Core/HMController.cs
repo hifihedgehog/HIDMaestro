@@ -615,10 +615,11 @@ public sealed partial class HMController : IDisposable
     /// counted.</summary>
     public Action<long>? OnSubmitLatencyMicros { get; set; }
 
-    // PID FFB state section. Lazy: created on the first PublishPid* call so
-    // a non-FFB consumer never allocates the section. Once created, the
+    // PID FFB state section. The create makes it for a descriptor that
+    // declares PID Block Load or PID Pool (SharedMemoryIO.PreparePidState),
+    // and the first PublishPid* call for any other. The
     // driver's IOCTL_UMDF_HID_GET_FEATURE handler reads from it on every
-    // HidD_GetFeature for the canonical PID Report IDs (0x12, 0x13, 0x14).
+    // HidD_GetFeature for the PID Report IDs (canonically 0x12, 0x13, 0x14).
     private IntPtr _pidStateView;
     private uint _pidStateSeqNo;
     private readonly object _pidStateLock = new();
@@ -634,50 +635,42 @@ public sealed partial class HMController : IDisposable
     {
         if (_pidStateView == IntPtr.Zero)
         {
-            _pidStateView = SharedMemoryIO.EnsurePidStateMapping(Index);
-            // v1.3.7: write the profile descriptor's PID Report ID
-            // layout to shared state immediately after section creation,
-            // before any IOCTL handler reads. Builder-emitted descriptors
+            // v1.3.7: the section carries the profile descriptor's PID
+            // Report ID layout, before any IOCTL handler reads. Builder-emitted descriptors
             // (every existing profile that uses HidDescriptorBuilder.
-            // AddPidFfbBlock) come back with canonical IDs and the driver's
-            // `if (sec->XxxReportId)` guards skip the override; vendor-PID
+            // AddPidFfbBlock) come back with canonical IDs; vendor-PID
             // descriptors (Microsoft SideWinder Force Feedback 2 with
-            // Pool=0x03, BlockLoad=0x02, Set Effect=0x01) return non-zero
-            // overrides and the driver dispatches IOCTLs to the right RIDs.
+            // Pool=0x03, BlockLoad=0x02, Set Effect=0x01) return their own
+            // and the driver dispatches IOCTLs to the right RIDs.
             // See PidReportIdExtractor for the LC-usage match table.
-            var rids = PidReportIdExtractor.Extract(Presented.Inner.GetDescriptorBytes());
-            SharedMemoryIO.WritePidReportIds(_pidStateView,
-                rids.PoolReportId, rids.StateReportId, rids.BlockLoadReportId,
-                rids.CreateNewEffectReportId, rids.BlockFreeReportId, rids.DeviceControlReportId);
+            _pidStateView = SharedMemoryIO.EnsurePidStateMapping(Index, Presented.Inner.GetDescriptorBytes());
         }
         return _pidStateView;
     }
 
-    /// <summary>Publish the current PID Pool Report state (HID PID 1.0 §5.7).
-    /// First call enables FFB on this controller: until called at least once,
-    /// HidD_GetFeature on the Pool Report ID returns STATUS_NO_SUCH_DEVICE
-    /// (matching vJoy's "FFB not enabled" convention), so DInput cleanly
-    /// concludes "device exists but no FFB" rather than retrying.
-    /// Subsequent calls update the pool state.
+    /// <summary>Replace the PID Pool Report (HID PID 1.0 §5.7): how many
+    /// effects a game can hold at once, and how much RAM it sees for them.
     ///
-    /// <para><b>Descriptor requirements:</b> the controller's HID descriptor
-    /// must declare the PID FFB report block. Use
-    /// <see cref="HidDescriptorBuilder.AddPidFfbBlock"/>: that method emits
-    /// the canonical "minimum viable" block (Set Effect 0x11, Set Constant
-    /// Force 0x15, Effect Operation 0x1A, Device Control 0x1C, etc., plus
-    /// the single Feature report Create New Effect 0x11). Do NOT add
-    /// additional Feature reports (0x12 Block Load, 0x13 PID Pool, 0x14
-    /// PID State) inside the same Application Collection: the four-feature
-    /// variant from vJoy's reference descriptor causes pid.dll to AV inside
-    /// PID_EffectOperation+0x52 the first time the consumer calls
-    /// CreateEffect (DirectX 8-era pid.dll FFB enumeration bug, not
-    /// OS-build-gated; verified empirically on Windows 11 26100: issue #16).
-    /// Pool, Block Load, and PID State are served by the driver from a
-    /// separate shared-section path that doesn't touch pid.dll's preparsed-data
-    /// parser: that's what <see cref="PublishPidPool"/>, <see cref="PublishPidBlockLoad"/>,
-    /// and <see cref="PublishPidState"/> publish to.</para></summary>
-    /// <param name="ramPoolSize">Total RAM pool size in bytes.</param>
-    /// <param name="simultaneousEffectsMax">Max effects the device can play simultaneously.</param>
+    /// <para>A controller whose descriptor has
+    /// <see cref="HidDescriptorBuilder.AddPidFfbBlock"/>'s block, or declares
+    /// a PID Pool or PID Block Load report of its own, has a pool from the
+    /// moment it exists: 40 effects, or as many as its Block Load report can
+    /// number. Call this for a device that holds fewer. With any other
+    /// descriptor <c>HidD_GetFeature</c> on the Pool Report fails until the
+    /// first call.</para>
+    ///
+    /// <para>The driver numbers the effects from 1. It takes a number back at
+    /// Block Free, and every number at Device Control's Device Reset, and
+    /// gives it to the game's next effect. The number is the first byte of
+    /// each effect report <c>OutputReceived</c> delivers. Drop an effect at
+    /// its Block Free and all of them at Device Reset, and start a new one at
+    /// the first report with a number you hold no effect for.</para></summary>
+    /// <param name="ramPoolSize">Total RAM pool size in bytes. The report
+    /// carries 32767 for anything larger, the most a game reads from
+    /// it.</param>
+    /// <param name="simultaneousEffectsMax">Max effects the device can play
+    /// simultaneously, up to 40. 0 leaves it at 40. Past it the game's
+    /// CreateEffect returns DIERR_DEVICEFULL.</param>
     /// <param name="deviceManagedPool">True if the device manages effect block allocation.</param>
     /// <param name="sharedParameterBlocks">True if effect parameter blocks can be shared.</param>
     public void PublishPidPool(ushort ramPoolSize, byte simultaneousEffectsMax,
@@ -699,18 +692,14 @@ public sealed partial class HMController : IDisposable
         }
     }
 
-    /// <summary>v1.1.37: Read the Block Load Report state the driver
-    /// populated synchronously inside its SetFeature(0x11 Create New Effect)
-    /// IOCTL handler. The driver picks the EBI from a free-list bitmap and
-    /// updates BL fields atomically before completing the IOCTL, so by the
-    /// time this consumer's <c>OutputReceived</c> handler runs for the
-    /// SetFeature notification, on a thread the driver's signal wakes,
-    /// the BL state is already canonical. Read it here and wire the EBI
-    /// to your effect-tracking dictionary.
+    /// <summary>The Block Load Report as it stands: the number the driver
+    /// gave the most recent Create New Effect, how that went, and the RAM
+    /// left. The driver fills it before the game's call returns, so a game
+    /// can have made its next effect by the time <c>OutputReceived</c>
+    /// delivers this one. Take an effect's number from the first byte of its
+    /// own reports, which name it, and this for a look at the pool.
     ///
-    /// Returns a default-zero <see cref="HMPidBlockLoad"/> if the consumer
-    /// hasn't called <see cref="PublishPidPool"/> yet (FFB not enabled
-    /// the shared section doesn't exist).</summary>
+    /// All zero until a game makes the first effect.</summary>
     public HMPidBlockLoad GetCurrentPidBlockLoad()
     {
         ThrowIfDisposed();
@@ -726,26 +715,12 @@ public sealed partial class HMController : IDisposable
     }
 
     /// <summary>Legacy / override: manually publish the Block Load
-    /// Report state. <b>v1.1.37 made this optional.</b> The driver now
-    /// allocates EBIs and writes BL fields synchronously inside its
-    /// SetFeature(0x11) IOCTL handler (mirroring vJoy's
-    /// <c>Ffb_GetNextFreeEffect</c>), so the canonical pattern is for the
-    /// consumer to <i>read</i> the assigned EBI via
-    /// <see cref="GetCurrentPidBlockLoad"/> rather than write its own.
-    ///
-    /// Calling this method overwrites the driver's allocation. Useful only
-    /// if the consumer has a reason to mint EBIs itself (specific
-    /// reservation policy, mapping back to physical-side handles). Single
-    /// slot: most recent publish overwrites.
-    ///
-    /// <para><b>Note on threading:</b> <c>OutputReceived</c> is delivered on
-    /// a reader thread of the SDK that the driver signals after each
-    /// packet. It is <i>not</i> synchronous with the kernel SetFeature
-    /// IOCTL. The pre-1.1.37 doc here was wrong
-    /// to suggest otherwise: calling Publish from the handler runs after
-    /// dinput8 has already issued its follow-up GetFeature(BlockLoad), so
-    /// the publish lands too late to influence that read. The driver-side
-    /// allocation in v1.1.37 is what makes the handshake work.</para></summary>
+    /// Report state. The driver numbers effects and fills this report itself
+    /// at each Create New Effect, before the game's call returns, and a
+    /// program has no need to. Calling this overwrites the report until the
+    /// next Create New Effect. The game has read its number by the time
+    /// <c>OutputReceived</c> delivers the Create New Effect report, so a call
+    /// from that handler does not change it.</summary>
     public void PublishPidBlockLoad(byte effectBlockIndex, PidLoadStatus loadStatus,
                                     ushort ramPoolAvailable)
     {
@@ -764,7 +739,10 @@ public sealed partial class HMController : IDisposable
     /// <summary>Publish the current PID State Report (HID PID 1.0 §5.8).
     /// Reflects current device state for the most-recently-referenced
     /// effect. Update whenever Effect Operation Start/Stop, Device Reset,
-    /// Device Pause, or Actuators Enable/Disable changes the state. A game
+    /// Device Pause, or Actuators Enable/Disable changes the state. Until
+    /// the first call the report says power on and actuators enabled. A
+    /// Device Reset ends a pause and enables the actuators, and leaves the
+    /// power and the two switches as published. A program
     /// reads it with <c>HidD_GetFeature</c>, or with
     /// <c>HidD_GetInputReport</c> in the descriptor's own layout where the
     /// descriptor declares it as an input report, as the SideWinder Force

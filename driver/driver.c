@@ -474,12 +474,13 @@ ExtendedFrameDeclared(_In_ PDEVICE_CONTEXT ctx, _In_reads_(size) const UCHAR *fr
  * report IDs into the PID state section, from PidReportIdExtractor over
  * this same descriptor: the report ID of a main item inside a Logical
  * Collection whose usage is Set Effect, Create New Effect, Block Free,
- * Device Control, Pool, Block Load or State (0x21, 0x88, 0x90, 0x96, 0x7F,
+ * Device Control, Pool, Block Load or State (0x21, 0xAB, 0x90, 0x96, 0x7F,
  * 0x89, 0x92), the innermost one that is, or else the canonical ID. Taken
  * here loosely enough to hold every SDK's reading: any page (b4d29d9's
  * extractor reads no page, this one's reads page 0x0F only), any enclosing
- * Logical Collection, and the report ID both with Push and Pop and without
- * (b4d29d9's ignores them). A descriptor that does not name the PID usage
+ * Logical Collection, the report ID both with Push and Pop and without
+ * (b4d29d9's ignores them), and usage 0x88 for Create New Effect, where
+ * the extractor looked for it through v2.4.4. A descriptor that does not name the PID usage
  * page, in a Usage Page item or a four-byte usage, has no PID report, and
  * its reports on the canonical IDs are its own: the DualShock 4 declares
  * feature reports 0x11 to 0x14, and through v2.4.2 a GET_FEATURE of 0x11
@@ -528,7 +529,7 @@ BuildPidCandidates(_In_ PDEVICE_CONTEXT ctx)
                 for (int k = depth - 1; k >= 0; k--) {
                     UCHAR u = coll[k].usage;
                     if (coll[k].type != 0x02) continue;
-                    if (u == 0x21 || u == 0x88 || u == 0x90 || u == 0x96 || u == 0x7F || u == 0x89 || u == 0x92) {
+                    if (u == 0x21 || u == 0xAB || u == 0x88 || u == 0x90 || u == 0x96 || u == 0x7F || u == 0x89 || u == 0x92) {
                         if (ridScoped) ctx->PidCandidate[ridScoped] = TRUE;
                         if (ridFlat) ctx->PidCandidate[ridFlat] = TRUE;
                         break;
@@ -1861,9 +1862,10 @@ EnsureOutputMapping(_In_ PDEVICE_CONTEXT ctx)
     return TRUE;
 }
 
-/* Lazy-open of the PID FFB state section. Returns FALSE if the SDK
- * consumer hasn't created Global\HIDMaestroPidState<N> yet (e.g.
- * non-FFB consumer that never calls HMController.PublishPid*). The
+/* Lazy-open of the PID FFB state section. Returns FALSE while the SDK has
+ * not made Global\HIDMaestroPidState<N>: the descriptor declares neither a
+ * PID Pool nor a Block Load report (SharedMemoryIO.PreparePidState), and the
+ * program has called no HMController.PublishPid*. The
  * GetFeature handler treats FALSE as "FFB not available" and returns
  * STATUS_NO_SUCH_DEVICE for the Pool report, matching vJoy's
  * convention for FFB-disabled devices. */
@@ -1900,11 +1902,11 @@ EnsurePidStateMapping(_In_ PDEVICE_CONTEXT ctx)
     return TRUE;
 }
 
-/* Seqlocked snapshot of the PID state section. Returns FALSE if the
- * mapping is not open or the snapshot couldn't stabilize across the
- * read window (extremely rare; only happens if the SDK is publishing
- * concurrently across multiple PublishPid* calls in flight on
- * different threads, which the API doesn't sanction). */
+/* Snapshot of the PID state section, FALSE while there is none. A copy that
+ * a writer disturbed is taken again, for 20 ms at most, since a program's
+ * thread can lose the processor in the middle of its write. The last copy
+ * counts then: every field in it is whole, and an answer that fails costs
+ * the game its effect. Through v2.4.4 the read gave up after four tries. */
 static BOOLEAN
 ReadPidState(_In_ PDEVICE_CONTEXT ctx, _Out_ HIDMAESTRO_SHARED_PID_STATE *out)
 {
@@ -1913,13 +1915,9 @@ ReadPidState(_In_ PDEVICE_CONTEXT ctx, _Out_ HIDMAESTRO_SHARED_PID_STATE *out)
 
     volatile HIDMAESTRO_SHARED_PID_STATE *src =
         (volatile HIDMAESTRO_SHARED_PID_STATE *)ctx->PidStateMemPtr;
-    ULONG seq1, seq2;
-    int retries = 4;
-    do {
-        seq1 = src->SeqNo;
-        if (seq1 & 1) { /* publisher mid-write; brief retry */
-            seq1 = src->SeqNo;
-        }
+    ULONGLONG until = 0;
+    for (ULONG tries = 0; ; tries++) {
+        ULONG seq = src->SeqNo;
         MemoryBarrier();
         out->PidEnabled                     = src->PidEnabled;
         out->BL_EffectBlockIndex            = src->BL_EffectBlockIndex;
@@ -1931,11 +1929,44 @@ ReadPidState(_In_ PDEVICE_CONTEXT ctx, _Out_ HIDMAESTRO_SHARED_PID_STATE *out)
         out->State_EffectBlockIndex         = src->State_EffectBlockIndex;
         out->State_Flags                    = src->State_Flags;
         MemoryBarrier();
-        seq2 = src->SeqNo;
-        if (seq1 == seq2 && !(seq1 & 1)) break;
-    } while (--retries > 0);
+        if ((seq & 1) == 0 && src->SeqNo == seq) return TRUE;
+        if (tries < 64) { YieldProcessor(); continue; }
+        ULONGLONG now = GetTickCount64();
+        if (until == 0) until = now + 20;
+        else if (now >= until) return TRUE;
+        SwitchToThread();
+    }
+}
 
-    return retries > 0;
+/* The start and the end of a write to the PID state section, as the SDK
+ * does both (SharedMemoryIO.PidStateBeginWrite, PidStateEndWrite), whose
+ * PublishPid* calls write the same section from the program's process. The
+ * start is an odd number past the section's own, after a short wait for a
+ * write in progress. The end is the even number after the start, or after
+ * whatever the other writer left there meanwhile. Through v2.4.4 the driver
+ * added one to the number at both ends, and a write that met one of the
+ * program's left an odd number behind. */
+static ULONG
+PidStateBeginWrite(_In_ volatile HIDMAESTRO_SHARED_PID_STATE *pid)
+{
+    volatile LONG *word = (volatile LONG *)&pid->SeqNo;
+    for (int spin = 0; spin < 1024 && (*word & 1) != 0; spin++) YieldProcessor();
+    for (;;) {
+        ULONG seen = (ULONG)*word;
+        ULONG start = (seen + 1) | 1;
+        if ((ULONG)InterlockedCompareExchange(word, (LONG)start, (LONG)seen) == seen) return start;
+    }
+}
+
+static VOID
+PidStateEndWrite(_In_ volatile HIDMAESTRO_SHARED_PID_STATE *pid, _In_ ULONG start)
+{
+    volatile LONG *word = (volatile LONG *)&pid->SeqNo;
+    for (;;) {
+        ULONG seen = (ULONG)*word;
+        ULONG end = seen == start ? start + 1 : (seen | 1) + 1;
+        if ((ULONG)InterlockedCompareExchange(word, (LONG)end, (LONG)seen) == seen) return;
+    }
 }
 
 /* The PID State input report as the descriptor lays it out, at its declared
@@ -1960,10 +1991,36 @@ ComposePidState(_In_ PDEVICE_CONTEXT ctx, _Out_writes_bytes_(HIDMAESTRO_MAX_REPO
     return size;
 }
 
+/* How many effects this device holds at once: the number the program
+ * published, 40 at most, and one less than the highest number the
+ * descriptor's Block Load report carries. */
+static ULONG
+PidEffectCap(_In_ volatile HIDMAESTRO_SHARED_PID_STATE *pid)
+{
+    ULONG cap = pid->Pool_MaxSimultaneousEffects, last = pid->BlockLoadIndexMax;
+    if (cap == 0 || cap > HIDMAESTRO_PID_MAX_EFFECTS) cap = HIDMAESTRO_PID_MAX_EFFECTS;
+    if (last >= 2 && cap >= last) cap = last - 1;
+    return cap;
+}
+
+/* The bitmap word that holds an effect number from 1 to 40, and its bit. */
+static volatile LONG *
+PidEffectBit(_In_ volatile HIDMAESTRO_SHARED_PID_STATE *pid, _In_ ULONG ebi, _Out_ LONG *bit)
+{
+    *bit = (LONG)(1UL << ((ebi - 1) & 31));
+    return ebi <= 32 ? (volatile LONG *)&pid->EbiAllocBitmap
+                     : (volatile LONG *)&pid->EbiAllocBitmapHigh;
+}
+
 /* Driver-side EBI allocator. Picks the next free EBI from the
  * shared section's bitmap, updates BL_* fields atomically (with seqlock),
  * and increments the allocated count. Pool full → BL_LoadStatus = Full
- * (PID 1.0 §5.5 enum value 2), no bit set.
+ * (PID 1.0 §5.5 enum value 2), no bit set, and the number past the last one
+ * the device hands out. DirectInput releases the number of an effect that
+ * did not load (pid.dll, PID_DownloadEffect), and it uses the number to
+ * find the effect in its own table, which has no entry for zero. A number
+ * the device never hands out has a free entry there, so nothing is stopped
+ * and nothing is freed, and the game reads DIERR_DEVICEFULL.
  *
  * Called synchronously from the IOCTL_UMDF_HID_SET_FEATURE handler when
  * dinput8 issues SetFeature(0x11 Create New Effect). The follow-up
@@ -1978,24 +2035,20 @@ AllocateEbiInBlockLoad(_In_ PDEVICE_CONTEXT ctx)
         (volatile HIDMAESTRO_SHARED_PID_STATE *)ctx->PidStateMemPtr;
     if (pid == NULL) return;
 
-    /* Cap effect count by Pool_MaxSimultaneousEffects (consumer-published).
-     * 0 means consumer hasn't published a Pool yet, in which case we use
-     * the bitmap width (32) as an upper bound. */
-    UCHAR cap = pid->Pool_MaxSimultaneousEffects;
-    if (cap == 0 || cap > 32) cap = 32;
+    ULONG cap = PidEffectCap(pid);
 
     /* Find first clear bit in the lowest `cap` positions. Atomic OR ensures
      * concurrent allocations from another thread don't double-issue. */
-    UCHAR allocatedEbi = 0;
+    UCHAR allocatedEbi = (UCHAR)(cap + 1);
     UCHAR loadStatus = 2; /* Full (PID 1.0 §5.5) */
     ULONG remainingPool = 0;
 
-    for (UCHAR ebi = 1; ebi <= cap; ebi++) {
-        ULONG bit = 1UL << (ebi - 1);
-        ULONG prev = (ULONG)InterlockedOr((volatile LONG *)&pid->EbiAllocBitmap, (LONG)bit);
-        if ((prev & bit) == 0) {
+    for (ULONG ebi = 1; ebi <= cap; ebi++) {
+        LONG bit;
+        volatile LONG *word = PidEffectBit(pid, ebi, &bit);
+        if ((InterlockedOr(word, bit) & bit) == 0) {
             /* We just transitioned this bit from 0 to 1: we own EBI. */
-            allocatedEbi = ebi;
+            allocatedEbi = (UCHAR)ebi;
             loadStatus = 1; /* Success */
             InterlockedIncrement((volatile LONG *)&pid->EbiAllocatedCount);
             break;
@@ -2011,29 +2064,27 @@ AllocateEbiInBlockLoad(_In_ PDEVICE_CONTEXT ctx)
      * which gives dinput8 a monotonic shrinkage as effects are created. */
     USHORT poolSize = pid->Pool_RAMPoolSize;
     ULONG allocCount = (ULONG)pid->EbiAllocatedCount;
-    if (cap > 0 && allocCount <= cap) {
+    if (allocCount <= cap) {
         remainingPool = ((ULONG)poolSize / cap) * (cap - allocCount);
     }
 
-    /* Seqlock-write the BL_* fields. Odd SeqNo signals "writer in progress"
-     * to the reader (ReadPidState retries). */
-    ULONG seq = pid->SeqNo + 1; /* odd */
-    pid->SeqNo = seq;
-    MemoryBarrier();
+    ULONG seq = PidStateBeginWrite(pid);
     pid->BL_EffectBlockIndex   = allocatedEbi;
     pid->BL_LoadStatus         = loadStatus;
     pid->BL_RAMPoolAvailable   = (USHORT)remainingPool;
-    MemoryBarrier();
-    pid->SeqNo = seq + 1; /* even */
+    PidStateEndWrite(pid, seq);
 }
 
 /* v1.1.38: PID Device Reset (CTRL_DEVRST=4). Mirrors vJoy's
  * `Ffb_ResetPIDData` (vJoy-Brunner/driver/sys/hid.c:2627). Clears all
- * EBI allocations and resets the Block Load and State fields to safe
- * initial values. Pool fields are NOT reset: those are consumer-
- * published static config. dinput8's
+ * EBI allocations and resets the Block Load field to its initial values.
+ * The State names no effect, and the device is neither paused nor playing,
+ * with its actuators enabled (PID 1.0, Device Reset, as OpenFFBoard's
+ * HidFFB::reset_ffb does it). Power, safety switch and override switch are
+ * the program's to say and stay. Pool fields are NOT reset: those are
+ * consumer-published static config. dinput8's
  * IDirectInputDevice8::SendForceFeedbackCommand(DISFFC_RESET) arrives as
- * IOCTL_UMDF_HID_SET_OUTPUT_REPORT with Report ID 0x1C, Control byte 4. */
+ * IOCTL_HID_WRITE_REPORT with Report ID 0x1C, Control byte 4. */
 static VOID
 ResetPidState(_In_ PDEVICE_CONTEXT ctx)
 {
@@ -2043,19 +2094,16 @@ ResetPidState(_In_ PDEVICE_CONTEXT ctx)
 
     /* Clear bitmap atomically. */
     InterlockedExchange((volatile LONG *)&pid->EbiAllocBitmap, 0);
+    InterlockedExchange((volatile LONG *)&pid->EbiAllocBitmapHigh, 0);
     InterlockedExchange((volatile LONG *)&pid->EbiAllocatedCount, 0);
 
-    /* Seqlock-write the Block Load and State fields. */
-    ULONG seq = pid->SeqNo + 1;
-    pid->SeqNo = seq;
-    MemoryBarrier();
+    ULONG seq = PidStateBeginWrite(pid);
     pid->BL_EffectBlockIndex   = 0;
     pid->BL_LoadStatus         = 0;
     pid->BL_RAMPoolAvailable   = pid->Pool_RAMPoolSize;
     pid->State_EffectBlockIndex = 0;
-    pid->State_Flags           = 0;
-    MemoryBarrier();
-    pid->SeqNo = seq + 1;
+    pid->State_Flags           = (UCHAR)((pid->State_Flags & ~HIDMAESTRO_PID_STATE_RUN) | HIDMAESTRO_PID_STATE_ENABLED);
+    PidStateEndWrite(pid, seq);
 }
 
 /* Driver-side EBI free. Atomically clears the bit. No-op if the bit is
@@ -2064,17 +2112,64 @@ ResetPidState(_In_ PDEVICE_CONTEXT ctx)
 static VOID
 FreeEbi(_In_ PDEVICE_CONTEXT ctx, _In_ UCHAR ebi)
 {
-    if (ebi < 1 || ebi > 32) return;
+    if (ebi < 1 || ebi > HIDMAESTRO_PID_MAX_EFFECTS) return;
 
     volatile HIDMAESTRO_SHARED_PID_STATE *pid =
         (volatile HIDMAESTRO_SHARED_PID_STATE *)ctx->PidStateMemPtr;
     if (pid == NULL) return;
 
-    ULONG bit = 1UL << (ebi - 1);
-    ULONG prev = (ULONG)InterlockedAnd((volatile LONG *)&pid->EbiAllocBitmap, (LONG)~bit);
-    if ((prev & bit) != 0) {
+    LONG bit;
+    volatile LONG *word = PidEffectBit(pid, ebi, &bit);
+    if ((InterlockedAnd(word, ~bit) & bit) != 0) {
         InterlockedDecrement((volatile LONG *)&pid->EbiAllocatedCount);
     }
+}
+
+/* The PID reports the driver acts on before it publishes them. Create New
+ * Effect, a feature report, takes an effect number (Create). Block Free
+ * gives one back, and Device Control with Control 4 (DISFFC_RESET) gives all
+ * of them back.
+ *
+ * A host sends the last two in any of three ways: DirectInput's pid.dll with
+ * WriteFile (PID_SendReportBl, IOCTL_HID_WRITE_REPORT), other programs with
+ * HidD_SetOutputReport, and with HidD_SetFeature where the descriptor
+ * declares them as feature reports too. On the output path Create New
+ * Effect's ID is Set Effect, which names an effect that has its number
+ * already, so it takes none there.
+ *
+ * v1.3.7: Report IDs are profile-specific. SDK writes the
+ * descriptor-derived overrides into the shared section so
+ * non-canonical PID layouts (Microsoft SideWinder uses
+ * Set Effect=0x01, Block Free=0x0B, Device Control=0x0C)
+ * route through the same handlers as the canonical
+ * 0x11/0x1B/0x1C builder-emitted layouts. We MUST open the
+ * shared section BEFORE reading the RID overrides: on
+ * first IOCTL the section is unmapped and an unconditional
+ * read would fall back to canonical IDs and miss
+ * non-canonical RIDs entirely. EnsurePidStateMapping is
+ * idempotent and ~free after the first successful map.
+ * v2.0.0: only an ID a PID report can arrive on opens it
+ * (BuildPidCandidates). Any other matches no ID below. */
+static VOID
+ActOnPidReport(_In_ PDEVICE_CONTEXT ctx, _In_ BOOLEAN Create, _In_ UCHAR reportId,
+               _In_reads_bytes_(payloadLen) const UCHAR *payload, _In_ ULONG payloadLen)
+{
+    if (!ctx->PidCandidate[reportId] || !EnsurePidStateMapping(ctx)) return;
+    volatile HIDMAESTRO_SHARED_PID_STATE *sec =
+        (volatile HIDMAESTRO_SHARED_PID_STATE *)ctx->PidStateMemPtr;
+    UCHAR createNewEffectRid = sec->CreateNewEffectReportId;
+    UCHAR blockFreeRid       = sec->BlockFreeReportId;
+    UCHAR deviceControlRid   = sec->DeviceControlReportId;
+    if (createNewEffectRid == 0) createNewEffectRid = HIDMAESTRO_PID_CREATE_NEW_EFFECT_REPORT_ID;
+    if (blockFreeRid == 0)       blockFreeRid       = HIDMAESTRO_PID_BLOCK_FREE_REPORT_ID;
+    if (deviceControlRid == 0)   deviceControlRid   = HIDMAESTRO_PID_DEVICE_CONTROL_REPORT_ID;
+
+    if (Create && reportId == createNewEffectRid)
+        AllocateEbiInBlockLoad(ctx);
+    else if (reportId == blockFreeRid && payloadLen >= 1)
+        FreeEbi(ctx, payload[0]);
+    else if (reportId == deviceControlRid && payloadLen >= 1 && payload[0] == 4 /* CTRL_DEVRST */)
+        ResetPidState(ctx);
 }
 
 /* Publish a captured output report to the shared section.
@@ -3613,6 +3708,7 @@ EvtIoDeviceControl(
          * control, etc). The first byte is the HID Report ID (0 if the
          * descriptor uses no IDs). Forward to the output shared section so
          * the consumer (PadForge) can deliver it to real hardware.
+         * DirectInput sends its force feedback reports here as well.
          */
         PVOID  wrBuf;
         size_t wrSize;
@@ -3625,6 +3721,7 @@ EvtIoDeviceControl(
             const UCHAR *payload = (wrSize > 0) ? p + 1 : p;
             ULONG payloadLen = (ULONG)((wrSize > 0) ? wrSize - 1 : 0);
 
+            ActOnPidReport(ctx, FALSE, reportId, payload, payloadLen);
             PublishOutput(ctx, HIDMAESTRO_OUTPUT_SOURCE_HID_OUTPUT,
                           reportId, payload, payloadLen);
         }
@@ -3639,7 +3736,7 @@ EvtIoDeviceControl(
          * Forward to the output shared section tagged as a feature report so
          * the consumer can distinguish from regular output reports.
          *
-         * v1.1.37: PID FFB Create New Effect (0x11) and Block Free (0x1F)
+         * v1.1.37: PID FFB Create New Effect (0x11) and Block Free (0x1B)
          * are handled SYNCHRONOUSLY inside this IOCTL handler, before
          * forwarding to the consumer. Mirrors vJoy's `Ffb_ProcessPacket`
          * for `HID_ID_NEWEFREP+0x10`: kernel/driver allocates the EBI in
@@ -3662,57 +3759,7 @@ EvtIoDeviceControl(
             /* v2.0.0: the data a message entry of FeatureAnswers follows. */
             KeepFeatureSet(ctx, p, (ULONG)featureSize);
 
-            /* PID FFB report routing inside SetFeature. v1.1.39 covers
-             * all three Set-direction PID handshake reports here because
-             * the canonical PID descriptor declares 0x11/0x1B/0x1C as
-             * BOTH Feature and Output direction: pid.dll/dinput8 may
-             * route via either HidD_SetFeature OR HidD_SetOutputReport
-             * depending on transport-mode global. The same handlers
-             * exist in IOCTL_UMDF_HID_SET_OUTPUT_REPORT below; whichever
-             * IOCTL the framework delivers, the driver acts the same.
-             *
-             * v1.3.7: Report IDs are profile-specific. SDK writes the
-             * descriptor-derived overrides into the shared section so
-             * non-canonical PID layouts (Microsoft SideWinder uses
-             * Set Effect=0x01, Block Free=0x0B, Device Control=0x0C)
-             * route through the same handlers as the canonical
-             * 0x11/0x1B/0x1C builder-emitted layouts. We MUST open the
-             * shared section BEFORE reading the RID overrides: on
-             * first IOCTL the section is unmapped and an unconditional
-             * read would fall back to canonical IDs and miss
-             * non-canonical RIDs entirely. EnsurePidStateMapping is
-             * idempotent and ~free after the first successful map.
-             * v2.0.0: only an ID a PID report can arrive on opens it
-             * (BuildPidCandidates). Any other matches no ID below. */
-            BOOLEAN haveMap = ctx->PidCandidate[reportId] && EnsurePidStateMapping(ctx);
-            UCHAR createNewEffectRid = HIDMAESTRO_PID_CREATE_NEW_EFFECT_REPORT_ID;
-            UCHAR blockFreeRid       = HIDMAESTRO_PID_BLOCK_FREE_REPORT_ID;
-            UCHAR deviceControlRid   = HIDMAESTRO_PID_DEVICE_CONTROL_REPORT_ID;
-            if (haveMap) {
-                volatile HIDMAESTRO_SHARED_PID_STATE *sec =
-                    (volatile HIDMAESTRO_SHARED_PID_STATE *)ctx->PidStateMemPtr;
-                if (sec->CreateNewEffectReportId) createNewEffectRid = sec->CreateNewEffectReportId;
-                if (sec->BlockFreeReportId)       blockFreeRid       = sec->BlockFreeReportId;
-                if (sec->DeviceControlReportId)   deviceControlRid   = sec->DeviceControlReportId;
-            }
-            if (reportId == createNewEffectRid && haveMap)
-            {
-                AllocateEbiInBlockLoad(ctx);
-            }
-            else if (reportId == blockFreeRid
-                     && payloadLen >= 1
-                     && haveMap)
-            {
-                FreeEbi(ctx, payload[0]);
-            }
-            else if (reportId == deviceControlRid
-                     && payloadLen >= 1
-                     && haveMap
-                     && payload[0] == 4 /* CTRL_DEVRST */)
-            {
-                ResetPidState(ctx);
-            }
-
+            ActOnPidReport(ctx, TRUE, reportId, payload, payloadLen);
             PublishOutput(ctx, HIDMAESTRO_OUTPUT_SOURCE_HID_FEATURE,
                           reportId, payload, payloadLen);
         }
@@ -3722,11 +3769,12 @@ EvtIoDeviceControl(
 
     case IOCTL_UMDF_HID_GET_FEATURE: {
         /*
-         * HidD_GetFeature path. DirectInput's PID FFB handshake reads
-         * Block Load (0x12), PID Pool (0x13), and PID State (0x14) via
-         * this IOCTL during dinput8!CDIEffect::CreateEffect. The SDK
-         * consumer (e.g. PadForge) publishes the current values to the
-         * shared PidState section via HMController.PublishPid*. We read
+         * HidD_GetFeature path. DirectInput reads PID Pool (0x13) when a
+         * game first uses force feedback and Block Load (0x12) for each
+         * effect it makes, and other programs read PID State (0x14). The
+         * SDK fills the Pool and the State as it creates the controller
+         * (SharedMemoryIO.PreparePidState), the program replaces both with
+         * HMController.PublishPid*, and the driver fills Block Load. We read
          * them via seqlock and pack into the IOCTL output buffer.
          *
          * Architectural model mirrors vJoy: device-extension state lives
@@ -3736,8 +3784,8 @@ EvtIoDeviceControl(
          * thread.
          *
          * Backward compat: if no SDK has published (PidEnabled == 0) or
-         * the section doesn't exist (consumer doesn't use FFB), Pool
-         * returns STATUS_NO_SUCH_DEVICE and Block Load / State return
+         * the section doesn't exist (a program before 2.4.5 that uses no
+         * FFB), Pool returns STATUS_NO_SUCH_DEVICE and Block Load / State return
          * STATUS_NOT_SUPPORTED: matching vJoy's "FFB not enabled"
          * convention and HIDMaestro's pre-v1.1.35 behavior of
          * STATUS_NOT_SUPPORTED across all GetFeature calls.
@@ -3756,9 +3804,7 @@ EvtIoDeviceControl(
          * canonical PID descriptor. v1.1.37 mirrors vJoy: returns
          * STATUS_SUCCESS with the buffer untouched (vJoy's vJoyGetFeature
          * has no case for HID_ID_NEWEFREP and falls through with the
-         * default STATUS_SUCCESS init). HIDMaestro pre-1.1.37 returned
-         * STATUS_NOT_SUPPORTED, a divergence from vJoy that may have
-         * contributed to issue #16.
+         * default STATUS_SUCCESS init).
          *
          * All of this is for a descriptor with PID reports
          * (BuildPidCandidates). On any other these IDs are the device's own,
@@ -3877,10 +3923,8 @@ EvtIoDeviceControl(
         BOOLEAN haveState = ReadPidState(ctx, &pid);
 
         if (!haveState || !pid.PidEnabled) {
-            /* No SDK consumer publishing FFB state. Pool Report MUST
-             * return STATUS_NO_SUCH_DEVICE so DInput definitively
-             * concludes "device exists but no FFB" rather than
-             * retrying. Other report IDs return NOT_SUPPORTED. */
+            /* No pool: the descriptor declares neither Pool nor Block
+             * Load, or a program before 2.4.5 published none. */
             status = (reportId == poolRid)
                    ? STATUS_NO_SUCH_DEVICE
                    : STATUS_NOT_SUPPORTED;
@@ -3934,9 +3978,7 @@ EvtIoDeviceControl(
     case IOCTL_UMDF_HID_SET_OUTPUT_REPORT: {
         /*
          * The HID class delivers HidD_SetOutputReport here as a HID_XFER_PACKET.
-         * dinput8 also routes generated PID effect output reports through this
-         * IOCTL when a game calls IDirectInputEffect::Start. Forward the bytes
-         * to the output shared section.
+         * Forward the bytes to the output shared section.
          *
          * UMDF2 input buffer layout for HID_XFER_PACKET-style IOCTLs is just
          * the raw report bytes (Report ID byte first if descriptor uses IDs).
@@ -3946,14 +3988,7 @@ EvtIoDeviceControl(
          * descriptor (vJoy-Brunner/driver/sys/hidReportDescSingle.h:558,
          * `0x91, 0x02` items). Device Control is Output direction
          * (hidReportDescSingle.h:571) and on Control=4 (CTRL_DEVRST) we
-         * reset PID state: mirrors vJoy hid.c:2849.
-         *
-         * Report ID 0x11 is intentionally NOT handled here. 0x11 is
-         * dual-purpose in the PID descriptor: Feature direction = Create
-         * New Effect (allocates EBI; handled in SetFeature), Output
-         * direction = Set Effect (selects an EXISTING EBI to start; no
-         * allocation). v1.1.37 mistakenly allocated an EBI for both,
-         * leaking one EBI per Set Effect. Fixed in v1.1.38.
+         * reset PID state: mirrors vJoy hid.c:2849 (ActOnPidReport).
          */
         PVOID  outBuf;
         size_t outBufSize;
@@ -3967,31 +4002,7 @@ EvtIoDeviceControl(
             const UCHAR *payload = (outBufSize > 0) ? p + 1 : p;
             ULONG payloadLen = (ULONG)((outBufSize > 0) ? outBufSize - 1 : 0);
 
-            /* Only an ID a PID report can arrive on opens the PID section
-             * (BuildPidCandidates). Any other matches no ID below. */
-            BOOLEAN haveOutMap = ctx->PidCandidate[reportId] && EnsurePidStateMapping(ctx);
-            UCHAR blockFreeRid     = HIDMAESTRO_PID_BLOCK_FREE_REPORT_ID;
-            UCHAR deviceControlRid = HIDMAESTRO_PID_DEVICE_CONTROL_REPORT_ID;
-            if (haveOutMap) {
-                volatile HIDMAESTRO_SHARED_PID_STATE *sec =
-                    (volatile HIDMAESTRO_SHARED_PID_STATE *)ctx->PidStateMemPtr;
-                if (sec->BlockFreeReportId)     blockFreeRid     = sec->BlockFreeReportId;
-                if (sec->DeviceControlReportId) deviceControlRid = sec->DeviceControlReportId;
-            }
-            if (reportId == blockFreeRid
-                && payloadLen >= 1
-                && haveOutMap)
-            {
-                FreeEbi(ctx, payload[0]);
-            }
-            else if (reportId == deviceControlRid
-                     && payloadLen >= 1
-                     && haveOutMap
-                     && payload[0] == 4 /* CTRL_DEVRST */)
-            {
-                ResetPidState(ctx);
-            }
-
+            ActOnPidReport(ctx, FALSE, reportId, payload, payloadLen);
             PublishOutput(ctx, HIDMAESTRO_OUTPUT_SOURCE_HID_OUTPUT,
                           reportId, payload, payloadLen);
         }

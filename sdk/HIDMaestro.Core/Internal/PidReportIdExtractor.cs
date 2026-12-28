@@ -27,12 +27,13 @@ namespace HIDMaestro.Internal;
 ///     0x90  PID Block Free Report         (Output)
 ///     0x96  PID Device Control Report     (Output)
 ///     0x7F  PID Pool Report               (Feature)
-///     0x88  Create New Effect Report      (Feature, bidirectional)
+///     0xAB  Create New Effect Report      (Feature)
 ///     0x89  PID Block Load Report         (Feature)
 ///     0x92  PID State Report              (Feature)
 ///
 /// We consume only the six the driver dispatches against (Pool, State,
-/// Block Load, Create New Effect, Block Free, Device Control). Returns
+/// Block Load, Create New Effect, Block Free, Device Control), and of
+/// Block Load the highest effect number its report carries. Returns
 /// canonical defaults (0x13/0x14/0x12/0x11/0x1B/0x1C) when a report
 /// kind isn't found in the descriptor: back-compat for builder-emitted
 /// AddPidFfbBlock descriptors that already use the canonical IDs.
@@ -60,6 +61,16 @@ public static class PidReportIdExtractor
         /// behavior is identical regardless because zero defaults to
         /// canonical and a found mapping overrides.</summary>
         public bool AnyOverride;
+
+        /// <summary>The descriptor declares a PID Pool Report, a PID Block
+        /// Load Report: the two feature reports a host reads on the way to an
+        /// effect that the device numbers.</summary>
+        public bool DeclaresPool, DeclaresBlockLoad;
+
+        /// <summary>The Logical Maximum of the Block Load Report's Effect
+        /// Block Index (0x22), the highest number the answer to a new effect
+        /// can carry. 0 when the descriptor declares none.</summary>
+        public byte BlockLoadIndexMax;
 
         public override string ToString() =>
             $"Pool=0x{PoolReportId:X2} State=0x{StateReportId:X2} BlockLoad=0x{BlockLoadReportId:X2} " +
@@ -89,11 +100,12 @@ public static class PidReportIdExtractor
         // same Report ID).
         var found = new Dictionary<(byte lcUsage, Direction dir), byte>();
 
-        // Parser state. Usage Page and Report ID are global items, which
-        // Push saves and Pop restores (HID 1.11, 6.2.2.7).
+        // Parser state. Usage Page, Logical Maximum and Report ID are global
+        // items, which Push saves and Pop restores (HID 1.11, 6.2.2.7).
         ushort usagePage = 0;
+        int logicalMax = 0;
         byte reportId = 0;
-        var globals = new Stack<(ushort UsagePage, byte ReportId)>();
+        var globals = new Stack<(ushort UsagePage, int LogicalMax, byte ReportId)>();
         // Local usages with their pages (page << 16 | usage), and each
         // item's data size: a 4-byte usage names its own page.
         var usages = new List<uint>();
@@ -142,7 +154,9 @@ public static class PidReportIdExtractor
                             collectionStack.Add(((byte)value, collUsage));
                             break;
                         case 11: // Feature
-                            RecordMain(found, collectionStack, reportId, Direction.Feature);
+                            byte kind = RecordMain(found, collectionStack, reportId, Direction.Feature);
+                            if (kind == 0x89 && usages.Contains(0x000F0022u))
+                                ids.BlockLoadIndexMax = (byte)Math.Clamp(logicalMax, 0, 255);
                             break;
                         case 12: // End Collection
                             if (collectionStack.Count > 0)
@@ -158,12 +172,15 @@ public static class PidReportIdExtractor
                     switch (bTag)
                     {
                         case 0: usagePage = (ushort)value; break;
-                        case 8: reportId = (byte)value; break; // Report ID
-                        case 10: globals.Push((usagePage, reportId)); break; // Push
-                        case 11: // Pop
-                            if (globals.Count > 0) (usagePage, reportId) = globals.Pop();
+                        case 2: // Logical Maximum, a signed item
+                            logicalMax = bSize == 1 ? (sbyte)value : bSize == 2 ? (short)value : value;
                             break;
-                        // Other globals (logical/physical min/max, report
+                        case 8: reportId = (byte)value; break; // Report ID
+                        case 10: globals.Push((usagePage, logicalMax, reportId)); break; // Push
+                        case 11: // Pop
+                            if (globals.Count > 0) (usagePage, logicalMax, reportId) = globals.Pop();
+                            break;
+                        // Other globals (logical min, physical min/max, report
                         // size/count, unit, etc.) don't affect classification.
                     }
                     break;
@@ -203,13 +220,14 @@ public static class PidReportIdExtractor
         }
     }
 
-    private static void RecordMain(
+    /// <summary>The usage of the PID report the item belongs to, or 0.</summary>
+    private static byte RecordMain(
         Dictionary<(byte, Direction), byte> found,
         List<(byte type, uint usage)> stack,
         byte rid,
         Direction dir)
     {
-        if (rid == 0) return;
+        if (rid == 0) return 0;
         // Walk collection stack from innermost to outermost looking for the
         // first Logical Collection (type=0x02) whose usage we recognize as a
         // PID report kind. Inner Logical Collections take priority over
@@ -228,13 +246,14 @@ public static class PidReportIdExtractor
             byte u = (byte)id;
             switch (u)
             {
-                case 0x21: case 0x88:                          // Set / New Effect
+                case 0x21: case 0xAB:                          // Set / New Effect
                 case 0x90: case 0x96: case 0x7F:               // Block Free / Device Control / Pool
                 case 0x89: case 0x92:                          // Block Load / State
                     found.TryAdd((u, dir), rid);
-                    return;
+                    return u;
             }
         }
+        return 0;
     }
 
     private static void Apply(
@@ -243,7 +262,7 @@ public static class PidReportIdExtractor
     {
         // Pool: Feature, LC Usage 0x7F.
         if (found.TryGetValue((0x7F, Direction.Feature), out var poolRid))
-        { ids.PoolReportId = poolRid; ids.AnyOverride |= poolRid != 0x13; }
+        { ids.PoolReportId = poolRid; ids.AnyOverride |= poolRid != 0x13; ids.DeclaresPool = true; }
 
         // State: Feature, LC Usage 0x92.
         if (found.TryGetValue((0x92, Direction.Feature), out var stateRid))
@@ -251,14 +270,14 @@ public static class PidReportIdExtractor
 
         // Block Load: Feature, LC Usage 0x89.
         if (found.TryGetValue((0x89, Direction.Feature), out var blRid))
-        { ids.BlockLoadReportId = blRid; ids.AnyOverride |= blRid != 0x12; }
+        { ids.BlockLoadReportId = blRid; ids.AnyOverride |= blRid != 0x12; ids.DeclaresBlockLoad = true; }
 
         // Create New Effect: Feature is the canonical direction (the
         // host SETs it, dinput8 dispatches via HidD_SetFeature). LC
-        // Usage 0x88 in the canonical PID descriptor; some firmwares
+        // Usage 0xAB (HUT 1.5, section 16); some firmwares
         // use Output LC 0x21 (Set Effect Report) as the create trigger
         // instead. Try Feature first, fall back to Output.
-        if (found.TryGetValue((0x88, Direction.Feature), out var newFeat))
+        if (found.TryGetValue((0xAB, Direction.Feature), out var newFeat))
         { ids.CreateNewEffectReportId = newFeat; ids.AnyOverride |= newFeat != 0x11; }
         else if (found.TryGetValue((0x21, Direction.Output), out var newOut))
         { ids.CreateNewEffectReportId = newOut; ids.AnyOverride |= newOut != 0x11; }

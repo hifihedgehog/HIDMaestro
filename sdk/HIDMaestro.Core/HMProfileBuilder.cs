@@ -332,11 +332,8 @@ public sealed class HMProfileBuilder
     /// manually via <see cref="HidDescriptorBuilder.AddRaw"/>), and
     /// <c>InputReportByteSize</c> otherwise. Replaces the
     /// <c>.Descriptor(b.Build()).InputReportSize(b.InputReportByteSize + 1)</c>
-    /// pair that's easy to get wrong (PadForge tracked this down across
-    /// several iterations of issue #16: the kernel sized the input
-    /// buffer wrong when the +1 was missing, HidClass preparsed data
-    /// was misaligned, and pid.dll resolved Feature reports to Report
-    /// ID 0 instead of the declared values).</summary>
+    /// pair that's easy to get wrong: without the +1 the input reports are
+    /// a byte shorter than the descriptor says (issue #16).</summary>
     public HMProfileBuilder FromDescriptorBuilder(HidDescriptorBuilder builder)
     {
         // Replacing a descriptor drops the keys its report format governs

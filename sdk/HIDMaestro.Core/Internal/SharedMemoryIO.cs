@@ -110,8 +110,10 @@ internal static partial class SharedMemoryIO
     //   UCHAR   CreateNewEffectReportId     offset 31  (v1.3.7: 0=canonical 0x11)
     //   UCHAR   BlockFreeReportId           offset 32  (v1.3.7: 0=canonical 0x1B)
     //   UCHAR   DeviceControlReportId       offset 33  (v1.3.7: 0=canonical 0x1C)
-    //   UCHAR   _pad2[2]                    offset 34
-    //   total: 36 bytes (rounded to 40 for 8-byte alignment)
+    //   UCHAR   BlockLoadIndexMax           offset 34  (2.4.5: 0=no Block Load declared)
+    //   UCHAR   _pad2                       offset 35
+    //   ULONG   EbiAllocBitmapHigh          offset 36  (2.4.5: numbers 33 to 40)
+    //   total: 40 bytes
     public const int PID_STATE_SIZE                  = 40;
     public const int PID_OFFSET_SEQNO                = 0;
     public const int PID_OFFSET_ENABLED              = 4;
@@ -131,6 +133,19 @@ internal static partial class SharedMemoryIO
     public const int PID_OFFSET_NEW_EFFECT_RID       = 31;
     public const int PID_OFFSET_BLOCK_FREE_RID       = 32;
     public const int PID_OFFSET_DEVICE_CONTROL_RID   = 33;
+    public const int PID_OFFSET_BL_INDEX_MAX         = 34;
+    public const int PID_OFFSET_EBI_BITMAP_HIGH      = 36;
+
+    /// <summary>The most effects a game holds at once on any device, the
+    /// driver's HIDMAESTRO_PID_MAX_EFFECTS: the effect numbers the PID
+    /// reports of HidDescriptorBuilder.AddPidFfbBlock declare, 1 to 40.</summary>
+    public const int PID_MAX_EFFECTS                 = 40;
+
+    /// <summary>The largest RAM pool size, and the most RAM still available,
+    /// a PID report carries. Both fields are 16 bits wide, and a game reads
+    /// them as signed numbers (HidP_GetScaledUsageValue). Its
+    /// GetForceFeedbackState answers for this size and below.</summary>
+    public const ushort PID_MAX_RAM                  = 0x7FFF;
 
     // SDDL granting Local System, Builtin Admins, and LocalService full
     // access plus World read. LocalService is what WUDFHost runs as for
@@ -945,11 +960,11 @@ internal static partial class SharedMemoryIO
 
     /// <summary>Returns the view pointer for the controller's PID FFB
     /// state section, creating the section on first call. The driver
-    /// attaches read-only and reads on every IOCTL_UMDF_HID_GET_FEATURE.
-    /// Lazy: a non-FFB consumer that never publishes PID state never
-    /// triggers this: the section simply doesn't exist and the driver
-    /// falls back to STATUS_NO_SUCH_DEVICE / STATUS_NOT_SUPPORTED for
-    /// any PID GetFeature, matching pre-FFB behavior.</summary>
+    /// reads it on every IOCTL_UMDF_HID_GET_FEATURE and writes the effect
+    /// numbers it hands out. A controller whose descriptor declares no PID
+    /// Block Load and no PID Pool has none until the program publishes PID
+    /// state (<see cref="PreparePidState"/>), and the driver then refuses
+    /// every PID GetFeature.</summary>
     public static IntPtr EnsurePidStateMapping(int controllerIndex)
     {
         lock (s_pidStateViews)
@@ -969,13 +984,12 @@ internal static partial class SharedMemoryIO
             // RAMPoolSize / MaxSim could lead dinput into degenerate
             // branches (divide-by-zero, no-effects path).
             //
-            // PidEnabled stays 0: the consumer still has to PublishPidPool
-            // to flip that, at which point GetFeature(0x13 Pool) starts
-            // returning the consumer's values (overwriting these defaults).
-            // Until then, GetFeature(0x13) returns STATUS_NO_SUCH_DEVICE
+            // PidEnabled stays 0 until a pool is published, by
+            // PreparePidState or by the program (PublishPidPool). Until
+            // then, GetFeature(0x13) returns STATUS_NO_SUCH_DEVICE
             // per the vJoy "FFB not enabled" convention, but if a path
             // ever bypasses that gate, sane bytes are present.
-            // PID_STATE_SIZE is small (24 bytes) but bulk-zero is still
+            // PID_STATE_SIZE is small (40 bytes) but bulk-zero is still
             // a single P/Invoke vs PID_STATE_SIZE separate WriteBytes.
             Marshal.Copy(new byte[PID_STATE_SIZE], 0, view, PID_STATE_SIZE);
             Marshal.WriteInt16(view, PID_OFFSET_POOL_RAMSIZE, 200);
@@ -985,6 +999,43 @@ internal static partial class SharedMemoryIO
             s_pidStateHandles[controllerIndex] = h;
             s_pidStateViews[controllerIndex] = view;
             return view;
+        }
+    }
+
+    /// <summary>The section with the report IDs of the controller's own
+    /// descriptor in it, which the driver and a USB/IP device go by.</summary>
+    internal static IntPtr EnsurePidStateMapping(int controllerIndex, byte[]? descriptor)
+    {
+        lock (s_pidStateViews)
+        {
+            IntPtr view = EnsurePidStateMapping(controllerIndex);
+            var ids = PidReportIdExtractor.Extract(descriptor);
+            if (view != IntPtr.Zero)
+                WritePidReportIds(view, ids.PoolReportId, ids.StateReportId, ids.BlockLoadReportId,
+                    ids.CreateNewEffectReportId, ids.BlockFreeReportId, ids.DeviceControlReportId, ids.BlockLoadIndexMax);
+            return view;
+        }
+    }
+
+    /// <summary>A create's step before Windows sees the device: a descriptor
+    /// that declares PID Block Load or PID Pool gets a pool of its own, all
+    /// the effects its reports can number, and the state of a device that is
+    /// ready to play, power on and actuators enabled. A later PublishPidPool
+    /// and PublishPidState replace them. DirectInput reads both reports on the
+    /// way to a game's first effect, which has no number without their
+    /// answer, so they answer from the start.</summary>
+    internal static void PreparePidState(int controllerIndex, byte[]? descriptor)
+    {
+        var ids = PidReportIdExtractor.Extract(descriptor);
+        if (!ids.DeclaresBlockLoad && !ids.DeclaresPool) return;
+        lock (s_pidStateViews)
+        {
+            IntPtr view = EnsurePidStateMapping(controllerIndex, descriptor);
+            if (view == IntPtr.Zero) return;
+            uint seqNo = 0;
+            int effects = ids.BlockLoadIndexMax >= 2 ? Math.Min(PID_MAX_EFFECTS, ids.BlockLoadIndexMax - 1) : PID_MAX_EFFECTS;
+            WritePidPool(view, ref seqNo, PID_MAX_RAM, (byte)effects, deviceManagedPool: true, sharedParameterBlocks: true);
+            WritePidState(view, ref seqNo, 0, (byte)(PidStateFlags.ActuatorsEnabled | PidStateFlags.ActuatorPower));
         }
     }
 
@@ -1052,7 +1103,7 @@ internal static partial class SharedMemoryIO
         {
             PidStateBeginWrite(view, ref seqNo);
             Marshal.WriteByte(view,  PID_OFFSET_ENABLED,           1);
-            Marshal.WriteInt16(view, PID_OFFSET_POOL_RAMSIZE,      (short)ramPoolSize);
+            Marshal.WriteInt16(view, PID_OFFSET_POOL_RAMSIZE,      (short)Math.Min(ramPoolSize, PID_MAX_RAM));
             Marshal.WriteByte(view,  PID_OFFSET_POOL_MAXSIM,       maxSimultaneousEffects);
             byte memMgmt = (byte)((deviceManagedPool ? 0x01 : 0x00) |
                                   (sharedParameterBlocks ? 0x02 : 0x00));
@@ -1075,25 +1126,29 @@ internal static partial class SharedMemoryIO
             PidStateBeginWrite(view, ref seqNo);
             Marshal.WriteByte(view,  PID_OFFSET_BL_EBI,        effectBlockIndex);
             Marshal.WriteByte(view,  PID_OFFSET_BL_LOADSTATUS, loadStatus);
-            Marshal.WriteInt16(view, PID_OFFSET_BL_RAMAVAIL,   (short)ramPoolAvailable);
+            Marshal.WriteInt16(view, PID_OFFSET_BL_RAMAVAIL,   (short)Math.Min(ramPoolAvailable, PID_MAX_RAM));
             PidStateEndWrite(view, ref seqNo);
         }
     }
 
-    /// <summary>Publish the descriptor-derived PID Report ID overrides.
-    /// Called once per controller right after section creation. Driver
+    /// <summary>Publish the descriptor-derived PID Report ID overrides, and
+    /// the highest effect number its Block Load report carries, zero when it
+    /// declares none.
+    /// Called right after section creation. Driver
     /// reads these from shared state and uses them in
     /// IOCTL_UMDF_HID_GET_FEATURE / IOCTL_UMDF_HID_SET_FEATURE /
-    /// IOCTL_UMDF_HID_SET_OUTPUT_REPORT instead of the canonical
+    /// IOCTL_HID_WRITE_REPORT / IOCTL_UMDF_HID_SET_OUTPUT_REPORT instead of the canonical
     /// 0x11/0x12/0x13/0x14/0x1B/0x1C constants. Profiles whose
     /// descriptor uses the canonical IDs (every builder-emitted
     /// AddPidFfbBlock descriptor) get zero overrides written here, so
     /// the driver's `if (sec-&gt;XxxReportId) ...` guards keep canonical
-    /// behavior. Outside the seqlock: written exactly once at
-    /// section setup, before any consumer publishes Pool/State/BL.</summary>
+    /// behavior. Outside the seqlock: written at section setup, before any
+    /// consumer publishes Pool/State/BL, and always with the same
+    /// values.</summary>
     public static void WritePidReportIds(IntPtr view,
         byte poolRid, byte stateRid, byte blockLoadRid,
-        byte createNewEffectRid, byte blockFreeRid, byte deviceControlRid)
+        byte createNewEffectRid, byte blockFreeRid, byte deviceControlRid,
+        byte blockLoadIndexMax = 0)
     {
         Marshal.WriteByte(view, PID_OFFSET_POOL_RID,           poolRid);
         Marshal.WriteByte(view, PID_OFFSET_STATE_RID,          stateRid);
@@ -1101,6 +1156,7 @@ internal static partial class SharedMemoryIO
         Marshal.WriteByte(view, PID_OFFSET_NEW_EFFECT_RID,     createNewEffectRid);
         Marshal.WriteByte(view, PID_OFFSET_BLOCK_FREE_RID,     blockFreeRid);
         Marshal.WriteByte(view, PID_OFFSET_DEVICE_CONTROL_RID, deviceControlRid);
+        Marshal.WriteByte(view, PID_OFFSET_BL_INDEX_MAX,       blockLoadIndexMax);
     }
 
     /// <summary>Publish PID State Report fields.</summary>
@@ -1152,8 +1208,8 @@ internal static partial class SharedMemoryIO
     internal static object PidStateLock => s_pidStateViews;
 
     /// <summary>The PID state section's view for this index, or
-    /// <see cref="IntPtr.Zero"/> until the program's first PublishPid* call
-    /// makes it: the in-process form of the driver's EnsurePidStateMapping,
+    /// <see cref="IntPtr.Zero"/> while neither the create nor a PublishPid*
+    /// call has made it: the in-process form of the driver's EnsurePidStateMapping,
     /// which opens the section by name and fails while it does not exist.
     /// <paramref name="generation"/> is the one
     /// <see cref="AnnounceDeviceDelivery"/> returned to the device, checked

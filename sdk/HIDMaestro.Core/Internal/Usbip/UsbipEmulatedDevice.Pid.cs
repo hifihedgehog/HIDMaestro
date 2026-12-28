@@ -27,9 +27,10 @@ namespace HIDMaestro.Internal.Usbip;
 /// the layout the descriptor declares for it (<see cref="PidStateInput"/>).
 /// </para>
 ///
-/// <para>An interrupt OUT transfer is the driver's IOCTL_HID_WRITE_REPORT,
-/// which the driver publishes and does not hand to the PID block (driver.c,
-/// the IOCTL_HID_WRITE_REPORT case), so it takes no part here either.</para></summary>
+/// <para>DirectInput sends its output reports with WriteFile, which HidUsb
+/// puts on the interrupt OUT endpoint, or into a SET_REPORT where the device
+/// has none. The PID block acts on both, as the driver does on
+/// IOCTL_HID_WRITE_REPORT and IOCTL_UMDF_HID_SET_OUTPUT_REPORT.</para></summary>
 internal sealed partial class UsbipEmulatedDevice
 {
     // The report IDs a PID report can arrive on, by ID (driver.c
@@ -46,14 +47,12 @@ internal sealed partial class UsbipEmulatedDevice
     private bool _pidStateSent;
 
     // GET_REPORT(Feature) on the Pool report the device stalled because no
-    // published Pool could be read: none published, or no snapshot of the
-    // section held still in four tries. The driver fails both with
-    // STATUS_NO_SUCH_DEVICE. A check reads it to see whether DirectInput
-    // asks again.
+    // Pool is published, which the driver fails with STATUS_NO_SUCH_DEVICE.
+    // A check reads it to see whether DirectInput asks again.
     private int _pidPoolRefusals;
 
     /// <summary>Pool reads the device stalled for want of a published Pool
-    /// (<see cref="HMController.PublishPidPool"/>) it could read.</summary>
+    /// (<see cref="HMController.PublishPidPool"/>).</summary>
     internal int PidPoolRefusals => Volatile.Read(ref _pidPoolRefusals);
 
     /// <summary>True when the device serves the PID block.</summary>
@@ -131,7 +130,7 @@ internal sealed partial class UsbipEmulatedDevice
                     {
                         byte u = collUsage[k];
                         if (collType[k] != 0x02) continue;
-                        if (u == 0x21 || u == 0x88 || u == 0x90 || u == 0x96 || u == 0x7F || u == 0x89 || u == 0x92)
+                        if (u == 0x21 || u == 0xAB || u == 0x88 || u == 0x90 || u == 0x96 || u == 0x7F || u == 0x89 || u == 0x92)
                         {
                             if (ridScoped != 0) cand[ridScoped] = true;
                             if (ridFlat != 0) cand[ridFlat] = true;
@@ -186,14 +185,15 @@ internal sealed partial class UsbipEmulatedDevice
         return v != 0 ? v : canonical;
     }
 
-    /// <summary>A SET_REPORT the PID block acts on before the device
-    /// publishes it, as the driver acts on it before PublishOutput: Create
-    /// New Effect allocates an effect block (a feature report only), Block
-    /// Free frees one, and Device Control with Control 4 (DISFFC_RESET)
-    /// resets the block (driver.c, the IOCTL_UMDF_HID_SET_FEATURE and
-    /// IOCTL_UMDF_HID_SET_OUTPUT_REPORT cases). <paramref name="reportId"/>
-    /// is the data stage's first byte and <paramref name="data"/> the rest,
-    /// as the driver splits its buffer.</summary>
+    /// <summary>A report from the host the PID block acts on before the
+    /// device publishes it, as the driver acts on it before PublishOutput
+    /// (driver.c ActOnPidReport): Create New Effect allocates an effect block
+    /// (a feature report only), Block Free frees one, and Device Control with
+    /// Control 4 (DISFFC_RESET) resets the block. It comes in a SET_REPORT or,
+    /// as an output report (type 2), on the interrupt OUT endpoint.
+    /// <paramref name="reportId"/> is the data's first byte and
+    /// <paramref name="data"/> the rest, as the driver splits its
+    /// buffer.</summary>
     private void PidOnSetReport(byte reportType, byte reportId, ReadOnlySpan<byte> data)
     {
         if (reportType != 0x02 && reportType != 0x03) return;
@@ -208,7 +208,7 @@ internal sealed partial class UsbipEmulatedDevice
             byte deviceControl = PidIdLocked(view, SharedMemoryIO.PID_OFFSET_DEVICE_CONTROL_RID, PidDeviceControlId);
             // Create New Effect is a feature report. On the output path the
             // same ID is Set Effect, which selects a block and allocates
-            // none (driver.c, the IOCTL_UMDF_HID_SET_OUTPUT_REPORT comment).
+            // none.
             if (reportType == 0x03 && reportId == createNewEffect)
                 AllocateEbiInBlockLoad(view);
             else if (reportId == blockFree && data.Length >= 1)
@@ -343,57 +343,64 @@ internal sealed partial class UsbipEmulatedDevice
         public byte StateEbi, StateFlags;
     }
 
-    /// <summary>driver.c ReadPidState: a seqlocked snapshot, false when the
-    /// section is not there or no read held still in four tries.</summary>
+    /// <summary>driver.c ReadPidState: the section's fields, false when the
+    /// section is not there. Every writer of a USB/IP device's section and
+    /// this reader hold <see cref="SharedMemoryIO.PidStateLock"/>, so one
+    /// copy is whole.</summary>
     private static unsafe bool ReadPidState(IntPtr view, out PidSnapshot s)
     {
         s = default;
         if (view == IntPtr.Zero) return false;
         byte* p = (byte*)view;
-        ref int seqNo = ref *(int*)(p + SharedMemoryIO.PID_OFFSET_SEQNO);
-        uint seq1, seq2;
-        int retries = 4;
-        do
-        {
-            seq1 = (uint)Volatile.Read(ref seqNo);
-            if ((seq1 & 1) != 0) seq1 = (uint)Volatile.Read(ref seqNo);   // a publisher mid-write: one more look
-            Interlocked.MemoryBarrier();
-            s.Enabled = p[SharedMemoryIO.PID_OFFSET_ENABLED] != 0;
-            s.BlockLoadEbi = p[SharedMemoryIO.PID_OFFSET_BL_EBI];
-            s.BlockLoadStatus = p[SharedMemoryIO.PID_OFFSET_BL_LOADSTATUS];
-            s.BlockLoadRamAvailable = *(ushort*)(p + SharedMemoryIO.PID_OFFSET_BL_RAMAVAIL);
-            s.PoolRamSize = *(ushort*)(p + SharedMemoryIO.PID_OFFSET_POOL_RAMSIZE);
-            s.PoolMaxSimultaneous = p[SharedMemoryIO.PID_OFFSET_POOL_MAXSIM];
-            s.PoolMemoryManagement = p[SharedMemoryIO.PID_OFFSET_POOL_MEMMGMT];
-            s.StateEbi = p[SharedMemoryIO.PID_OFFSET_STATE_EBI];
-            s.StateFlags = p[SharedMemoryIO.PID_OFFSET_STATE_FLAGS];
-            Interlocked.MemoryBarrier();
-            seq2 = (uint)Volatile.Read(ref seqNo);
-            if (seq1 == seq2 && (seq1 & 1) == 0) break;
-        } while (--retries > 0);
-        return retries > 0;
+        s.Enabled = p[SharedMemoryIO.PID_OFFSET_ENABLED] != 0;
+        s.BlockLoadEbi = p[SharedMemoryIO.PID_OFFSET_BL_EBI];
+        s.BlockLoadStatus = p[SharedMemoryIO.PID_OFFSET_BL_LOADSTATUS];
+        s.BlockLoadRamAvailable = *(ushort*)(p + SharedMemoryIO.PID_OFFSET_BL_RAMAVAIL);
+        s.PoolRamSize = *(ushort*)(p + SharedMemoryIO.PID_OFFSET_POOL_RAMSIZE);
+        s.PoolMaxSimultaneous = p[SharedMemoryIO.PID_OFFSET_POOL_MAXSIM];
+        s.PoolMemoryManagement = p[SharedMemoryIO.PID_OFFSET_POOL_MEMMGMT];
+        s.StateEbi = p[SharedMemoryIO.PID_OFFSET_STATE_EBI];
+        s.StateFlags = p[SharedMemoryIO.PID_OFFSET_STATE_FLAGS];
+        return true;
+    }
+
+    /// <summary>driver.c PidEffectCap: how many effects the device holds at
+    /// once, the number the program published, 40 at most, and one less than
+    /// the highest number the descriptor's Block Load report carries.</summary>
+    private static unsafe int EffectCap(byte* p)
+    {
+        int cap = p[SharedMemoryIO.PID_OFFSET_POOL_MAXSIM], last = p[SharedMemoryIO.PID_OFFSET_BL_INDEX_MAX];
+        if (cap == 0 || cap > SharedMemoryIO.PID_MAX_EFFECTS) cap = SharedMemoryIO.PID_MAX_EFFECTS;
+        if (last >= 2 && cap >= last) cap = last - 1;
+        return cap;
+    }
+
+    /// <summary>driver.c PidEffectBit: the bitmap word that holds an effect
+    /// number from 1 to 40, and its bit.</summary>
+    private static unsafe ref int EffectBit(byte* p, int ebi, out int bit)
+    {
+        bit = 1 << ((ebi - 1) & 31);
+        return ref *(int*)(p + (ebi <= 32 ? SharedMemoryIO.PID_OFFSET_EBI_BITMAP : SharedMemoryIO.PID_OFFSET_EBI_BITMAP_HIGH));
     }
 
     /// <summary>driver.c AllocateEbiInBlockLoad: the first free effect
-    /// block below the published simultaneous-effect count (32 when it is 0
-    /// or more than the bitmap holds) becomes the Block Load's index, with
-    /// Success, or Full and index 0 when none is free, and the RAM still
-    /// available as (pool size / cap) * (cap - allocated).</summary>
+    /// block becomes the Block Load's index, with Success, or, when none is
+    /// free, the number past the last one the device hands out, with Full.
+    /// DirectInput releases the number of an effect that did not load, and
+    /// it has no entry for number zero. The RAM still available is
+    /// (pool size / cap) * (cap - allocated).</summary>
     private static unsafe void AllocateEbiInBlockLoad(IntPtr view)
     {
         byte* p = (byte*)view;
-        int cap = p[SharedMemoryIO.PID_OFFSET_POOL_MAXSIM];
-        if (cap == 0 || cap > 32) cap = 32;
-        ref int bitmap = ref *(int*)(p + SharedMemoryIO.PID_OFFSET_EBI_BITMAP);
+        int cap = EffectCap(p);
         ref int count = ref *(int*)(p + SharedMemoryIO.PID_OFFSET_EBI_COUNT);
-        byte allocated = 0;
+        byte allocated = (byte)(cap + 1);
         byte loadStatus = 2;   // Full (PID 1.0, 5.5)
         uint remaining = 0;
         for (int ebi = 1; ebi <= cap; ebi++)
         {
-            int bit = 1 << (ebi - 1);
-            int prev = Interlocked.Or(ref bitmap, bit);
-            if ((prev & bit) == 0)
+            ref int word = ref EffectBit(p, ebi, out int bit);
+            if ((Interlocked.Or(ref word, bit) & bit) == 0)
             {
                 // This call turned the bit on: the block is its own.
                 allocated = (byte)ebi;
@@ -416,12 +423,15 @@ internal sealed partial class UsbipEmulatedDevice
     }
 
     /// <summary>driver.c ResetPidState: every effect block freed, the Block
-    /// Load and State cleared, the RAM available back to the pool size. The
-    /// Pool stays: it is the program's.</summary>
+    /// Load cleared, the RAM available back to the pool size. The State names
+    /// no effect, neither paused nor playing, with the actuators enabled, and
+    /// its power and switches stay, as the Pool does: they are the
+    /// program's.</summary>
     private static unsafe void ResetPidState(IntPtr view)
     {
         byte* p = (byte*)view;
         Interlocked.Exchange(ref *(int*)(p + SharedMemoryIO.PID_OFFSET_EBI_BITMAP), 0);
+        Interlocked.Exchange(ref *(int*)(p + SharedMemoryIO.PID_OFFSET_EBI_BITMAP_HIGH), 0);
         Interlocked.Exchange(ref *(int*)(p + SharedMemoryIO.PID_OFFSET_EBI_COUNT), 0);
         uint seq = 0;
         SharedMemoryIO.PidStateBeginWrite(view, ref seq);
@@ -429,7 +439,8 @@ internal sealed partial class UsbipEmulatedDevice
         p[SharedMemoryIO.PID_OFFSET_BL_LOADSTATUS] = 0;
         *(ushort*)(p + SharedMemoryIO.PID_OFFSET_BL_RAMAVAIL) = *(ushort*)(p + SharedMemoryIO.PID_OFFSET_POOL_RAMSIZE);
         p[SharedMemoryIO.PID_OFFSET_STATE_EBI] = 0;
-        p[SharedMemoryIO.PID_OFFSET_STATE_FLAGS] = 0;
+        p[SharedMemoryIO.PID_OFFSET_STATE_FLAGS] = (byte)((PidStateFlags)p[SharedMemoryIO.PID_OFFSET_STATE_FLAGS]
+            & ~(PidStateFlags.DeviceIsPaused | PidStateFlags.EffectPlaying) | PidStateFlags.ActuatorsEnabled);
         SharedMemoryIO.PidStateEndWrite(view, ref seq);
     }
 
@@ -437,10 +448,9 @@ internal sealed partial class UsbipEmulatedDevice
     /// lowered only when this call cleared it.</summary>
     private static unsafe void FreeEbi(IntPtr view, byte ebi)
     {
-        if (ebi < 1 || ebi > 32) return;
+        if (ebi < 1 || ebi > SharedMemoryIO.PID_MAX_EFFECTS) return;
         byte* p = (byte*)view;
-        int bit = 1 << (ebi - 1);
-        int prev = Interlocked.And(ref *(int*)(p + SharedMemoryIO.PID_OFFSET_EBI_BITMAP), ~bit);
-        if ((prev & bit) != 0) Interlocked.Decrement(ref *(int*)(p + SharedMemoryIO.PID_OFFSET_EBI_COUNT));
+        ref int word = ref EffectBit(p, ebi, out int bit);
+        if ((Interlocked.And(ref word, ~bit) & bit) != 0) Interlocked.Decrement(ref *(int*)(p + SharedMemoryIO.PID_OFFSET_EBI_COUNT));
     }
 }

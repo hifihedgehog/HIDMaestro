@@ -28,10 +28,6 @@ public sealed class HidDescriptorBuilder
     private readonly List<byte> _bytes = new();
     private bool _collectionOpen;
     private int _totalInputBits;
-    // The application TLC Usage byte (0x04 = Joystick, 0x05 = Gamepad).
-    // 0 means no TLC opened yet via Joystick()/Gamepad(): caller assembled
-    // the descriptor entirely with AddRaw and we can't introspect intent.
-    private byte _tlcUsage;
     // Position immediately after the `A1 01` Collection (Application) bytes.
     // AddPidFfbBlock injects a `85 01` Report ID prefix here when no Report
     // ID has been emitted yet, so input items get tagged matching the FFB
@@ -106,10 +102,7 @@ public sealed class HidDescriptorBuilder
         return null;
     }
 
-    /// <summary>Begin a Gamepad application collection (Usage Page 0x01, Usage 0x05).
-    /// Note: <see cref="AddPidFfbBlock"/> rejects a Gamepad TLC because DirectInput's
-    /// pid.dll PID FFB enumerator AVs against it; use <see cref="Joystick"/> for
-    /// FFB-capable virtuals.</summary>
+    /// <summary>Begin a Gamepad application collection (Usage Page 0x01, Usage 0x05).</summary>
     public HidDescriptorBuilder Gamepad()
     {
         ThrowIfStarterBuilt();
@@ -117,7 +110,6 @@ public sealed class HidDescriptorBuilder
         _bytes.AddRange(new byte[] { 0x09, 0x05 });       // Usage (Game Pad)
         _bytes.AddRange(new byte[] { 0xA1, 0x01 });       // Collection (Application)
         _appCollectionEndPos = _bytes.Count;
-        _tlcUsage = 0x05;
         _collectionOpen = true;
         _currentPage = 0x01;
         return this;
@@ -131,7 +123,6 @@ public sealed class HidDescriptorBuilder
         _bytes.AddRange(new byte[] { 0x09, 0x04 });       // Usage (Joystick)
         _bytes.AddRange(new byte[] { 0xA1, 0x01 });       // Collection (Application)
         _appCollectionEndPos = _bytes.Count;
-        _tlcUsage = 0x04;
         _collectionOpen = true;
         _currentPage = 0x01;
         return this;
@@ -819,27 +810,31 @@ public sealed class HidDescriptorBuilder
     }
 
     /// <summary>Append the HID PID 1.0 force-feedback report block to the
-    /// descriptor. Emits the full Output-report set the DirectInput PID
-    /// mapper (<c>pid.dll</c>) drives: Set Effect (0x11), Set Envelope
+    /// descriptor. Emits the full Output-report set DirectInput
+    /// drives: Set Effect (0x11), Set Envelope
     /// (0x12), Set Condition (0x13), Set Periodic (0x14), Set Constant
     /// Force (0x15), Set Ramp Force (0x16), Custom Force Data (0x17),
     /// Download Force Sample (0x18), Effect Operation (0x1A), Block Free
     /// (0x1B), Device Control (0x1C), Device Gain (0x1D), Set Custom
-    /// Force (0x1E): plus the single Feature report Create New Effect
-    /// (0x11) used for effect allocation.
+    /// Force (0x1E): plus four Feature reports, Create New Effect
+    /// (0x11), Block Load (0x12), PID Pool (0x13) and PID State (0x14).
     ///
-    /// <para><b>Joystick TLC required.</b> Call <see cref="Joystick"/>
-    /// (Usage 0x04) before <see cref="AddPidFfbBlock"/>. DirectInput's
-    /// <c>pid.dll</c> PID FFB enumerator was written against the
-    /// Joystick TLC corpus (vJoy, SideWinder Force Feedback, Logitech
-    /// wheels, Thrustmaster wheels) and AVs inside
-    /// <c>pid!PID_EffectOperation+0x52</c> when CreateEffect is called
-    /// against a Gamepad TLC. The behavior is pid.dll-architectural
-    /// (DirectX 8-era FFB enumeration code, not OS-build-gated)
-    /// verified empirically on Windows 11 26100 but has been baked
-    /// into pid.dll since FFB enumeration shipped. This method throws
-    /// <see cref="InvalidOperationException"/> if called from a
-    /// <see cref="Gamepad"/> TLC.</para>
+    /// <para><b>The controller numbers the effects.</b> For each effect a
+    /// game makes, DirectInput sends Create New Effect, reads the effect's
+    /// number from Block Load, and writes that number into every report of
+    /// the effect from then on. A game that changes two springs at once says
+    /// which is which. HIDMaestro hands out the numbers 1 to 40 and takes one
+    /// back at Block Free, and all of them at Device Control's Device Reset.
+    /// Your program reads the number from the first byte of each effect
+    /// report. When every number is taken, the game's CreateEffect returns
+    /// DIERR_DEVICEFULL. Through 2.4.4 the block declared neither Block Load
+    /// nor PID Pool, and the reports 0x12 to 0x16 carried number 0.</para>
+    ///
+    /// <para><b>The pool.</b> A controller with this block has a pool of 40
+    /// effects from the moment it exists.
+    /// <see cref="HMController.PublishPidPool"/> replaces it with your
+    /// device's own numbers, and <see cref="HMController.PublishPidState"/>
+    /// sets what PID State answers.</para>
     ///
     /// <para><b>Report ID prefix on input is required and auto-injected.</b>
     /// HID validation rejects a descriptor that mixes untagged input
@@ -851,45 +846,9 @@ public sealed class HidDescriptorBuilder
     /// wire input report size is then <c>InputReportByteSize + 1</c>;
     /// <see cref="HMProfileBuilder.FromDescriptorBuilder"/> derives
     /// this automatically.</para>
-    ///
-    /// <para><b>Why only one Feature report?</b> The vJoy / vJoy-Brunner
-    /// reference descriptor (<c>hidReportDescFfb.h</c>) declares four
-    /// sibling Feature reports: Create New Effect (0x11), Block Load
-    /// (0x12), PID Pool (0x13), PID State (0x14). With HIDMaestro's
-    /// UMDF2 shared-section transport, the four-feature variant causes
-    /// pid.dll to AV inside <c>PID_EffectOperation+0x52</c> the first
-    /// time the consumer calls CreateEffect via DirectInput8 / SharpDX
-    /// (issue #16). The crash reproduces with the exact bytes vJoy
-    /// ships. The block emitted here drops 0x12, 0x13, 0x14 from the
-    /// Feature side and serves them via shared-section
-    /// <c>HidD_GetFeature</c> handling in the driver instead: the
-    /// only configuration that does not AV.</para>
-    ///
-    /// <para><b>Don't add additional Feature reports inside the same
-    /// Application Collection.</b> If you need extra metadata
-    /// reachable via <c>HidD_GetFeature</c>, expose it through
-    /// <see cref="HMController.PublishPidPool"/>,
-    /// <see cref="HMController.PublishPidBlockLoad"/>, or
-    /// <see cref="HMController.PublishPidState"/>: those are served
-    /// by the driver from a separate shared-section path that doesn't
-    /// touch pid.dll's preparsed-data parser.</para>
     /// </summary>
-    /// <exception cref="InvalidOperationException">
-    /// Thrown if the current Application Collection is a Gamepad TLC.
-    /// </exception>
     public HidDescriptorBuilder AddPidFfbBlock()
     {
-        if (_tlcUsage == 0x05)
-        {
-            throw new InvalidOperationException(
-                "AddPidFfbBlock() requires a Joystick (Usage 0x04) Application Collection. " +
-                "DirectInput's pid.dll PID FFB enumerator AVs inside PID_EffectOperation+0x52 " +
-                "when CreateEffect is called against a Gamepad (Usage 0x05) TLC. The behavior " +
-                "is pid.dll-architectural (DirectX 8-era code, not OS-build-gated). Use " +
-                "HidDescriptorBuilder.Joystick() instead, or use Gamepad() for an XInput/WGI " +
-                "rumble path that doesn't go through DirectInput PID FFB.");
-        }
-
         // Auto-inject Report ID 0x01 prefix on input items if no Report
         // ID has been emitted yet. The FFB block's tagged Output reports
         // (0x11, 0x14, 0x15, ...) require input items to also be tagged
@@ -1131,9 +1090,7 @@ public sealed class HidDescriptorBuilder
         d.AddRange(new byte[] { 0x55, 0x00, 0x66, 0x00, 0x00 });
         d.Add(0xC0);
 
-        // Create New Effect (Feature, ID 0x11): the ONLY Feature report
-        // declared inside the TLC. See AddPidFfbBlock summary for why
-        // adding 0x12 / 0x13 / 0x14 Feature reports here AVs pid.dll.
+        // Create New Effect (Feature, ID 0x11)
         d.AddRange(new byte[] { 0x09, 0xAB, 0xA1, 0x02, 0x85, 0x11 });
         d.AddRange(new byte[] { 0x09, 0x25, 0xA1, 0x02 });
         d.AddRange(new byte[] {
@@ -1149,6 +1106,48 @@ public sealed class HidDescriptorBuilder
         d.AddRange(new byte[] { 0x75, 0x0A, 0x95, 0x01, 0xB1, 0x02 });
         d.AddRange(new byte[] { 0x75, 0x06, 0xB1, 0x01 });
         d.Add(0xC0);
+
+        // The three reports the driver answers. Push and Pop leave the
+        // global items as Create New Effect does, for whatever a program
+        // appends after the block.
+        d.Add(0xA4);
+        d.AddRange(new byte[] { 0x05, 0x0F });
+
+        // PID Block Load (Feature, ID 0x12). Its Effect Block Index goes to
+        // 41, one past the numbers of every other report: that is the number
+        // the answer to a full pool carries (driver.c, AllocateEbiInBlockLoad).
+        d.AddRange(new byte[] { 0x09, 0x89, 0xA1, 0x02, 0x85, 0x12 });
+        d.AddRange(new byte[] { 0x09, 0x22, 0x15, 0x01, 0x25, 0x29, 0x35, 0x01, 0x45, 0x29 });
+        d.AddRange(new byte[] { 0x75, 0x08, 0x95, 0x01, 0xB1, 0x02 });
+        d.AddRange(new byte[] { 0x09, 0x8B, 0xA1, 0x02 });
+        d.AddRange(new byte[] { 0x09, 0x8C, 0x09, 0x8D, 0x09, 0x8E });
+        d.AddRange(new byte[] { 0x15, 0x01, 0x25, 0x03, 0x35, 0x01, 0x45, 0x03 });
+        d.AddRange(new byte[] { 0x75, 0x08, 0x95, 0x01, 0xB1, 0x00 });
+        d.Add(0xC0);
+        d.AddRange(new byte[] { 0x09, 0xAC });
+        d.AddRange(new byte[] { 0x15, 0x00, 0x27, 0xFF, 0xFF, 0x00, 0x00, 0x35, 0x00, 0x47, 0xFF, 0xFF, 0x00, 0x00 });
+        d.AddRange(new byte[] { 0x75, 0x10, 0x95, 0x01, 0xB1, 0x02 });
+        d.Add(0xC0);
+
+        // PID Pool (Feature, ID 0x13)
+        d.AddRange(new byte[] { 0x09, 0x7F, 0xA1, 0x02, 0x85, 0x13 });
+        d.AddRange(new byte[] { 0x09, 0x80, 0x75, 0x10, 0x95, 0x01, 0xB1, 0x02 });
+        d.AddRange(new byte[] { 0x09, 0x83, 0x26, 0xFF, 0x00, 0x46, 0xFF, 0x00 });
+        d.AddRange(new byte[] { 0x75, 0x08, 0x95, 0x01, 0xB1, 0x02 });
+        d.AddRange(new byte[] { 0x09, 0xA9, 0x09, 0xAA, 0x25, 0x01, 0x45, 0x01 });
+        d.AddRange(new byte[] { 0x75, 0x01, 0x95, 0x02, 0xB1, 0x02 });
+        d.AddRange(new byte[] { 0x75, 0x06, 0x95, 0x01, 0xB1, 0x03 });
+        d.Add(0xC0);
+
+        // PID State (Feature, ID 0x14), the flags in the order of PidStateFlags
+        d.AddRange(new byte[] { 0x09, 0x92, 0xA1, 0x02, 0x85, 0x14 });
+        d.AddRange(new byte[] { 0x09, 0x22, 0x25, 0x28, 0x45, 0x28 });
+        d.AddRange(new byte[] { 0x75, 0x08, 0x95, 0x01, 0xB1, 0x02 });
+        d.AddRange(new byte[] { 0x09, 0x9F, 0x09, 0xA0, 0x09, 0xA4, 0x09, 0xA5, 0x09, 0xA6, 0x09, 0x94 });
+        d.AddRange(new byte[] { 0x25, 0x01, 0x45, 0x01, 0x75, 0x01, 0x95, 0x06, 0xB1, 0x02 });
+        d.AddRange(new byte[] { 0x75, 0x02, 0x95, 0x01, 0xB1, 0x03 });
+        d.Add(0xC0);
+        d.Add(0xB4);
 
         return d.ToArray();
     }

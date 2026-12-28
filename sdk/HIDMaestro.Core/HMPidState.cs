@@ -52,19 +52,14 @@ public enum PidStateFlags : byte
     EffectPlaying = 1 << 5,
 }
 
-/// <summary>v1.1.37: snapshot of the PID Block Load Report fields the
-/// driver populates synchronously inside its SetFeature(0x11 Create New
-/// Effect) IOCTL handler. Returned by
-/// <see cref="HMController.GetCurrentPidBlockLoad"/>. The consumer reads
-/// this from its <c>OutputReceived</c> handler for Report ID 0x11 to
-/// learn which EBI the driver just assigned: the driver does the picking
-/// now (mirroring vJoy's <c>Ffb_GetNextFreeEffect</c>); the consumer's
-/// role is to observe and wire the EBI to its own effect tracking.</summary>
+/// <summary>The PID Block Load Report as the driver last filled it, for the
+/// most recent Create New Effect on the controller. Returned by
+/// <see cref="HMController.GetCurrentPidBlockLoad"/>.</summary>
 public readonly struct HMPidBlockLoad
 {
     /// <summary>Effect Block Index (1..N) the driver allocated. 0 means
-    /// no effect has been created yet (or the pool was empty when the
-    /// last Create New Effect arrived; check <see cref="LoadStatus"/>).</summary>
+    /// no effect has been created yet. With <see cref="LoadStatus"/> Full it
+    /// is the number past the pool's last, which no effect has.</summary>
     public byte EffectBlockIndex { get; }
 
     /// <summary>Result per HID PID 1.0 §5.5: Success/Full/Error.</summary>
