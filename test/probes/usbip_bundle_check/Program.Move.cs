@@ -346,14 +346,26 @@ internal static partial class Program
             using var locked = Holder("locked");
             ready = locked.StandardOutput.ReadLine();
             named = $"{locked.ProcessName} (process {locked.Id})";
-            var look = Look();
             bool elevated = Environment.IsPrivilegedProcess;
+            // The runtime switches the privilege on in the process's token
+            // once, when a program first asks it for another process's name.
+            // Off, this program cannot open the other, and the look has to
+            // take the privilege itself.
+            bool off = DebugPrivilegeOff();
+            IntPtr own = OpenProcess(0x40 /* PROCESS_DUP_HANDLE */, false, locked.Id);
+            int refusal = own == IntPtr.Zero ? Marshal.GetLastWin32Error() : 0;
+            if (own != IntPtr.Zero) CloseHandle(own);
+            var look = Look();
+            Check("this program has no right to the handles of one that gives nobody any", off && refusal == 5, $"privilege off: {off}, OpenProcess: {refusal}");
             Check(elevated ? "a program this one has no right to is named too" : "a program this one has no right to is reported as not read, and as not protected (not elevated)",
                   ready == "holding" && (elevated
                       ? look.HeldBy != null && look.HeldBy.Contains(named) && !look.Guarded.Contains(locked.Id)
                       : (look.HeldBy == null || !look.HeldBy.Contains(named)) && look.Guarded.Contains(locked.Id)) && !look.Protected.Contains(locked.Id),
                   $"{ready}: {named}");
-            Check("the look leaves its privilege behind on no thread of the pool or this one", !OpenThreadToken(new IntPtr(-2), 8, true, out _) && Marshal.GetLastWin32Error() == 1008 /* ERROR_NO_TOKEN */);
+            own = OpenProcess(0x40, false, locked.Id);
+            refusal = own == IntPtr.Zero ? Marshal.GetLastWin32Error() : 0;
+            if (own != IntPtr.Zero) CloseHandle(own);
+            Check("and has none after the look, whose privilege was its own thread's alone", refusal == 5, $"OpenProcess: {refusal}");
             if (elevated)
                 Check("Windows' own protected processes are told from the rest", look.Protected.Any(pid => VhciClient.Named(pid).StartsWith("csrss ")) && !look.Guarded.Any(pid => VhciClient.Named(pid).StartsWith("LsaIso ")));
             Console.WriteLine($"  [NOTE] not read on this PC{(elevated ? "" : ", without the privilege")}: {look.Protected.Count} protected ({string.Join(", ", look.Protected.Select(VhciClient.Named))}), " +
@@ -390,8 +402,36 @@ internal static partial class Program
     [DllImport("advapi32.dll", SetLastError = true)]
     static extern bool SetKernelObjectSecurity(IntPtr handle, uint info, byte[] descriptor);
 
+    /// <summary>Switches SeDebugPrivilege off in this process's token. True
+    /// also where the token does not have it.</summary>
+    static bool DebugPrivilegeOff()
+    {
+        if (!OpenProcessToken(new IntPtr(-1), 0x20 /* TOKEN_ADJUST_PRIVILEGES */, out IntPtr token)) return false;
+        try
+        {
+            // TOKEN_PRIVILEGES: a count of one, the LUID at 4, no attribute.
+            var state = new byte[16];
+            state[0] = 1;
+            return LookupPrivilegeValueW(null, "SeDebugPrivilege", out long luid) && BitConverter.TryWriteBytes(state.AsSpan(4), luid)
+                && AdjustTokenPrivileges(token, false, state, 0, IntPtr.Zero, IntPtr.Zero);
+        }
+        finally { CloseHandle(token); }
+    }
+
     [DllImport("advapi32.dll", SetLastError = true)]
-    static extern bool OpenThreadToken(IntPtr thread, uint access, bool openAsSelf, out IntPtr token);
+    static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool LookupPrivilegeValueW(string? system, string name, out long luid);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool AdjustTokenPrivileges(IntPtr token, bool disableAll, byte[] state, int length, IntPtr previous, IntPtr returned);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+
+    [DllImport("kernel32.dll")]
+    static extern bool CloseHandle(IntPtr handle);
 
     [DllImport("ntdll.dll")]
     static extern int NtQuerySystemInformation(int infoClass, byte[] info, int length, out int written);
