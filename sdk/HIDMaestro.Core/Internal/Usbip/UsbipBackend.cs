@@ -69,6 +69,7 @@ internal static class UsbipBackend
             registered = true;
             BeforeAttach?.Invoke(device);
             device.NotePriorLife();
+            device.RefreshRecords();
             try { device.SetVhciPortIfAttached(VhciClient.Attach("127.0.0.1", server.Port, device.BusId)); }
             catch (System.ComponentModel.Win32Exception) when (PortsFull(out _, out _))
             {
@@ -679,6 +680,7 @@ internal static class UsbipBackend
         bool GiveUp() => (off ??= device.Retired ? "its controller is taken off"
             : Evicted() ? "a program takes every HIDMaestro device off" : null) != null;
         long began = System.Diagnostics.Stopwatch.GetTimestamp();
+        device.RefreshRecords();
         int at;
         try { at = VhciClient.Attach("127.0.0.1", server.Port, device.BusId, GiveUp); }
         catch (OperationCanceledException) when (off != null) { return off; }

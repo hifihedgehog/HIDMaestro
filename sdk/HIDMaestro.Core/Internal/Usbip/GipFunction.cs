@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using Microsoft.Win32;
 
 namespace HIDMaestro.Internal.Usbip;
 
@@ -112,6 +113,58 @@ internal static class GipFunction
     /// <summary>The product string Windows' GIP driver gives the HID child
     /// it makes, from the model's <c>hidChild</c>.</summary>
     internal static string HidChildProduct => Root.GetProperty("hidChild").GetProperty("product").GetString()!;
+
+    // What Windows gives a device that is part of the PC itself.
+    private static readonly Guid s_noContainer = new("00000000-0000-0000-ffff-ffffffffffff");
+
+    /// <summary>Called just before each attach of a GIP function. Windows
+    /// puts xinputhid on the pad's HID child as the child first arrives, and
+    /// the child's record keeps that driver for every later life of the
+    /// identity. A setup that updates the driver of every HID device takes
+    /// xinputhid off the record, and Windows then starts each later life on
+    /// the driver the record names: a HID program reads the pad and XInput
+    /// does not find it (Windows Sandbox, 2026-12-27). So a record with a
+    /// driver and without xinputhid among its filters gets
+    /// CONFIGFLAG_REINSTALL, and Windows picks the driver again as the child
+    /// arrives. The child is the one with the container ID of
+    /// <paramref name="usbInstanceId"/>'s record. Windows makes that ID from
+    /// the device's VID, PID, version and serial, so no other device's record
+    /// is written.</summary>
+    internal static void RefreshChildRecord(string usbInstanceId)
+    {
+        try
+        {
+            using var records = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum");
+            using var usb = records?.OpenSubKey(usbInstanceId);
+            if (!Guid.TryParse(usb?.GetValue("ContainerID") as string, out Guid container) || container == s_noContainer) return;
+            using var hid = records!.OpenSubKey("HID");
+            string prefix = $"VID_{HidChild.Vid:X4}&PID_{HidChild.Pid:X4}&IG_";
+            foreach (string device in hid?.GetSubKeyNames() ?? Array.Empty<string>())
+            {
+                if (!device.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                using var instances = hid!.OpenSubKey(device);
+                foreach (string instance in instances?.GetSubKeyNames() ?? Array.Empty<string>())
+                {
+                    using (var child = instances!.OpenSubKey(instance))
+                    {
+                        if (!Guid.TryParse(child?.GetValue("ContainerID") as string, out Guid its) || its != container) continue;
+                        if (child!.GetValue("Driver") is not string) continue;
+                        if (child.GetValue("UpperFilters") is string[] filters && filters.Contains("xinputhid", StringComparer.OrdinalIgnoreCase)) continue;
+                    }
+                    const int CONFIGFLAG_REINSTALL = 0x20;
+                    using var record = instances.OpenSubKey(instance, writable: true);
+                    if (record == null) continue;
+                    int flags = record.GetValue("ConfigFlags") is int f ? f : 0;
+                    record.SetValue("ConfigFlags", flags | CONFIGFLAG_REINSTALL, RegistryValueKind.DWord);
+                    DeviceOrchestrator.LogDiag($"      HID\\{device}\\{instance} has a driver without xinputhid, so Windows installs this device again");
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            DeviceOrchestrator.LogDiag($"      {usbInstanceId}: its HID child's record takes no reinstall flag: {e.Message}");
+        }
+    }
 
     /// <summary>A model file's <c>gipFunction</c>, read through the
     /// catalog's strict model format first, so a key the format lacks is

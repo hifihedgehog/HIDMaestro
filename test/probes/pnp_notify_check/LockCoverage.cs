@@ -147,6 +147,10 @@ internal static class LockCoverage
         // registration's hold too.
         ("writable: true", "RefreshRecord", "CONFIGFLAG_REINSTALL"),
         (".SetValue(\"ConfigFlags\"", "RefreshRecord", "CONFIGFLAG_REINSTALL"),
+        // The same flag on the record of a USB/IP pad's own HID child, before
+        // the attach that brings the child back.
+        ("writable: true", "RefreshChildRecord", "RefreshChildRecord"),
+        (".SetValue(\"ConfigFlags\"", "RefreshChildRecord", "RefreshChildRecord"),
         // The Everything cleanup's Device Parameters deletes.
         ("\"reg.exe\"", "DeleteDeviceParametersOf", "Device Parameters"),
         // The interface-class key the cleanup's deletes go through, each

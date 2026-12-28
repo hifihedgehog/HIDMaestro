@@ -1521,7 +1521,9 @@ public static partial class DeviceManager
     /// writes, the xinputhid a software registration takes off the record it
     /// takes over and the flag in ConfigFlags with which it has Windows
     /// install that record again (DriverDeploy.RefreshRecord), each inside
-    /// its registration's hold, a software
+    /// its registration's hold, that same CONFIGFLAG_REINSTALL on the record
+    /// of a wired Xbox pad's HID child before the pad's own USB/IP attach
+    /// (GipFunction.RefreshChildRecord), a software
     /// parent's ParentIdPrefix after its registration, and the
     /// ControllerIndex value in Device Parameters. The Everything
     /// cleanup deletes every HIDMaestro instance's Device Parameters after

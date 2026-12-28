@@ -232,12 +232,59 @@ internal static unsafe partial class Program
             }
             Umdf2Haptics(ctx, profile);
         }
+        if (ids.Count > 0 && ctx.GetProfile(ids[0]) is { } again) AfterAnotherDriver(ctx, again);
 
         try { control?.Dispose(); } catch { }
         if (controlInstance.Length > 0)
             Check("the positive control's devnode is gone after Dispose", WaitUntil(() => Node(controlInstance) == null, 30_000));
         Console.WriteLine($"\n  not-present USB records this run leaves: {string.Join(", ", left)}");
         return 0;
+    }
+
+    /// <summary>A pad's next life after a setup put another driver on every
+    /// HID device: Windows keeps the record of the pad's HID child, and it
+    /// names no xinputhid any more. The check takes the filter's name off the
+    /// record of its own pad while that is away, creates the pad again under
+    /// the same identity, and XInput must list it.</summary>
+    static void AfterAnotherDriver(HMContext ctx, HMProfile profile)
+    {
+        const string key = "gip-persona-check-next-life";
+        string name = $"{profile.Id}, next life after another driver";
+        HMController? pad = null;
+        try
+        {
+            pad = ctx.CreateController(profile, key, HMBackend.Usbip);
+            string instance = $@"USB\VID_{profile.VendorId:X4}&PID_{profile.ProductId:X4}\{DeviceIdentity.Resolve(pad.IdentityKey, pad.TransportIndex).SyntheticSerial}";
+            string? child = null;
+            WaitUntil(() => (child = Descendants(instance).Where(c => c.Info.UpperFilters.Contains("xinputhid", StringComparer.OrdinalIgnoreCase)).Select(c => c.Id).FirstOrDefault()) != null, 30_000);
+            Check($"{name}: the first life's HID child carries xinputhid", child != null, child ?? string.Join(" ; ", Descendants(instance).Select(c => c.Id)));
+            pad.Dispose();
+            pad = null;
+            if (child == null) return;
+            Check($"{name}: its HID child is gone after Dispose", WaitUntil(() => Node(child) == null, 30_000));
+            using (var record = Microsoft.Win32.Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\{child}", writable: true))
+            {
+                bool kept = record?.GetValue("Driver") is string && record.GetValue("UpperFilters") is string[];
+                Check($"{name}: Windows keeps the child's record with its driver and the filter", kept, child);
+                if (!kept) return;
+                record!.DeleteValue("UpperFilters");
+            }
+            uint before = ConnectedSlots();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            pad = ctx.CreateController(profile, key, HMBackend.Usbip);
+            long createdMs = clock.ElapsedMilliseconds;
+            var mark = new HMGamepadState { Buttons = HMButton.A };
+            bool read = WaitUntil(() =>
+            {
+                pad.SubmitState(in mark);
+                return Enumerable.Range(0, 4).Any(i => (before & (1u << i)) == 0 && XInputGetState((uint)i, out var s) == 0 && s.Gamepad.wButtons == 0x1000);
+            }, 10_000);
+            var node = Node(child);
+            Check($"{name}: xinputhid is on its HID child again, and XInput reads its A", read && node is { Started: true, Problem: 0 } && node.UpperFilters.Contains("xinputhid", StringComparer.OrdinalIgnoreCase),
+                  $"created in {createdMs} ms, slots {Slots(before)} before and {Slots(ConnectedSlots())} now, {(node == null ? "no such child" : $"filters {string.Join(",", node.UpperFilters)} INF {node.Inf} problem {node.Problem}")}");
+        }
+        catch (Exception e) { Check($"{name}: ran to its end", false, e.ToString()); }
+        finally { try { pad?.Dispose(); } catch { } }
     }
 
     /// <summary>The same haptics output report on the profile's UMDF2 form,

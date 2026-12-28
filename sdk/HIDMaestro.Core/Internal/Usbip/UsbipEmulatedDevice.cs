@@ -133,6 +133,18 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
     internal void NotePriorLife() =>
         _priorArrival = Descriptors.UsbInstanceId is { } id ? DeviceManager.ArrivalInTree(id) : 0;
 
+    // True for a pad on the GIP function.
+    private readonly bool _gip;
+
+    /// <summary>Called just before each attach. Windows starts the device's
+    /// children from the records their last life left, so a record another
+    /// program's setup changed is set up again first
+    /// (<see cref="GipFunction.RefreshChildRecord"/>).</summary>
+    internal void RefreshRecords()
+    {
+        if (_gip && Descriptors.UsbInstanceId is { } id) GipFunction.RefreshChildRecord(id);
+    }
+
     /// <summary>False while the device in the tree under this one's name is
     /// the one before it. Windows keeps no two of one name there, and each
     /// has the time it arrived.</summary>
@@ -543,6 +555,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
         var presentation = UsbPresentation.Resolve(profile);
         Presentation = presentation;
         _derived = presentation.Derived;
+        _gip = profile.ReportsOnGipInterface;
         _stamp = _derived ? UsbNodeStamp.For(profile) : default;
         _unnumberedOutputs = _derived && profile.UnnumberedOutputs;
         _reportsOnChange = _derived && profile.XinputhidOnTransport;
