@@ -155,7 +155,7 @@ static int HidStart(Ctl *c, PlanProfile *p, int fm, const char *label)
     memset(c, 0, sizeof(*c));
     c->p = p;
     SdkCreate(&c->sdk, 0, SDK_ALL);
-    if (p->hasPidRids) SdkPidCreate(&c->sdk, p->pidRids);
+    if (p->hasPidRids) SdkPidCreate(&c->sdk, p->pidRids, 0);
     ConfigWrite(p, 0);
     if (fm) ConfigOverrideDword(0, "FunctionMode", 1);
     c->dev = DeviceAdd(0);

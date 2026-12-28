@@ -3796,7 +3796,9 @@ function Scenario-Digitizer {
 # the numbers, a full pool, a reset, the pool and the state of a USB/IP
 # device over a socket, then the live run's checks against recorded lines
 # with one fault at a time. Live, on each backend: a 64-bit and a 32-bit
-# game on a joystick and on a gamepad, every report compared.
+# game on a joystick and on a gamepad, every report compared, and a
+# Windows.Gaming.Input program. Both learn from the state the program
+# publishes that an effect has ended.
 function Scenario-Ffb-Game {
     $failed = @()
     try {
@@ -3807,7 +3809,7 @@ function Scenario-Ffb-Game {
     foreach ($backend in $backends) {
         try {
             Invoke-Probe -Dir 'ffb_game_check' -Exe 'FfbGameCheck.exe' -Arguments "live $backend" -Tag "live-$backend" -SkipCodes @(2) `
-                         -Message "a DirectInput game's forces on $backend no longer arrive whole and under their effects' numbers (see probe stdout)"
+                         -Message "a game's forces on $backend no longer arrive whole and under their effects' numbers, or it no longer learns that one has ended (see probe stdout)"
         } catch { $failed += $_.Exception.Message }
     }
     if ($failed.Count -gt 0) { throw ($failed -join ' AND ') }

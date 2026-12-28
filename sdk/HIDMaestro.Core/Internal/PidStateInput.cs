@@ -73,13 +73,6 @@ internal sealed class PidStateInput
     public bool CanSend(byte effectBlockIndex) =>
         _alone && (effectBlockIndex != 0 || _items[0] is not { } number || number.Field.LogicalMin > 0);
 
-    /// <summary>Whether two input reports are both this one and name the same
-    /// effect.</summary>
-    public bool SameEffect(byte[] a, byte[] b) =>
-        a.Length == FrameBytes && b.Length == FrameBytes && a[0] == ReportId && b[0] == ReportId
-        && (_items[0] is not { } n
-            || HidReportMap.ReadData(a.AsSpan(1), n.Field, n.Element) == HidReportMap.ReadData(b.AsSpan(1), n.Field, n.Element));
-
     /// <summary>The report with this state in it. A flag the descriptor has
     /// no item for is left out.</summary>
     public byte[] Compose(byte effectBlockIndex, byte flags)

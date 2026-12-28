@@ -236,7 +236,10 @@ HmSection *SectionNew(const WCHAR *name, size_t size)
 {
     HmSection *s = (HmSection *)ObjNew(sizeof(HmSection), HK_SECTION, name);
     s->size = size;
-    s->buf = (uint8_t *)calloc(1, size);
+    /* Windows backs a section with whole pages, zero past its size, and a
+     * view may reach to the end of the last one. */
+    s->room = (size + 0xFFF) & ~(size_t)0xFFF;
+    s->buf = (uint8_t *)calloc(1, s->room);
     if (!s->buf) HmFail("out of memory");
     s->o.owner = OWN_ADMINS;
     s->o.hasDacl = TRUE;
@@ -669,7 +672,7 @@ LPVOID WINAPI HmMapViewOfFile(HANDLE hFileMappingObject, DWORD dwDesiredAccess, 
     HmObj *o = ObjFromHandle(hFileMappingObject);
     if (!o || o->kind != HK_SECTION) HmFail("MapViewOfFile on a handle that is no section");
     HmSection *s = (HmSection *)o;
-    if (dwFileOffsetHigh || dwFileOffsetLow || dwNumberOfBytesToMap > s->size) {
+    if (dwFileOffsetHigh || dwFileOffsetLow || dwNumberOfBytesToMap > s->room) {
         g_lastError = ERROR_ACCESS_DENIED;
         return NULL;
     }

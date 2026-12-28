@@ -145,10 +145,9 @@ typedef struct _HM_FEATURE_SLOT {
 /* The items of the PID State report a program publishes: the effect block
  * index and the six flags of State_Flags (k_pidStateUsages). */
 #define HM_PID_STATE_ITEMS          7
-/* How many states a program can publish before the driver's worker takes them
- * (HIDMAESTRO_SHARED_PID_STATE.StateReports): one for each of the 40 effect
- * numbers and more. */
-#define HIDMAESTRO_PID_STATE_SLOTS  64
+/* The words of a bitmap with one bit for each effect number a report can
+ * carry, 0 to 255 (HIDMAESTRO_SHARED_PID_STATE.StateWaiting). */
+#define HM_PID_STATE_WORDS          8
 
 /* v2.0.0: what the driver writes into DriverConfigError before it fails a
  * start under the version contract, naming the value it could not read. */
@@ -272,15 +271,15 @@ typedef struct _DEVICE_CONTEXT {
         UCHAR  Bits;
     } PidStateItem[HM_PID_STATE_ITEMS];
 
-    /* 2.4.5: the states a program published that no read has carried yet,
-     * oldest first, as the section's slots hold them. An effect has its
-     * newest state here and no other (QueueStateReports). Under InputLock. */
-    USHORT  StateQueue[HIDMAESTRO_PID_STATE_SLOTS];
-    ULONG   StateQueued;
-    /* The section's StateReportEpoch as the worker read it last, and how
-     * many of that epoch's states it has taken. Worker thread only. */
-    ULONG   StateEpoch;
-    ULONG   StateTaken;
+    /* 2.4.5: the effect number of the last state a read carried, behind
+     * which the search for the next one starts, and whether a state was the
+     * last report of all, so that a waiting frame has the next turn
+     * (TakeReportLocked). Under InputLock. */
+    UCHAR   StateLast;
+    BOOLEAN StateWentLast;
+    /* The section's StateReportCount as the worker read it last. Worker
+     * thread only. */
+    ULONG   StateSeen;
 
     /* v2.0.0: the version contract held at add (decision (c)): the version
      * section of the index the identity entry names speaks protocol 4 and
@@ -894,38 +893,40 @@ typedef struct _HIDMAESTRO_SHARED_PID_STATE {
      * leaves zeros here. */
     volatile ULONG  EbiAllocBitmapHigh;
 
-    /* 2.4.5: every state the program published, for the PID State input
-     * report (QueueStateReports). State_EffectBlockIndex and State_Flags
-     * above hold the latest one, which a request for the report gets. A game
-     * learns that an effect is over from the report the device sends by
-     * itself, so no state may be lost behind the next one. The SDK puts each
-     * into slot StateReportCount mod HIDMAESTRO_PID_STATE_SLOTS, the effect's
-     * number in the low byte and the flags in the high one, and counts it
-     * after that. It raises StateReportEpoch each time it sets the section
-     * up, where the count starts over. An SDK before 2.4.5 leaves all of it
-     * zero: its section is shorter and ends inside the same page. Outside
-     * the seqlock, since each slot is written and read whole. The state a
-     * Device Reset leaves is the driver's own to send, where the SDK set
-     * StateReportAtReset above (ResetPidState). */
-    volatile ULONG  StateReportEpoch;
+    /* 2.4.5: the states that wait for a read, for the PID State input report
+     * (TakeStateLocked). A game learns that an effect is over from the report
+     * the device sends by itself, so each effect's newest state goes out
+     * however many the program publishes before a read comes. Each effect
+     * number has a bit in StateWaiting and in StatePlaying, number 0 for a
+     * change that belongs to no effect. The device's own flags are those of
+     * State_Flags above, the latest published. The SDK writes the state, sets
+     * the number's bit in StateWaiting last, and counts StateReportCount up,
+     * by which the worker tells a wake that brought a state from one that
+     * brought nothing. The driver clears the bit before it reads the state it
+     * sends. A Device Reset takes every state back and leaves one of its own,
+     * where the SDK set StateReportAtReset above (ResetPidState). An SDK
+     * before 2.4.5 leaves all of it zero: its section is shorter and ends
+     * inside the same page. */
     volatile ULONG  StateReportCount;
-    volatile USHORT StateReports[HIDMAESTRO_PID_STATE_SLOTS];
+    volatile LONG   StateWaiting[HM_PID_STATE_WORDS];
+    volatile LONG   StatePlaying[HM_PID_STATE_WORDS];
 } HIDMAESTRO_SHARED_PID_STATE, *PHIDMAESTRO_SHARED_PID_STATE;
 #pragma pack(pop)
 C_ASSERT(FIELD_OFFSET(HIDMAESTRO_SHARED_PID_STATE, BlockLoadIndexMax) == 34);
 C_ASSERT(FIELD_OFFSET(HIDMAESTRO_SHARED_PID_STATE, StateReportAtReset) == 35);
 C_ASSERT(FIELD_OFFSET(HIDMAESTRO_SHARED_PID_STATE, EbiAllocBitmapHigh) == 36);
-C_ASSERT(FIELD_OFFSET(HIDMAESTRO_SHARED_PID_STATE, StateReportEpoch) == 40);
-C_ASSERT(FIELD_OFFSET(HIDMAESTRO_SHARED_PID_STATE, StateReportCount) == 44);
-C_ASSERT(FIELD_OFFSET(HIDMAESTRO_SHARED_PID_STATE, StateReports) == 48);
-C_ASSERT(sizeof(HIDMAESTRO_SHARED_PID_STATE) == 176);
+C_ASSERT(FIELD_OFFSET(HIDMAESTRO_SHARED_PID_STATE, StateReportCount) == 40);
+C_ASSERT(FIELD_OFFSET(HIDMAESTRO_SHARED_PID_STATE, StateWaiting) == 44);
+C_ASSERT(FIELD_OFFSET(HIDMAESTRO_SHARED_PID_STATE, StatePlaying) == 76);
+C_ASSERT(sizeof(HIDMAESTRO_SHARED_PID_STATE) == 108);
 
 /* The most effects a game holds at once on any device: the effect numbers
  * the PID reports of HidDescriptorBuilder.AddPidFfbBlock declare, 1 to 40. */
 #define HIDMAESTRO_PID_MAX_EFFECTS 40
 
-/* State_Flags bits (PidStateFlags): what runs, Device Paused and Effect
- * Playing, and Actuators Enabled. */
+/* State_Flags bits (PidStateFlags): Effect Playing, what runs (that one and
+ * Device Paused), and Actuators Enabled. */
+#define HIDMAESTRO_PID_STATE_PLAYING 0x20
 #define HIDMAESTRO_PID_STATE_RUN     0x21
 #define HIDMAESTRO_PID_STATE_ENABLED 0x02
 

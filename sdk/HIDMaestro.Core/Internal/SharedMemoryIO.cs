@@ -113,11 +113,11 @@ internal static partial class SharedMemoryIO
     //   UCHAR   BlockLoadIndexMax           offset 34  (2.4.5: 0=no Block Load declared)
     //   UCHAR   StateReportAtReset          offset 35  (2.4.5: 1=the driver sends a reset's state)
     //   ULONG   EbiAllocBitmapHigh          offset 36  (2.4.5: numbers 33 to 40)
-    //   ULONG   StateReportEpoch            offset 40  (2.4.5)
-    //   ULONG   StateReportCount            offset 44  (2.4.5)
-    //   USHORT  StateReports[64]            offset 48  (2.4.5: number, flags)
-    //   total: 176 bytes, 40 before 2.4.5
-    public const int PID_STATE_SIZE                  = 176;
+    //   ULONG   StateReportCount            offset 40  (2.4.5)
+    //   LONG    StateWaiting[8]             offset 44  (2.4.5: a bit for each effect number)
+    //   LONG    StatePlaying[8]             offset 76  (2.4.5: a bit for each effect number)
+    //   total: 108 bytes, 40 before 2.4.5
+    public const int PID_STATE_SIZE                  = 108;
     public const int PID_OFFSET_SEQNO                = 0;
     public const int PID_OFFSET_ENABLED              = 4;
     public const int PID_OFFSET_BL_EBI               = 8;
@@ -139,10 +139,9 @@ internal static partial class SharedMemoryIO
     public const int PID_OFFSET_BL_INDEX_MAX         = 34;
     public const int PID_OFFSET_STATE_AT_RESET       = 35;
     public const int PID_OFFSET_EBI_BITMAP_HIGH      = 36;
-    public const int PID_OFFSET_STATE_EPOCH          = 40;
-    public const int PID_OFFSET_STATE_COUNT          = 44;
-    public const int PID_OFFSET_STATE_SLOTS          = 48;
-    public const int PID_STATE_SLOTS                 = 64;
+    public const int PID_OFFSET_STATE_COUNT          = 40;
+    public const int PID_OFFSET_STATE_WAITING        = 44;
+    public const int PID_OFFSET_STATE_PLAYING        = 76;
 
     /// <summary>The most effects a game holds at once on any device, the
     /// driver's HIDMAESTRO_PID_MAX_EFFECTS: the effect numbers the PID
@@ -997,12 +996,13 @@ internal static partial class SharedMemoryIO
             // then, GetFeature(0x13) returns STATUS_NO_SUCH_DEVICE
             // per the vJoy "FFB not enabled" convention, but if a path
             // ever bypasses that gate, sane bytes are present.
-            // The epoch goes up where everything else starts over, so a
-            // driver that still holds an earlier controller's section takes
-            // this one's states from the first (driver.c QueueStateReports).
-            int epoch = Marshal.ReadInt32(view, PID_OFFSET_STATE_EPOCH) + 1;
+            // The count of states goes on where everything else starts over,
+            // so a driver that still holds an earlier controller's section
+            // sees this one's first state as a new one (driver.c
+            // DeliverStates).
+            int count = Marshal.ReadInt32(view, PID_OFFSET_STATE_COUNT);
             Marshal.Copy(new byte[PID_STATE_SIZE], 0, view, PID_STATE_SIZE);
-            Marshal.WriteInt32(view, PID_OFFSET_STATE_EPOCH, epoch);
+            Marshal.WriteInt32(view, PID_OFFSET_STATE_COUNT, count);
             Marshal.WriteInt16(view, PID_OFFSET_POOL_RAMSIZE, 200);
             Marshal.WriteByte (view, PID_OFFSET_POOL_MAXSIM, 10);
             // MemoryManagement stays 0 (host-managed pool, no shared param blocks).
@@ -1049,12 +1049,9 @@ internal static partial class SharedMemoryIO
             var (ram, effects, managed, shared) = Usbip.FeatureStubTable.PidPool(profile)
                 ?? (PID_MAX_RAM, (byte)ids.EffectNumbers, true, true);
             WritePidPool(view, ref seqNo, ram, effects, managed, shared);
-            WritePidState(view, ref seqNo, 0, PID_STATE_READY);
-            if (PidStateInput.Find(profile.GetOrBuildReportMap()) is { } report && report.CanSend(0))
-            {
-                Marshal.WriteByte(view, PID_OFFSET_STATE_AT_RESET, 1);
-                WritePidStateReport(view, 0, PID_STATE_READY);
-            }
+            bool sends = PidStateInput.Find(profile.GetOrBuildReportMap()) is { } report && report.CanSend(0);
+            if (sends) Marshal.WriteByte(view, PID_OFFSET_STATE_AT_RESET, 1);
+            WritePidState(view, ref seqNo, 0, PID_STATE_READY, sends);
         }
     }
 
@@ -1078,11 +1075,16 @@ internal static partial class SharedMemoryIO
     internal static unsafe void PidStateBeginWrite(IntPtr view, ref uint seqNo)
     {
         ref int word = ref *(int*)((byte*)view + PID_OFFSET_SEQNO);
-        for (int spin = 0; spin < 64 && (Volatile.Read(ref word) & 1) != 0; spin++)
-            Thread.SpinWait(16);
+        int spin = 0;
         while (true)
         {
             int seen = Volatile.Read(ref word);
+            if ((seen & 1) != 0 && spin < 64)
+            {
+                spin++;
+                Thread.SpinWait(16);
+                continue;
+            }
             uint start = ((uint)seen + 1) | 1;
             // A full fence: the odd number is out before any field.
             if (Interlocked.CompareExchange(ref word, (int)start, seen) == seen)
@@ -1182,32 +1184,31 @@ internal static partial class SharedMemoryIO
         Marshal.WriteByte(view, PID_OFFSET_BL_INDEX_MAX,       blockLoadIndexMax);
     }
 
-    /// <summary>Publish PID State Report fields.</summary>
-    public static void WritePidState(IntPtr view, ref uint seqNo,
-                                     byte effectBlockIndex, byte stateFlags)
+    /// <summary>Publish PID State Report fields. With <paramref name="send"/>
+    /// the state is marked for the UMDF2 driver to send as the PID State input
+    /// report (driver.c TakeStateLocked): the effect's bit in StateWaiting
+    /// comes last, so the driver finds the whole state behind it. The caller
+    /// then signals the input event, on which the driver's worker waits. A
+    /// Device Reset writes the same fields inside the seqlock, so a state is
+    /// there before the reset, which takes it back, or after it.</summary>
+    public static unsafe void WritePidState(IntPtr view, ref uint seqNo,
+                                            byte effectBlockIndex, byte stateFlags, bool send = false)
     {
         lock (s_pidStateViews)
         {
             PidStateBeginWrite(view, ref seqNo);
             Marshal.WriteByte(view, PID_OFFSET_STATE_EBI,   effectBlockIndex);
             Marshal.WriteByte(view, PID_OFFSET_STATE_FLAGS, stateFlags);
+            if (send)
+            {
+                int word = effectBlockIndex / 32 * 4, bit = 1 << effectBlockIndex % 32;
+                ref int playing = ref *(int*)((byte*)view + PID_OFFSET_STATE_PLAYING + word);
+                if ((stateFlags & (byte)PidStateFlags.EffectPlaying) != 0) Interlocked.Or(ref playing, bit);
+                else Interlocked.And(ref playing, ~bit);
+                Interlocked.Or(ref *(int*)((byte*)view + PID_OFFSET_STATE_WAITING + word), bit);
+                Interlocked.Increment(ref *(int*)((byte*)view + PID_OFFSET_STATE_COUNT));
+            }
             PidStateEndWrite(view, ref seqNo);
-        }
-    }
-
-    /// <summary>Put a state in the section's next slot, for the UMDF2 driver
-    /// to send as the PID State input report (driver.c QueueStateReports). The
-    /// caller then signals the input event, on which the driver's worker
-    /// waits. The slot is one 16-bit store, and the count after it a release
-    /// store, so the driver never reads half a state.</summary>
-    internal static unsafe void WritePidStateReport(IntPtr view, byte effectBlockIndex, byte stateFlags)
-    {
-        lock (s_pidStateViews)
-        {
-            byte* v = (byte*)view;
-            uint count = *(uint*)(v + PID_OFFSET_STATE_COUNT);
-            *(ushort*)(v + PID_OFFSET_STATE_SLOTS + count % PID_STATE_SLOTS * 2) = (ushort)(effectBlockIndex | stateFlags << 8);
-            Volatile.Write(ref *(uint*)(v + PID_OFFSET_STATE_COUNT), count + 1);
         }
     }
 

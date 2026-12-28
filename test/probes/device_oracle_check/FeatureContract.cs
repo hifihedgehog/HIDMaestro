@@ -51,6 +51,8 @@
 //     without report IDs, for a device's own input report 0x14, for the PID
 //     State report, for a buffer shorter than the report, after a program's
 //     end and at the next program's first report
+//   - the force feedback state as an input report, beside the USB/IP
+//     device's (PidStateContract.cs)
 //   - the key a dualsense-bt then an xbox-360-wired create leave on one
 //     index answers no Sony byte
 using System;
@@ -103,6 +105,7 @@ internal static class FeatureContract
             Unconfigured(c, catalog, tree, oracle, work);
             InputLengths(c, catalog, tree, oracle, work);
             PolledReports(c, catalog, tree, oracle, work);
+            PidStateContract.Run(c, catalog, tree, oracle, work);
         }
         catch (Exception e)
         {
@@ -185,8 +188,9 @@ internal static class FeatureContract
 
     /// <summary>A case of <see cref="PolledReports"/>: its stream, the
     /// plan's profile, its steps in order, and with <paramref name="Reads"/>
-    /// what the stream's READ_REPORTs must carry.</summary>
-    sealed record PolledCase(string Stream, string Device, string Name, Step[] Steps, string[]? Reads = null);
+    /// what the stream's READ_REPORTs must carry. <paramref name="Prepare"/>
+    /// is the script line ahead of the device.</summary>
+    sealed record PolledCase(string Stream, string Device, string Name, Step[] Steps, string[]? Reads = null, string Prepare = "");
 
     /// <summary>A joystick whose input report 0x14 is the PID State report:
     /// report 1 with X and Y, then a Logical Collection of usage 0x92 on the
@@ -266,6 +270,8 @@ internal static class FeatureContract
         byte[] huge = Convert.FromHexString(PidStateDescriptor.Replace("8514", "8514" + "750897FFFFFF1F8103"));
         var hugeValues = With(With(config[pid.Id], "ReportDescriptor", RegBinary, huge), "InputReportId", RegBinary, null);
 
+        var (ram, effects, managed, shared) = FeatureStubTable.PidPool(sidewinder) ?? throw new InvalidOperationException("the SideWinder gives no PID Pool answer");
+        string sidewinderPool = $"13{(byte)ram:X2}{ram >> 8:X2}{effects:X2}{(managed ? 1 : 0) | (shared ? 2 : 0):X2}";
         var cases = new List<PolledCase>
         {
             new("polled-ids", "keys", "five input reports: each ID gets its own latest report, one that has not gone out or that the descriptor does not declare is refused", new[]
@@ -314,22 +320,31 @@ internal static class FeatureContract
             {
                 Ask(0x14, 3, "140000"),
                 Data("1122"), Ask(0x14, 64, "140000"), Ask(0x14, 2, TooShort),
-                Do("pidstate 5 0x13"),
+                Do("pidstate 5 0x13 send"),
                 Ask(0x14, 64, "14050B"), Ask(0x01, 64, "011122"),
             }),
             new("polled-pid-sent", "pid", "a PID State report the program sends itself answers until the next program's first report, and then the published state again", new[]
             {
-                Do("pidstate 6 0x02"), Ask(0x14, 64, "140602"),
+                Do("pidstate 6 0x02 send"), Ask(0x14, 64, "140602"),
                 Extended("140715"), Data("1122"), Ask(0x14, 64, "140715"), Ask(0x01, 64, "011122"),
-                Do("pidstate 7 0x20"), Ask(0x14, 64, "140715"),
+                Do("pidstate 7 0x20 send"), Ask(0x14, 64, "140715"),
                 Do("sdkexit"), Ask(0x14, 64, "140715"),
                 Data("3344"), Ask(0x14, 64, "140710"), Ask(0x01, 64, "013344"),
             }),
+            // The pool is the one its create publishes.
             new("polled-pid-sidewinder", "sidewinder", "the SideWinder Force Feedback 2's PID State report 2, flags first, its index above Effect Playing, and no report 0x14", new[]
             {
-                Ask(0x02, 3, "020000"),
+                Ask(0x02, 3, "021200"),
+                Do("pidstate 5 0x13 send"), Ask(0x02, 64, "02130A"),
+                Do("pidstate 5 0x33 send"), Ask(0x02, 64, "02130B"),
+                Do("pidstate 127 0x0C send"), Ask(0x02, 64, "020CFE"),
+                Ask(0x01, 64, Refused), Ask(0x14, 64, Refused),
+                Feature(0x11, ""), Feature(0x13, sidewinderPool),
+            }, Prepare: PidStateContract.Prepare(sidewinder)),
+            new("polled-pid-sidewinder-earlier", "sidewinder", "the same with SDK 2.4.4, which makes the section at its first publish: zeros before it, and no pool", new[]
+            {
+                Ask(0x02, 3, "020000"), Do("pidearlier"),
                 Do("pidstate 5 0x13"), Ask(0x02, 64, "02130A"),
-                Do("pidstate 5 0x33"), Ask(0x02, 64, "02130B"),
                 Do("pidstate 127 0x0C"), Ask(0x02, 64, "020CFE"),
                 Ask(0x01, 64, Refused), Ask(0x14, 64, Refused),
                 Feature(0x11, ""), Feature(0x13, NoDevice),
@@ -445,7 +460,7 @@ internal static class FeatureContract
             + Block("polled", ds, config[ds.Id], "ds") + Block("polled", sidewinder, config[sidewinder.Id], "sidewinder")
             + Block("polled", ds4, config[ds4.Id], "ds4") + Block("polled", pid, config[pid.Id], "pid")
             + Block("polled", pid, hugeValues, "pid-huge");
-        string script = string.Concat(cases.Select(k => $"stream {k.Stream}\nversion tag-own\ndevice {k.Device} 0 driver\n"
+        string script = string.Concat(cases.Select(k => $"stream {k.Stream}\nversion tag-own\n{k.Prepare}device {k.Device} 0 driver\n"
             + string.Concat(k.Steps.Where(s => s.Line.Length > 0).Select(s => s.Line + "\n")) + "remove\n"));
 
         var t = RunScript(tree, plan, script, work, "polled-tree");

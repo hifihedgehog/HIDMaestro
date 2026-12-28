@@ -43,15 +43,20 @@ internal sealed class Stopped(string why) : Exception(why);
 
 internal sealed class Scenario(ITable table, string label, Action<string, bool, string> check)
 {
-    // DirectInput sends these from two threads after an acquire, so their
-    // order means nothing (HID PID 1.0, 5.13: Device Control 3 stops every
-    // effect, and Device Gain).
+    // DirectInput sends these from more than one thread after an acquire, so
+    // their order means nothing (HID PID 1.0, 5.13: Device Control 3 stops
+    // every effect, and Device Gain).
     const string StopAll = "O1C:03", Gain = "O1D:FF", Reset = "O1C:04";
     const string Ok = "0x00000000", Full = "0x80040201";   // DIERR_DEVICEFULL
     const PidStateFlags Ready = PidStateFlags.ActuatorsEnabled | PidStateFlags.ActuatorPower, Playing = PidStateFlags.EffectPlaying;
 
     readonly List<string> _problems = new();
     readonly SortedSet<int> _held = new();
+    // What DirectInput may still send for an acquire or a reset. It sends the
+    // gain once, and at times twice while the controller sends states. On a
+    // busy machine its thread does so some effects later, or when the game has
+    // closed the controller already.
+    readonly List<string> _owed = new();
     int _cap = 40;
     const int Ram = 32767;
     string _group = "";
@@ -68,8 +73,7 @@ internal sealed class Scenario(ITable table, string label, Action<string, bool, 
             string effects = Answer("effects", Ok);
             if (!effects.Contains(" count=11 ")) Problem($"effects: {effects}");
             Answer("autocenter 0", Ok);
-            Answer("acquire", Ok);
-            Expect("acquire", new[] { Reset, StopAll, Gain }, anyOrder: true);
+            AcquireAgain();
         });
         Group("a new controller has a pool of 40, 32767 RAM, and a state with power on and actuators enabled", () =>
         {
@@ -177,7 +181,8 @@ internal sealed class Scenario(ITable table, string label, Action<string, bool, 
             Start(1, "r");
             table.PublishState(1, PidStateFlags.ActuatorPower | Playing);
             Sees("state", State(PidStateFlags.ActuatorPower, held: true));
-            Send("command 1", "O1A:010300", "O1B:01", Reset, Gain);
+            Send("command 1", "O1A:010300", "O1B:01", Reset);
+            _owed.AddRange(new[] { Gain, Gain });
             _held.Clear();
             // Nobody published this one: the controller sent it.
             Sees("state", State(Ready, held: false));
@@ -199,8 +204,7 @@ internal sealed class Scenario(ITable table, string label, Action<string, bool, 
         {
             Send("unacquire", "O1A:010300", "O1B:01", "O1A:020300", "O1B:02", Reset);
             _held.Clear();
-            Answer("acquire", Ok);
-            Expect("acquire", new[] { Reset, StopAll, Gain }, anyOrder: true);
+            AcquireAgain();
             Take(1);
             Send("start q", "F11:010000", "O15:01" + Word(4000), Effect(1, 1), "O1A:010101");
             Loaded(1);
@@ -213,7 +217,7 @@ internal sealed class Scenario(ITable table, string label, Action<string, bool, 
             table.PublishPool(0xFFFF, 16);
             _cap = 16;
             Begin(bits, product);
-            Answer("acquire", Ok);
+            Acquire();
             Begins("feature 13", Ok + " 13-FF-7F-10-03 | 80: 32767, scaled 32767 | 83: 16, scaled 16");
             Fill(16, first: true);
             Close();
@@ -221,7 +225,7 @@ internal sealed class Scenario(ITable table, string label, Action<string, bool, 
         Group("60 effects come and go as number 1 while the program publishes its state without a pause", () =>
         {
             Begin(bits, product);
-            Answer("acquire", Ok);
+            Acquire();
             table.Publishing(true);
             try
             {
@@ -244,7 +248,7 @@ internal sealed class Scenario(ITable table, string label, Action<string, bool, 
             table.Kill();
             _held.Clear();
             Begin(96 - bits, product);
-            Answer("acquire", Ok);
+            Acquire();
             Make("n", "constant", "5000", first: true);
             Start(1, "n");
             Close();
@@ -258,8 +262,7 @@ internal sealed class Scenario(ITable table, string label, Action<string, bool, 
         {
             Begin(bits, product);
             Answer("autocenter 0", Ok);
-            Answer("acquire", Ok);
-            Expect("acquire", new[] { Reset, StopAll, Gain }, anyOrder: true);
+            AcquireAgain();
         });
         Group("all 11 types of effect play on it", () =>
         {
@@ -295,6 +298,25 @@ internal sealed class Scenario(ITable table, string label, Action<string, bool, 
         if (!open.Contains(" axes=X*#0/0,Y*#1/0,") || !open.EndsWith(" felt=X,Y")) Problem($"X and Y are not the first two axes, both with a motor: {open}");
     }
 
+    /// <summary>A new game's acquire, whose reports come with its first
+    /// effect.</summary>
+    void Acquire()
+    {
+        Answer("acquire", Ok);
+        _owed.AddRange(new[] { Reset, Gain, Gain });
+    }
+
+    /// <summary>The acquire of a game that has set a property of the
+    /// controller before, whose reports come at once.</summary>
+    void AcquireAgain()
+    {
+        // A gain has to come, and one still owed from before may be it.
+        int before = _owed.RemoveAll(r => r == Gain);
+        Answer("acquire", Ok);
+        Expect("acquire", new[] { Reset, StopAll, Gain }, anyOrder: true);
+        _owed.AddRange(Enumerable.Repeat(Gain, before + 1));
+    }
+
     void Fill(int cap, bool first = false)
     {
         for (int i = 1; i <= cap; i++) Make($"f{i}", "constant", $"{100 * i}", first: first && i == 1);
@@ -322,7 +344,7 @@ internal sealed class Scenario(ITable table, string label, Action<string, bool, 
         Take(n);
         string command = $"make {name} {kind} {way} type={type}";
         Answer(command, Ok);
-        Expect(command, new[] { $"F11:{t:X2}0000", parameters, Effect(n, t) }, afterAcquire: first);
+        Expect(command, new[] { $"F11:{t:X2}0000", parameters, Effect(n, t) }, first: first);
         Loaded(n);
     }
 
@@ -340,10 +362,10 @@ internal sealed class Scenario(ITable table, string label, Action<string, bool, 
     {
         Answer("close", Ok);
         // Windows takes the effects in an order of its own.
-        var got = table.Reports(l => l.Contains(Reset));
-        int at = got.IndexOf(Reset);
+        var got = table.Reports(l => Own(l).Contains(Reset));
+        int at = Enumerable.Range(0, got.Count).FirstOrDefault(i => Own(got.Take(i + 1)).Contains(Reset), -1);
         if (at < 0) throw new Stopped($"close: no Device Reset among {Show(got)}");
-        var before = got.Take(at).ToList();
+        var before = Own(got.Take(at), settle: true);
         foreach (int n in _held)
             if (before.IndexOf($"O1A:{n:X2}0300") is var stop && before.IndexOf($"O1B:{n:X2}") is var free && !(stop >= 0 && free > stop))
                 Problem($"close: effect {n} was not stopped and then freed");
@@ -400,18 +422,28 @@ internal sealed class Scenario(ITable table, string label, Action<string, bool, 
         Expect(command, want);
     }
 
-    /// <summary>The next reports are these. A game that has not played yet
-    /// resets the controller ahead of its first effect, which is where the
-    /// numbers of a game that was killed come back.</summary>
-    void Expect(string command, string[] want, bool anyOrder = false, bool afterAcquire = false)
+    /// <summary>The reports without those DirectInput may still send, each of
+    /// them as often as it is owed. With <paramref name="settle"/> the ones
+    /// that came are owed no more.</summary>
+    List<string> Own(IEnumerable<string> reports, bool settle = false)
     {
-        bool Loose(string r) => afterAcquire && (r is StopAll or Gain or Reset);
-        var got = table.Reports(l => l.Count(r => !Loose(r)) >= want.Length);
-        int taken = 0, real = 0;
-        while (taken < got.Count && real < want.Length) if (!Loose(got[taken++])) real++;
+        var owed = settle ? _owed : _owed.ToList();
+        return reports.Where(r => !owed.Remove(r)).ToList();
+    }
+
+    /// <summary>The next reports are these. A game that has not played yet
+    /// resets the controller ahead of its <paramref name="first"/> effect,
+    /// which is where the numbers of a game that was killed come
+    /// back.</summary>
+    void Expect(string command, string[] want, bool anyOrder = false, bool first = false)
+    {
+        var got = table.Reports(l => Own(l).Count >= want.Length);
+        int taken = 0;
+        while (taken < got.Count && Own(got.Take(taken)).Count < want.Length) taken++;
         var mine = got.Take(taken).ToList();
-        if (afterAcquire && !mine.TakeWhile(Loose).Contains(Reset)) Problem($"{command}: no Device Reset ahead of a new game's first effect: {Show(mine)}");
-        var kept = mine.Where(r => !Loose(r)).ToArray();
+        if (first && !mine.TakeWhile(r => !r.StartsWith("F11:", StringComparison.Ordinal)).Contains(Reset))
+            Problem($"{command}: no Device Reset ahead of a new game's first effect: {Show(mine)}");
+        var kept = Own(mine, settle: true).ToArray();
         bool same = anyOrder ? kept.OrderBy(r => r, StringComparer.Ordinal).SequenceEqual(want.OrderBy(r => r, StringComparer.Ordinal)) : kept.SequenceEqual(want);
         if (!same) Problem($"{command}: {Show(kept)}, expected {Show(want)}");
         if (kept.Length < want.Length) throw new Stopped($"{command}: {want.Length - kept.Length} of {want.Length} reports never came");
@@ -471,7 +503,7 @@ internal sealed class Scenario(ITable table, string label, Action<string, bool, 
         {
             play();
             // A report nothing asked for.
-            var rest = table.Rest();
+            var rest = Own(table.Rest());
             check($"{label}: no report came that no call explains", rest.Count == 0, rest.Count == 0 ? "" : Show(rest));
         }
         catch (Stopped e) { check($"{label}: the play runs to its end", false, $"stopped in \"{_group}\": {e.Message}"); }

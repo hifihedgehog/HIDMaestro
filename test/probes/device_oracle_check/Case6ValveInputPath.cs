@@ -239,7 +239,7 @@ internal sealed class Case6ValveInputPath : IOracleCase
 
     // ── The rig: controller, device and host for one stream ──────────────
 
-    sealed class Rig : IDisposable
+    internal sealed class Rig : IDisposable
     {
         readonly GoldenCase _g;
         readonly Host _host;
@@ -311,7 +311,7 @@ internal sealed class Case6ValveInputPath : IOracleCase
         /// constructor sets them (UsbipEmulatedDevice.cs:272-347). Transport
         /// index 0 for the descriptors and the device. No feature source for
         /// Steam's firmware: no GET runs here.</summary>
-        static UsbipEmulatedDevice NewDevice(ControllerProfile p, IntPtr view, IntPtr ring, IntPtr ev,
+        internal static UsbipEmulatedDevice NewDevice(ControllerProfile p, IntPtr view, IntPtr ring, IntPtr ev,
                                              UsbipServer.Connection connection, out byte inEndpoint, out int inLength)
         {
             var t = typeof(UsbipEmulatedDevice);
@@ -569,7 +569,7 @@ internal sealed class Case6ValveInputPath : IOracleCase
     /// constructor (UsbipServer.cs:270-291) holding the socket and the send
     /// lock (575-593, 632-644). Here a submit and its RET_SUBMIT can be
     /// apart, for a read the device parks.</summary>
-    sealed class Host : IDisposable
+    internal sealed class Host : IDisposable
     {
         readonly string _path;
         readonly Socket _listener, _client, _server;
@@ -619,7 +619,13 @@ internal sealed class Case6ValveInputPath : IOracleCase
 
         /// <summary>A control transfer on endpoint 0 and its RET_SUBMIT.</summary>
         public (int Status, byte[] Data) Control(UsbipEmulatedDevice dev, byte bmRequestType, byte bRequest,
-                                                 ushort wValue, ushort wIndex, ReadOnlySpan<byte> outPayload)
+                                                 ushort wValue, ushort wIndex, ReadOnlySpan<byte> outPayload) =>
+            Receive(SubmitControl(dev, bmRequestType, bRequest, wValue, wIndex, outPayload), (bmRequestType & 0x80) != 0);
+
+        /// <summary>The same transfer without its RET_SUBMIT, for one that
+        /// can answer a parked read first. Returns its seqnum.</summary>
+        public uint SubmitControl(UsbipEmulatedDevice dev, byte bmRequestType, byte bRequest,
+                                  ushort wValue, ushort wIndex, ReadOnlySpan<byte> outPayload)
         {
             bool isIn = (bmRequestType & 0x80) != 0;
             ushort wLength = (ushort)outPayload.Length;
@@ -635,7 +641,7 @@ internal sealed class Case6ValveInputPath : IOracleCase
                       | ((ulong)wIndex << 32) | ((ulong)wLength << 48),
             };
             dev.HandleSubmit(cmd, outPayload, ReadOnlySpan<(uint, uint)>.Empty);
-            return Receive(_seq, isIn);
+            return _seq;
         }
 
         /// <summary>The next RET_SUBMIT, which must answer
@@ -674,5 +680,5 @@ internal sealed class Case6ValveInputPath : IOracleCase
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    static extern IntPtr CreateEventW(IntPtr attributes, bool manualReset, bool initialState, string? name);
+    internal static extern IntPtr CreateEventW(IntPtr attributes, bool manualReset, bool initialState, string? name);
 }

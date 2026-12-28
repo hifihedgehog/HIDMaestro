@@ -740,8 +740,8 @@ internal static class Program
     }
 
     /// <summary>The block HidDescriptorBuilder.AddPidFfbBlock appends: the
-    /// output reports 0x11 to 0x1E, and the feature reports Create New Effect,
-    /// Block Load, PID Pool and PID State.</summary>
+    /// output reports 0x11 to 0x1E, the feature reports Create New Effect,
+    /// Block Load and PID Pool, and the input report PID State.</summary>
     static byte[] BuildFfbBlock() => HidDescriptorBuilder.MinimumViablePidFfbBlock;
 
 

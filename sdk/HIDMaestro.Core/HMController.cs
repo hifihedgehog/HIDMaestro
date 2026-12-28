@@ -753,8 +753,9 @@ public sealed partial class HMController : IDisposable
     /// <c>GetForceFeedbackState</c>.</para>
     ///
     /// <para>Each call sends one input report, in the layout the descriptor
-    /// declares, ahead of the next input frame. A state that still waits
-    /// for a read is replaced by the next one of the same effect. The report
+    /// declares. It takes turns with the input frames, so neither holds up the
+    /// other. A state that still waits for a read is replaced by the next one
+    /// of the same effect. The report
     /// goes out on a controller whose descriptor declares PID State as an
     /// input report of its own, which
     /// <see cref="HidDescriptorBuilder.AddPidFfbBlock"/>'s block does and
@@ -781,18 +782,17 @@ public sealed partial class HMController : IDisposable
             ThrowIfDisposed();
             IntPtr view = EnsurePidStateViewLocked();
             if (view == IntPtr.Zero) return;
-            SharedMemoryIO.WritePidState(view, ref _pidStateSeqNo,
-                effectBlockIndex, (byte)flags);
-            // Under the lock: the teardown marks the controller disposed
-            // under it before it closes the event and the USB/IP device.
-            if (_pidStateInput is not { } report || !report.CanSend(effectBlockIndex)) return;
+            // Under the lock to the end: the teardown marks the controller
+            // disposed under it before it closes the event and the USB/IP
+            // device.
             if (UsbipHandle is { } usbip)
-                usbip.Device.SendPidState(effectBlockIndex, (byte)flags);
-            else
             {
-                SharedMemoryIO.WritePidStateReport(view, effectBlockIndex, (byte)flags);
-                SharedMemoryIO.SignalInput(_inputEvent);
+                usbip.Device.SendPidState(view, ref _pidStateSeqNo, effectBlockIndex, (byte)flags);
+                return;
             }
+            bool sends = _pidStateInput is { } report && report.CanSend(effectBlockIndex);
+            SharedMemoryIO.WritePidState(view, ref _pidStateSeqNo, effectBlockIndex, (byte)flags, sends);
+            if (sends) SharedMemoryIO.SignalInput(_inputEvent);
         }
     }
 

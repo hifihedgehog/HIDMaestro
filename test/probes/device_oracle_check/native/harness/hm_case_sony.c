@@ -56,7 +56,7 @@ static void StreamFeaturesAs(PlanProfile *p, int bluetooth, int index, int pid, 
     if (pid) {
         uint8_t rids[6] = { 0 };
         if (p->hasPidRids) memcpy(rids, p->pidRids, 6);
-        SdkPidCreate(&c.sdk, rids);
+        SdkPidCreate(&c.sdk, rids, 0);
         SdkPidPool(&c.sdk, 0x1000, 16, 1);
     }
     ConfigWrite(p, index);

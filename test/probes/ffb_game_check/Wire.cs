@@ -33,6 +33,7 @@ internal static class Wire
         Numbers();
         Reset();
         States();
+        Turns();
         OwnReports();
         Pools();
         Limits();
@@ -92,8 +93,8 @@ internal static class Wire
             void Control(byte c) { if (pipe) d.Write(0x1C, c); else d.SetReport(0x02, 0x1C, c); }
             foreach (byte c in new byte[] { 1, 2, 3, 5, 6 }) Control(c);
             Check($"the other device commands {way} free nothing and leave the state", d.Count == 35 && d.State() == "14233D", $"{d.Show}, {d.State()}");
-            string published = d.Next(), last = d.Next();
-            Check("the host reads the new controller's state, then the published one", published == "140012" && last == "14233D", $"{published} {last}");
+            string published = d.Next(), own = d.Next();
+            Check("the host reads the published state, and the one that waited since the controller began has its flags", published == "14233D" && own == "14001D", $"{published} {own}");
             uint read = d.Ask();
             Control(4);
             Check($"a reset {way} frees every number", d.Taken == 0 && d.Count == 0, d.Show);
@@ -102,6 +103,15 @@ internal static class Wire
             Check("and goes out as a report by itself", sent == "14001E", sent);
             Check("Block Load has no number and the whole pool's RAM, and the pool stays", d.Get(0x12) == "120003FF7F" && d.Get(0x13) == "13FF7F2803", $"{d.Get(0x12)} {d.Get(0x13)}");
             Check("the next effect is number 1", d.Create() == "120101C57C", d.Get(0x12));
+
+            // Published while the game still had the effects, and not read.
+            d.PublishState(5, PidStateFlags.ActuatorsEnabled | PidStateFlags.EffectPlaying);
+            d.PublishState(6, PidStateFlags.ActuatorsEnabled);
+            Control(4);
+            string after = d.Next();
+            d.PublishState(1, PidStateFlags.ActuatorsEnabled);
+            string next = d.Next();
+            Check("a state published before the reset does not come after it", after == "140002" && next == "140102", $"{after} {next}");
         }
         using var off = new Device(Pad().AddPidFfbBlock().Build(), Index + 4);
         off.PublishState(3, PidStateFlags.DeviceIsPaused);
@@ -123,12 +133,16 @@ internal static class Wire
         d.PublishState(2, Plays);
         d.PublishState(1, Ready);
         got = $"{d.Next()} {d.Next()}";
-        Check("a state that waits for a read gives its place to the effect's next one", got == "140232 140112", got);
+        Check("a state that waits for a read gives its place to the effect's next one", got == "140112 140232", got);
+        d.PublishState(3, Plays | PidStateFlags.DeviceIsPaused);
+        d.PublishState(4, Ready);
+        got = $"{d.Next()} {d.Next()}";
+        Check("and has the device's newest flags, whichever effect they came with", got == "140332 140412", got);
         for (int round = 0; round < 3; round++)
             for (int n = 1; n <= 40; n++) d.PublishState((byte)n, round == 1 ? Ready : Plays);
         var all = Enumerable.Range(1, 40).Select(_ => d.Next()).ToList();
-        Check("40 effects published three times while nothing reads are 40 reports, each with the newest state",
-            all.SequenceEqual(Enumerable.Range(1, 40).Select(n => $"14{n:X2}32")), $"{all[0]} to {all[^1]}");
+        Check("40 effects published three times while nothing reads are 40 reports, each with the newest state, from the number behind the last one on",
+            all.SequenceEqual(Enumerable.Range(4, 40).Select(i => $"14{i % 40 + 1:X2}32")), $"{all[0]} to {all[^1]}");
         d.PublishState(7, Plays);
         d.Replug();
         got = d.Next();
@@ -136,6 +150,42 @@ internal static class Wire
         d.PublishState(7, Ready);
         got = d.Next();
         Check("and none of what waited before it", got == "140712", got);
+    }
+
+    /// <summary>States and input frames without a pause: neither waits for
+    /// the other to end.</summary>
+    static void Turns()
+    {
+        const PidStateFlags Ready = PidStateFlags.ActuatorsEnabled | PidStateFlags.ActuatorPower;
+        Console.WriteLine("\n-- States and input frames --");
+        using var d = new Device(Pad().AddPidFfbBlock().Build(), Index + 12);
+        var got = new List<string> { d.Next() };
+        var want = new List<string> { "140012" };
+        for (byte n = 1; n <= 3; n++) d.PublishState(n, Ready);
+        d.Frame(0x11);
+        for (int i = 0; i < 4; i++) got.Add(d.Next());
+        want.AddRange(new[] { "011111111111", "140112", "140212", "140312" });
+        Check("a frame and three states that wait: the frame goes out behind the state sent last, then the states", got.SequenceEqual(want), string.Join(" ", got));
+
+        got.Clear();
+        want.Clear();
+        for (byte round = 1; round <= 6; round++)
+        {
+            // One of each waits at every read.
+            for (byte n = 1; n <= 40; n++) d.PublishState(n, Ready);
+            d.Frame(round);
+            got.Add(d.Next());
+            got.Add(d.Next());
+            want.Add($"01{string.Concat(Enumerable.Repeat($"{round:X2}", 5))}");
+            want.Add($"14{3 + round:X2}12");
+        }
+        Check("while a program publishes 40 states a frame, every frame goes out, and behind it the next effect's state", got.SequenceEqual(want), string.Join(" ", got));
+        for (int i = 0; i < 39; i++) d.Next();
+        d.Frame(0x77);
+        string alone = d.Next();
+        d.Frame(0x78);
+        string again = d.Next();
+        Check("frames with no state between them follow each other", alone == "017777777777" && again == "017878787878", $"{alone} {again}");
     }
 
     /// <summary>Descriptors a program wrote itself, or in part.</summary>
@@ -195,6 +245,12 @@ internal static class Wire
         Check("a pool of 16 gives the numbers 1 to 16", last == "1210010000" && d.Taken == 0xFFFF, $"{last}, {d.Show}");
         string full = d.Create();
         Check("and answers the 17th with 17, Full and no RAM", full == "1211020000" && d.Taken == 0xFFFF && d.Count == 16, $"{full}, {d.Show}");
+        d.PublishPool(0x7FFF, 10);
+        full = d.Create();
+        Check("a smaller pool, published while a game holds 16 effects, answers with a number the game does not hold", full == "1211020000" && d.Taken == 0xFFFF, $"{full}, {d.Show}");
+        d.Write(0x1B, 12);
+        full = d.Create();
+        Check("the first one past the pool that is free", full == "120C020000" && d.Taken == 0xF7FF, $"{full}, {d.Show}");
         d.PublishLoad(3, 0xFFFF);
         Check("RAM a program publishes in Block Load stops at 32767 too", d.Get(0x12) == "120301FF7F", d.Get(0x12));
         foreach (byte effects in new byte[] { 0, 200 })
@@ -249,7 +305,10 @@ internal static class Wire
         readonly Socket _host, _server;
         readonly byte _out, _in;
         UsbipServer.Connection _connection;
-        uint _seq = 100, _publish;
+        // The frames that wait for a read.
+        readonly System.Collections.ICollection _frames;
+        readonly int _frameBytes;
+        uint _seq = 100, _publish, _frame;
 
         public Device(byte[] descriptor, int index)
         {
@@ -267,6 +326,8 @@ internal static class Wire
             var ids = PidReportIdExtractor.Extract(descriptor);
             if (ids.DeclaresBlockLoad || ids.DeclaresPool) Plant("s_pidStateViews", "s_pidStateHandles", SharedMemoryIO.PID_STATE_SIZE);
             _device = new UsbipEmulatedDevice(profile, index);
+            _frames = (System.Collections.ICollection)(typeof(UsbipEmulatedDevice).GetField("_frameQueue", Hidden) ?? throw new MissingFieldException("UsbipEmulatedDevice", "_frameQueue")).GetValue(_device)!;
+            _frameBytes = HidReportBuilder.Parse(descriptor) is var report ? report.InputReportByteSize - (report.InputReportId != 0 ? 1 : 0) : 0;
             _out = _device.Descriptors.Endpoints.Values.Where(e => e.TransferType == 3 && !e.IsIn).Select(e => e.Address).FirstOrDefault();
             _in = _device.Descriptors.Endpoints.Values.Where(e => e.TransferType == 3 && e.IsIn).Select(e => e.Address).FirstOrDefault();
 
@@ -338,10 +399,20 @@ internal static class Wire
 
         public void PublishPool(ushort ram, byte effects) { lock (SharedMemoryIO.PidStateLock) SharedMemoryIO.WritePidPool(Section, ref _publish, ram, effects, deviceManagedPool: true, sharedParameterBlocks: true); }
         /// <summary>HMController.PublishPidState on a USB/IP device.</summary>
-        public void PublishState(byte number, PidStateFlags flags)
+        public void PublishState(byte number, PidStateFlags flags) => _device.SendPidState(Section, ref _publish, number, (byte)flags);
+
+        /// <summary>HMController.SubmitRawReport with every byte the same,
+        /// and the frame waits for a read once this returns.</summary>
+        public void Frame(byte fill)
         {
-            lock (SharedMemoryIO.PidStateLock) SharedMemoryIO.WritePidState(Section, ref _publish, number, (byte)flags);
-            _device.SendPidState(number, (byte)flags);
+            var data = new byte[_frameBytes];
+            Array.Fill(data, fill);
+            SharedMemoryIO.WriteInputFrame(Cache<IntPtr>("s_inputViews")[_index], IntPtr.Zero, ref _frame, data, data.Length, null);
+            for (long end = Environment.TickCount64 + 60_000; _frames.Count != 1;)
+            {
+                if (Environment.TickCount64 >= end) throw new IOException("the frame does not wait for a read");
+                System.Threading.Thread.Sleep(1);
+            }
         }
         public void PublishLoad(byte number, ushort ram) { lock (SharedMemoryIO.PidStateLock) SharedMemoryIO.WritePidBlockLoad(Section, ref _publish, number, 1, ram); }
 

@@ -46,6 +46,15 @@ internal sealed partial class UsbipEmulatedDevice
     private readonly int _pidStateSlot = -1;
     private bool _pidStateSent;
 
+    // The states that wait for a read, a bit for each effect number, and the
+    // effects that play, as the driver has them in the section (driver.h
+    // StateWaiting, StatePlaying). The device's flags as published last, the
+    // number sent last, and whether the last read got a state and no frame.
+    // Guarded by _hidLock.
+    private readonly uint[] _stateWaiting = new uint[8], _statePlaying = new uint[8];
+    private byte _stateFlags, _stateLast;
+    private bool _stateWentLast;
+
     // GET_REPORT(Feature) on the Pool report the device stalled because no
     // Pool is published, which the driver fails with STATUS_NO_SUCH_DEVICE.
     // A check reads it to see whether DirectInput asks again.
@@ -218,7 +227,7 @@ internal sealed partial class UsbipEmulatedDevice
             {
                 ResetPidState(view);
                 reset = true;
-                if (ReadPidState(view, out var pid)) QueuePidState(0, pid.StateFlags);
+                if (ReadPidState(view, out var pid)) MarkPidState(0, pid.StateFlags, first: true);
             }
         }
         // The state of a reset goes out as any change of it does.
@@ -298,45 +307,88 @@ internal sealed partial class UsbipEmulatedDevice
         else SendRetSubmitSpan(seqnum, 0, n, reply[..n]);
     }
 
-    /// <summary>Send the PID State input report with this state, the
-    /// driver's QueueStateReports: to the host's next read, ahead of any
-    /// frame.</summary>
-    internal void SendPidState(byte effectBlockIndex, byte flags)
+    /// <summary>Send the PID State input report with this state, which the
+    /// program publishes in <paramref name="view"/> (SharedMemoryIO
+    /// WritePidState). Both under the section's lock, so the state comes
+    /// before a Device Reset, which takes it back, or after it.</summary>
+    internal void SendPidState(IntPtr view, ref uint seqNo, byte effectBlockIndex, byte flags)
     {
-        QueuePidState(effectBlockIndex, flags);
-        DeliverWaiting(_primaryInEndpoint);
+        lock (SharedMemoryIO.PidStateLock)
+        {
+            SharedMemoryIO.WritePidState(view, ref seqNo, effectBlockIndex, flags);
+            MarkPidState(effectBlockIndex, flags);
+        }
+        if (_pidStateInput != null) DeliverWaiting(_primaryInEndpoint);
     }
 
-    /// <summary>A state replaces the one of the same effect that still waits,
-    /// so the host gets each effect's newest, in the order they came, and
-    /// while nothing reads the device no more than one waits for a
-    /// number.</summary>
-    private void QueuePidState(byte effectBlockIndex, byte flags)
+    /// <summary>The state of an effect waits for a read. While nothing reads
+    /// the device one bit waits for each number, and the report is made when
+    /// it goes out, so the host gets each effect's newest state with the
+    /// device's newest flags. With <paramref name="first"/>, a Device Reset's
+    /// or a new import's, none from before goes out any more: the host has
+    /// given up the effects they name.</summary>
+    private void MarkPidState(byte effectBlockIndex, byte flags, bool first = false)
     {
-        if (_pidStateInput is not { } layout || !layout.CanSend(effectBlockIndex)
-            || _messages?[_primaryInEndpoint & 0x0F] is not { } queue) return;
-        byte[] report = layout.Compose(effectBlockIndex, flags);
+        if (_pidStateInput is not { } layout || _primaryInEndpoint == 0) return;
+        uint bit = 1u << effectBlockIndex % 32;
         lock (_hidLock)
         {
-            for (int waiting = queue.Count; waiting > 0; waiting--)
+            _stateFlags = flags;
+            if (first)
             {
-                byte[] m = queue.Dequeue();
-                if (!layout.SameEffect(m, report)) queue.Enqueue(m);
+                Array.Clear(_stateWaiting);
+                Array.Clear(_statePlaying);
             }
-            queue.Enqueue(report);
+            if (!layout.CanSend(effectBlockIndex)) return;
+            if ((flags & (byte)PidStateFlags.EffectPlaying) != 0) _statePlaying[effectBlockIndex / 32] |= bit;
+            else _statePlaying[effectBlockIndex / 32] &= ~bit;
+            _stateWaiting[effectBlockIndex / 32] |= bit;
         }
+    }
+
+    /// <summary>driver.c NextStateLocked: the effect number of the next state
+    /// that waits, or -1. The search starts behind the last number sent, so a
+    /// program that publishes one effect's state without a pause holds up no
+    /// other effect's. While a frame waits too the two take turns: after a
+    /// state it is the frame's turn. Caller holds
+    /// <see cref="_hidLock"/>.</summary>
+    private int NextStateLocked(bool frameWaits)
+    {
+        if (_pidStateInput == null || frameWaits && _stateWentLast) return -1;
+        for (int k = 1; k <= 256; k++)
+        {
+            int number = (_stateLast + k) & 0xFF;
+            uint bits = _stateWaiting[number / 32] >> number % 32;
+            if ((bits & 1) != 0) return number;
+            // Nothing more in this word.
+            if (bits == 0) k += 31 - number % 32;
+        }
+        return -1;
+    }
+
+    /// <summary>driver.c TakeStateLocked. Caller holds
+    /// <see cref="_hidLock"/>.</summary>
+    private byte[] TakeStateLocked(int number)
+    {
+        uint bit = 1u << number % 32;
+        _stateWaiting[number / 32] &= ~bit;
+        _stateLast = (byte)number;
+        _stateWentLast = true;
+        int flags = _stateFlags & ~(byte)PidStateFlags.EffectPlaying;
+        if ((_statePlaying[number / 32] & bit) != 0) flags |= (byte)PidStateFlags.EffectPlaying;
+        return _pidStateInput!.Compose((byte)number, (byte)flags);
     }
 
     /// <summary>What a new import reads first: the device's own state as the
     /// section holds it, with no effect playing, since the host has loaded
     /// none yet. Under the section's lock to the end, so a state published
     /// meanwhile comes after it.</summary>
-    private void QueuePidStateAtAttach()
+    private void MarkPidStateAtAttach()
     {
         if (_pidStateInput == null) return;
         lock (SharedMemoryIO.PidStateLock)
             if (ReadPidState(SharedMemoryIO.PidStateViewLocked(_index, _ackGeneration), out var pid))
-                QueuePidState(0, (byte)(pid.StateFlags & ~(byte)PidStateFlags.EffectPlaying));
+                MarkPidState(0, (byte)(pid.StateFlags & ~(byte)PidStateFlags.EffectPlaying), first: true);
     }
 
     /// <summary>GET_REPORT(Input) on the PID State report, the driver's PID
@@ -435,7 +487,9 @@ internal sealed partial class UsbipEmulatedDevice
     /// block becomes the Block Load's index, with Success, or, when none is
     /// free, the number past the last one the device hands out, with Full.
     /// DirectInput releases the number of an effect that did not load, and
-    /// it has no entry for number zero. The RAM still available is
+    /// it has no entry for number zero. A game can hold numbers past the last
+    /// one when the program published a smaller pool meanwhile, and the
+    /// answer is past those too. The RAM still available is
     /// (pool size / cap) * (cap - allocated).</summary>
     private static unsafe void AllocateEbiInBlockLoad(IntPtr view)
     {
@@ -443,6 +497,12 @@ internal sealed partial class UsbipEmulatedDevice
         int cap = EffectCap(p);
         ref int count = ref *(int*)(p + SharedMemoryIO.PID_OFFSET_EBI_COUNT);
         byte allocated = (byte)(cap + 1);
+        while (allocated <= SharedMemoryIO.PID_MAX_EFFECTS)
+        {
+            int taken = Volatile.Read(ref EffectBit(p, allocated, out int held));
+            if ((taken & held) == 0) break;
+            allocated++;
+        }
         byte loadStatus = 2;   // Full (PID 1.0, 5.5)
         uint remaining = 0;
         for (int ebi = 1; ebi <= cap; ebi++)

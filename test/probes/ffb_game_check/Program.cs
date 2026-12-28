@@ -32,8 +32,9 @@
 //     state says it has ended, and such a program holds 40 effects too.
 //
 // Each command waits for the reports it has to cause. The reports are
-// compared in their order, but for the two that DirectInput sends from two
-// threads after an acquire.
+// compared in their order, but for the two that DirectInput sends from more
+// than one thread after an acquire or a reset. One of them, Device Gain,
+// comes once or twice, and up to about a second late.
 //
 // Exit 0 PASS, 1 FAIL, 2 bad arguments or another HIDMaestro program runs,
 // 3 not elevated.

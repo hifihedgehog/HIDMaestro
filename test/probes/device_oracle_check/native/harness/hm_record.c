@@ -283,7 +283,8 @@ uint32_t PlanDword(PlanProfile *p, const char *name, uint32_t fallback)
 #define ACK_SIZE       (16u + 8u * (4u + 80u))
 #define VERSION_SIZE   64u
 #define OUTPUT_SIZE    (8u + RING_SLOTS * RING_SLOT_SIZE)
-#define PID_SIZE       40u
+#define PID_SIZE       108u
+#define PID_SIZE_244   40u     /* of SDK 2.4.4 */
 #define SIGNAL_SIZE    256u
 
 /* SharedMemoryIO.EvenAbove: the later of two SeqNos as numbers that count
@@ -300,6 +301,9 @@ static void Name(WCHAR *dst, size_t cap, const WCHAR *prefix, int index)
 {
     swprintf_s(dst, cap, L"%s%d", prefix, index);
 }
+
+SdkPidSetup g_sdkPidSetup;
+static void PidStateWrite(Sdk *s, uint8_t effectBlockIndex, uint8_t flags, int send);
 
 /* The objects SharedMemoryIO.EnsureInputMapping makes: the owner pipe
  * first, then the input section, the companion input event, the
@@ -396,6 +400,17 @@ void SdkCreate(Sdk *s, int index, int flags)
         Name(n, ARRAYSIZE(n), L"Global\\HIDMaestroInputEvent", index);
         s->inputEv = EventNew(n, FALSE, FALSE, OWN_ADMINS, TRUE); Hold(&s->inputEv->o);
         g_ackSection = s->ack;
+        if (g_sdkPidSetup.ready) {
+            SdkPidSetup p = g_sdkPidSetup;
+            g_sdkPidSetup.ready = 0;
+            SdkPidCreate(s, p.rids, p.blockLoadIndexMax);
+            SdkPidPool(s, p.ramPoolSize, p.maxSim, p.memMgmt);
+            /* StateReportAtReset, then the state of a device that is ready
+             * to play, actuators enabled and powered. No event: the worker
+             * looks when it starts. */
+            if (p.sends) s->pid->buf[35] = 1;
+            PidStateWrite(s, 0, 0x12, p.sends);
+        }
     }
     if (flags & SDK_OUTPUT) {
         Name(n, ARRAYSIZE(n), L"Global\\HIDMaestroOutput", index);
@@ -481,44 +496,90 @@ int SdkHandOver(Sdk *s)
     return 1;
 }
 
-/* SharedMemoryIO.EnsurePidStateMapping (SharedMemoryIO.cs:588-622) and
- * WritePidReportIds, as HMController.EnsurePidStateViewLocked calls them. */
-void SdkPidCreate(Sdk *s, const uint8_t rids[6])
+static void PidSection(Sdk *s, const uint8_t rids[6], uint32_t size)
 {
     WCHAR n[96];
     Name(n, ARRAYSIZE(n), L"Global\\HIDMaestroPidState", s->index);
-    s->pid = SectionNew(n, PID_SIZE); Hold(&s->pid->o);
+    s->pid = SectionNew(n, size); Hold(&s->pid->o);
     uint16_t pool = 200;
     memcpy(s->pid->buf + 12, &pool, 2);
     s->pid->buf[14] = 10;
     memcpy(s->pid->buf + 28, rids, 6);
 }
 
-/* SharedMemoryIO.WritePidPool (SharedMemoryIO.cs:651-664). */
+/* SharedMemoryIO.EnsurePidStateMapping and WritePidReportIds, as
+ * HMController.EnsurePidStateViewLocked calls them. */
+void SdkPidCreate(Sdk *s, const uint8_t rids[6], uint8_t blockLoadIndexMax)
+{
+    PidSection(s, rids, PID_SIZE);
+    s->pid->buf[34] = blockLoadIndexMax;
+}
+
+void SdkPidCreateEarlier(Sdk *s, const uint8_t rids[6])
+{
+    PidSection(s, rids, PID_SIZE_244);
+}
+
+/* SharedMemoryIO.PidStateBeginWrite and PidStateEndWrite, with no other
+ * writer in between: the harness runs one thread at a time. */
+static uint32_t PidBeginWrite(uint8_t *b)
+{
+    uint32_t seq;
+    memcpy(&seq, b, 4);
+    seq = (seq + 1) | 1;
+    memcpy(b, &seq, 4);
+    return seq;
+}
+
+static void PidEndWrite(uint8_t *b, uint32_t start)
+{
+    uint32_t end = start + 1;
+    memcpy(b, &end, 4);
+}
+
+/* SharedMemoryIO.WritePidPool. */
 void SdkPidPool(Sdk *s, uint16_t ramPoolSize, uint8_t maxSim, uint8_t memMgmt)
 {
     uint8_t *b = s->pid->buf;
-    uint32_t odd = s->pidSeq + 1;
-    memcpy(b, &odd, 4);
+    uint32_t start = PidBeginWrite(b);
     b[4] = 1;
     memcpy(b + 12, &ramPoolSize, 2);
     b[14] = maxSim;
     b[15] = memMgmt;
-    s->pidSeq += 2;
-    memcpy(b, &s->pidSeq, 4);
+    PidEndWrite(b, start);
 }
 
-/* SharedMemoryIO.WritePidState (SharedMemoryIO.cs:1093-1103), as
- * HMController.PublishPidState calls it. */
-void SdkPidState(Sdk *s, uint8_t effectBlockIndex, uint8_t flags)
+/* SharedMemoryIO.WritePidState: the state, and with send the effect's bit in
+ * StatePlaying (offset 76) set or cleared, its bit in StateWaiting (offset
+ * 44) set, and StateReportCount (offset 40) one higher. */
+static void PidStateWrite(Sdk *s, uint8_t effectBlockIndex, uint8_t flags, int send)
 {
     uint8_t *b = s->pid->buf;
-    uint32_t odd = s->pidSeq + 1;
-    memcpy(b, &odd, 4);
+    uint32_t start = PidBeginWrite(b);
     b[16] = effectBlockIndex;
     b[17] = flags;
-    s->pidSeq += 2;
-    memcpy(b, &s->pidSeq, 4);
+    if (send) {
+        uint32_t word = effectBlockIndex / 32 * 4, bit = 1u << (effectBlockIndex % 32), playing, waiting, count;
+        if (s->pid->size < PID_SIZE) HmFail("a section of %u bytes holds no state to send", (unsigned)s->pid->size);
+        memcpy(&playing, b + 76 + word, 4);
+        memcpy(&waiting, b + 44 + word, 4);
+        memcpy(&count, b + 40, 4);
+        playing = (flags & 0x20) ? playing | bit : playing & ~bit;
+        waiting |= bit;
+        count++;
+        memcpy(b + 76 + word, &playing, 4);
+        memcpy(b + 44 + word, &waiting, 4);
+        memcpy(b + 40, &count, 4);
+    }
+    PidEndWrite(b, start);
+}
+
+/* HMController.PublishPidState: the state, and with send the input event,
+ * whose turn of the worker is the caller's to give. */
+void SdkPidState(Sdk *s, uint8_t effectBlockIndex, uint8_t flags, int send)
+{
+    PidStateWrite(s, effectBlockIndex, flags, send);
+    if (send) EventSet(s->inputEv);
 }
 
 /* SharedMemoryIO.WriteReleaseFrames (SharedMemoryIO.cs:1280-1318) for the

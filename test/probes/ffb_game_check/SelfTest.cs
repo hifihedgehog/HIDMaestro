@@ -49,6 +49,7 @@ internal static class SelfTest
         ("device commands are swapped", "each of the other device commands"),
         ("the second axis of a spring is missing", "the play runs to its end"),
         ("a report nobody asked for comes at the end", "no report came that no call explains"),
+        ("the gain comes three times", "every report names its effect"),
         ("the friction effect is refused", "all 11 types"),
         ("the game crashes", "the play runs to its end"),
         ("the game does not answer", "the play runs to its end"),
@@ -64,8 +65,17 @@ internal static class SelfTest
             check($"without a fault every check of a {bits}-bit game passes", failed.Count == 0 && passed == Groups,
                 failed.Count == 0 ? $"{passed} checks, {Groups} expected" : string.Join(" | ", failed));
         }
-        var (_, late) = Play(64, "the gain comes before the stop after an acquire");
-        check("the order of the two reports after an acquire does not matter", late.Count == 0, string.Join(" | ", late));
+        foreach (var (form, what) in new[]
+        {
+            ("the gain comes before the stop after an acquire", "the order of the two reports after an acquire does not matter"),
+            ("the gain comes after the first effect", "a gain that comes only after a new game's first effect is the acquire's"),
+            ("the gain comes after the game has closed", "and so is one that comes when that game has closed the controller"),
+            ("the gain comes twice", "a second gain after an acquire or a reset is DirectInput's own"),
+        })
+        {
+            var (_, failed) = Play(64, form);
+            check(what, failed.Count == 0, string.Join(" | ", failed));
+        }
         foreach (var (fault, fails) in Faults)
         {
             var (_, failed) = Play(64, fault);
@@ -103,7 +113,7 @@ internal static class SelfTest
         // What the game's side of Windows has heard of it.
         readonly HashSet<int> _playing = new();
         int _flags;
-        bool _fresh = true, _publishing, _killed;
+        bool _fresh = true, _publishing, _killed, _gainOwed;
 
         bool Fault(string name) => fault == name;
 
@@ -170,8 +180,21 @@ internal static class SelfTest
             Reset();
             bool gainFirst = Fault("the gain comes before the stop after an acquire");
             if (all && !gainFirst) Out("O1C:03");
-            Out("O1D:FF");
+            if (!all && (Fault("the gain comes after the first effect") || Fault("the gain comes after the game has closed"))) _gainOwed = true;
+            else Gains();
             if (all && gainFirst) Out("O1C:03");
+        }
+
+        void Gains()
+        {
+            for (int i = Fault("the gain comes three times") ? 2 : 1; i > 0; i--) Out("O1D:FF");
+            _gainOwed = Fault("the gain comes three times") || Fault("the gain comes twice");
+        }
+
+        void SendGain()
+        {
+            if (_gainOwed) Out("O1D:FF");
+            _gainOwed = false;
         }
 
         static string Word(int v) => $"{v & 0xFF:X2}{(v >> 8) & 0xFF:X2}";
@@ -262,7 +285,7 @@ internal static class SelfTest
                     {
                         foreach (var e in _effects.Values.OrderBy(e => e.Number)) Unload(e);
                         Reset(asked: true);
-                        Out("O1D:FF");
+                        Gains();
                     }
                     else
                     {
@@ -288,15 +311,18 @@ internal static class SelfTest
                     return Ok;
                 case "start":
                     if (_effects[w[1]].Number == 0) Download(_effects[w[1]]);
+                    if (!Fault("the gain comes after the game has closed")) SendGain();
                     Out($"O1A:{Seen(_effects[w[1]]):X2}0101");
                     _playing.Add(_effects[w[1]].Number);
                     return Ok;
                 case "stop": Out($"O1A:{Seen(_effects[w[1]]):X2}0300"); _playing.Remove(_effects[w[1]].Number); return Ok;
                 case "drop": Unload(_effects[w[1]]); _effects.Remove(w[1]); return Ok + " left=0";
                 case "close":
+                    if (!Fault("the gain comes after the game has closed")) SendGain();
                     foreach (var e in _effects.Values.Where(e => e.Number > 0).Skip(Fault("a closing game leaves an effect") ? 1 : 0)) Unload(e);
                     _effects.Clear();
                     Reset();
+                    SendGain();
                     return Ok;
             }
             throw new InvalidOperationException(command);

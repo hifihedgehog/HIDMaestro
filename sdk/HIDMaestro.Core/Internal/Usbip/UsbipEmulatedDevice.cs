@@ -703,13 +703,6 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
         {
             _pidStateInput = pidState;
             _pidStateSlot = stateSlot;
-            // The device sends the state by itself, on its IN endpoint
-            // (SendPidState).
-            if (_primaryInEndpoint != 0)
-            {
-                _messages ??= new Queue<byte[]>?[16];
-                _messages[_primaryInEndpoint & 0x0F] ??= new Queue<byte[]>();
-            }
         }
         if (Descriptors.HasHidInterface && _builder.InputReports.Count > 0)
         {
@@ -814,8 +807,8 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
             // endpoint once the device is configured.
             if (_startMessages is { Length: > 0 } start)
                 foreach (var m in start) QueueMessage(_primaryInEndpoint, m);
-            QueuePidStateAtAttach();
         }
+        MarkPidStateAtAttach();
         // A pad that reports on change has sent this import nothing yet.
         lock (_hidLock)
             if (_lastSharedSeqNo != 0 && _frameQueue.Count == 0) QueueLastReportLocked();
@@ -1049,16 +1042,19 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
                         _diagLastId = report[0];
                         DiagLine($"pump: frame seq {_lastSharedSeqNo} starts {Convert.ToHexString(report[..Math.Min(2, length)])}, {(pending.Count > 0 ? "answers a parked read" : _frameQueue.Count > 0 ? "replaces the frame no read took" : "waits for a read")}");
                     }
-                    // A message goes ahead of any report, and a keyboard's
-                    // or mouse's reports go in order. On any other device
-                    // this frame replaces one that still waits.
-                    bool ahead = _messages?[_primaryInEndpoint & 0x0F] is { Count: > 0 } || (_deliverEvery && (_frameQueue.Count > 0 || _stateOwed));
+                    // While a message or a force feedback state waits the
+                    // frame does too, and DeliverWaiting says which goes
+                    // first. A keyboard's or mouse's reports go in order. On
+                    // any other device this frame replaces one that still
+                    // waits.
+                    bool ahead = _messages?[_primaryInEndpoint & 0x0F] is { Count: > 0 } || NextStateLocked(frameWaits: false) >= 0 || (_deliverEvery && (_frameQueue.Count > 0 || _stateOwed));
                     if (!ahead && MayAnswerLocked(_primaryInEndpoint, pending.Count))
                     {
                         ClearFrameQueue();
                         seq = TakeReadLocked(_primaryInEndpoint, pending);
                         send = TakeInLengthLocked(seq, length);
                         answer = true;
+                        _stateWentLast = false;
                         CountPrimaryCompletionLocked();
                         NoteCarriedLocked(_lastSharedSeqNo, report);
                         conn = HoldSendLocked();

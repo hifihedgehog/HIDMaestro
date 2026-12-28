@@ -49,9 +49,30 @@
  *   release <frame>                     one frame more in the set the driver
  *                                       sends when the program ends
  *                                       (SharedMemoryIO.WriteReleaseFrames)
- *   pidstate <effect block> <flags>     HMController.PublishPidState, which
- *                                       makes the PID state section at its
- *                                       first call
+ *   pidprepare <ram> <effects> <memory management> <index max> <sends>
+ *                                       before the device: the create makes
+ *                                       the PID state section and publishes
+ *                                       this pool and a ready state
+ *                                       (SharedMemoryIO.PreparePidState).
+ *                                       index max is the highest number the
+ *                                       Block Load report carries, sends 1
+ *                                       where a Device Reset's state goes out
+ *   pidearlier                          after the device: the PID state
+ *                                       section as SDK 2.4.4 makes it, 40
+ *                                       bytes long
+ *   pidpool <ram> <effects> <memory management>
+ *                                       HMController.PublishPidPool
+ *   pidstate <effect block> <flags> [send]
+ *                                       HMController.PublishPidState. With
+ *                                       send the state goes out as the PID
+ *                                       State input report too, and the
+ *                                       worker takes its turn on the input
+ *                                       event. The first pidpool or pidstate
+ *                                       makes the section where neither
+ *                                       command above has
+ *   pidsection                          records "section.pid", the first 108
+ *                                       bytes the driver's view of the
+ *                                       section holds
  *   call <n>                            records "call" with n: the outputs
  *                                       up to the next call belong to it
  *   read <length>                       IOCTL_HID_READ_REPORT
@@ -102,6 +123,13 @@ static uint32_t ScriptNumber(const char *s, int line)
     return (uint32_t)v;
 }
 
+static void ScriptPidSection(Ctl *c, int line)
+{
+    if (c->sdk.pid) return;
+    if (!c->p->hasPidRids) HmFail("script line %d: the plan has no PID report ids for the profile", line);
+    SdkPidCreate(&c->sdk, c->p->pidRids, 0);
+}
+
 int ScriptRun(const char *plan, const char *script, const char *output)
 {
     static char line[1 << 14];
@@ -129,6 +157,8 @@ int ScriptRun(const char *plan, const char *script, const char *output)
         char *x1 = strtok_s(NULL, " ", &ctx);
         char *x2 = strtok_s(NULL, " ", &ctx);
         char *x3 = strtok_s(NULL, " ", &ctx);
+        char *x4 = strtok_s(NULL, " ", &ctx);
+        char *x5 = strtok_s(NULL, " ", &ctx);
 
         if (strcmp(cmd, "stream") == 0) {
             if (c.dev) CtlStop(&c);
@@ -136,6 +166,7 @@ int ScriptRun(const char *plan, const char *script, const char *output)
             g_versionParam = VERSION_SDK;
             StreamBegin("%s", x1);
             memset(&c, 0, sizeof(c));
+            memset(&g_sdkPidSetup, 0, sizeof(g_sdkPidSetup));
             inStream = 1;
             continue;
         }
@@ -149,12 +180,26 @@ int ScriptRun(const char *plan, const char *script, const char *output)
             continue;
         }
         if (!inStream) HmFail("script line %d: '%s' before any stream", lineNo, cmd);
+        if (strcmp(cmd, "pidprepare") == 0) {
+            if (c.dev) HmFail("script line %d: pidprepare comes before the stream's device", lineNo);
+            g_sdkPidSetup.ramPoolSize = (uint16_t)ScriptNumber(x1, lineNo);
+            g_sdkPidSetup.maxSim = (uint8_t)ScriptNumber(x2, lineNo);
+            g_sdkPidSetup.memMgmt = (uint8_t)ScriptNumber(x3, lineNo);
+            g_sdkPidSetup.blockLoadIndexMax = (uint8_t)ScriptNumber(x4, lineNo);
+            g_sdkPidSetup.sends = ScriptNumber(x5, lineNo) != 0;
+            g_sdkPidSetup.ready = 1;
+            continue;
+        }
         if (strcmp(cmd, "device") == 0) {
             if (c.dev) HmFail("script line %d: one device a stream", lineNo);
             PlanProfile *p = PlanFind(NULL, x1);
             if (!p) HmFail("script line %d: the plan has no profile %s", lineNo, x1 ? x1 : "");
             int companion = x3 && strcmp(x3, "companion") == 0;
             if (!x3 || (!companion && strcmp(x3, "driver") != 0)) HmFail("script line %d: driver or companion", lineNo);
+            if (g_sdkPidSetup.ready) {
+                if (!p->hasPidRids) HmFail("script line %d: the plan has no PID report ids for the profile", lineNo);
+                memcpy(g_sdkPidSetup.rids, p->pidRids, 6);
+            }
             CtlStart(&c, p, (int)ScriptNumber(x2, lineNo), SDK_ALL, companion);
             continue;
         }
@@ -208,11 +253,20 @@ int ScriptRun(const char *plan, const char *script, const char *output)
             uint32_t len = (uint32_t)ScriptHex(x1, a, sizeof(a), lineNo);
             SdkReleaseFrame(&c.sdk, a, len);
         } else if (strcmp(cmd, "pidstate") == 0) {
-            if (!c.sdk.pid) {
-                if (!c.p->hasPidRids) HmFail("script line %d: the plan has no PID report ids for the profile", lineNo);
-                SdkPidCreate(&c.sdk, c.p->pidRids);
-            }
-            SdkPidState(&c.sdk, (uint8_t)ScriptNumber(x1, lineNo), (uint8_t)ScriptNumber(x2, lineNo));
+            int send = x3 && strcmp(x3, "send") == 0;
+            if (x3 && !send) HmFail("script line %d: send or nothing", lineNo);
+            ScriptPidSection(&c, lineNo);
+            SdkPidState(&c.sdk, (uint8_t)ScriptNumber(x1, lineNo), (uint8_t)ScriptNumber(x2, lineNo), send);
+            if (send && !c.companion) RunWorker(&c);
+        } else if (strcmp(cmd, "pidpool") == 0) {
+            ScriptPidSection(&c, lineNo);
+            SdkPidPool(&c.sdk, (uint16_t)ScriptNumber(x1, lineNo), (uint8_t)ScriptNumber(x2, lineNo), (uint8_t)ScriptNumber(x3, lineNo));
+        } else if (strcmp(cmd, "pidearlier") == 0) {
+            if (c.sdk.pid || !c.p->hasPidRids) HmFail("script line %d: a section stands, or the plan has no PID report ids", lineNo);
+            SdkPidCreateEarlier(&c.sdk, c.p->pidRids);
+        } else if (strcmp(cmd, "pidsection") == 0) {
+            if (!c.sdk.pid) HmFail("script line %d: no PID state section", lineNo);
+            RecOut("section.pid", c.sdk.pid->buf, 108);
         } else if (strcmp(cmd, "read") == 0) {
             HidRead(&c, ScriptNumber(x1, lineNo));
         } else if (strcmp(cmd, "write") == 0) {

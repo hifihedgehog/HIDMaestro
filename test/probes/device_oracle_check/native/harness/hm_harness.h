@@ -163,6 +163,7 @@ enum HmEventRole { EV_PLAIN = 0, EV_DOORBELL, EV_ACK };
 typedef struct HmSection {
     HmObj    o;
     size_t   size;
+    size_t   room;            /* size rounded up to whole pages, what a view may map */
     uint8_t *buf;
     int      views;           /* the process's mapped views of it */
 } HmSection;
@@ -565,7 +566,6 @@ typedef struct Sdk {
     HmEvent    *removeEv, *removedEv; /* under SDK_REMOVE */
     HmPipeServer *pipe;
     uint32_t    seq;
-    uint32_t    pidSeq;
 } Sdk;
 
 enum SdkFlags {
@@ -707,10 +707,26 @@ void SdkWriteFrame(Sdk *s, const uint8_t *data, uint32_t dataLen, const uint8_t 
  * because a worker is counted, the handoff untouched. */
 int SdkHandOver(Sdk *s);
 /* HMController.EnsurePidStateViewLocked, PublishPidPool and
- * PublishPidState. */
-void SdkPidCreate(Sdk *s, const uint8_t rids[6]);
+ * PublishPidState. blockLoadIndexMax is the highest effect number the
+ * descriptor's Block Load report carries, 0 when it declares none. send is
+ * what the SDK works out for the state, whether the device sends it as the
+ * PID State input report (PidStateInput.CanSend). */
+void SdkPidCreate(Sdk *s, const uint8_t rids[6], uint8_t blockLoadIndexMax);
 void SdkPidPool(Sdk *s, uint16_t ramPoolSize, uint8_t maxSim, uint8_t memMgmt);
-void SdkPidState(Sdk *s, uint8_t effectBlockIndex, uint8_t flags);
+void SdkPidState(Sdk *s, uint8_t effectBlockIndex, uint8_t flags, int send);
+/* SharedMemoryIO.PreparePidState, the create's step for a descriptor that
+ * declares PID Block Load or PID Pool. The next SdkCreate takes it, when
+ * ready is set, and clears it. */
+typedef struct SdkPidSetup {
+    int      ready;
+    uint8_t  rids[6];
+    uint16_t ramPoolSize;
+    uint8_t  maxSim, memMgmt, blockLoadIndexMax;
+    int      sends;
+} SdkPidSetup;
+extern SdkPidSetup g_sdkPidSetup;
+/* The PID section as SDK 2.4.4 makes it, 40 bytes long. */
+void SdkPidCreateEarlier(Sdk *s, const uint8_t rids[6]);
 /* One frame more in the set the driver sends when the program goes away
  * (issue #67), SharedMemoryIO.WriteReleaseFrames. */
 void SdkReleaseFrame(Sdk *s, const uint8_t *frame, uint32_t len);

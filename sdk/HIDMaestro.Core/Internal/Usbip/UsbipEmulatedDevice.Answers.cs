@@ -139,8 +139,9 @@ internal sealed partial class UsbipEmulatedDevice
     /// <summary>Gives the reads parked on IN endpoint
     /// <paramref name="endpoint"/> what waits for them, one answer at a time:
     /// the messages, oldest first, then on the reporting endpoint the
-    /// frames. Every message goes through the endpoint's queue, so none
-    /// passes an older one.</summary>
+    /// force feedback states and the frames in turns (NextStateLocked). Every
+    /// message goes through the endpoint's queue, so none passes an older
+    /// one.</summary>
     private void DeliverWaiting(byte endpoint, bool onPump = false)
     {
         var messages = _messages?[endpoint & 0x0F];
@@ -149,7 +150,7 @@ internal sealed partial class UsbipEmulatedDevice
         while (true)
         {
             uint seq;
-            int send, parkedAfter, waitingAfter = 0;
+            int send, parkedAfter, waitingAfter = 0, state = -1;
             byte[] buffer;
             bool message, held = false;
             UsbipServer.Connection? conn = null;
@@ -157,7 +158,8 @@ internal sealed partial class UsbipEmulatedDevice
             {
                 var parked = frames ? _primaryPending : PendingFor(endpoint);
                 message = messages is { Count: > 0 };
-                if ((!message && (!frames || _frameQueue.Count == 0)) || parked.Count == 0)
+                if (frames && !message) state = NextStateLocked(_frameQueue.Count > 0);
+                if ((!message && state < 0 && (!frames || _frameQueue.Count == 0)) || parked.Count == 0)
                 {
                     SetHeldLocked(endpoint, false);
                     if (message && DeviceOrchestrator.DiagEnabled)
@@ -180,11 +182,17 @@ internal sealed partial class UsbipEmulatedDevice
                         send = TakeInLengthLocked(seq, buffer.Length);
                         waitingAfter = messages.Count;
                     }
+                    else if (state >= 0)
+                    {
+                        buffer = TakeStateLocked(state);
+                        send = TakeInLengthLocked(seq, buffer.Length);
+                    }
                     else
                     {
                         var frame = _frameQueue.Dequeue();
                         buffer = frame.Buffer;
                         send = TakeInLengthLocked(seq, frame.Length);
+                        _stateWentLast = false;
                         NoteCarriedLocked(frame.Seq);
                         FollowWithGuideLocked();
                     }
@@ -199,7 +207,7 @@ internal sealed partial class UsbipEmulatedDevice
             }
             SendHeld(conn, seq, 0, send, buffer.AsSpan(0, send));
             // A frame's buffer goes back once the send has read it.
-            if (!message) lock (_hidLock) _spareFrames.Push(buffer);
+            if (!message && state < 0) lock (_hidLock) _spareFrames.Push(buffer);
             else if (DeviceOrchestrator.DiagEnabled)
                 DeviceOrchestrator.LogDiag($"usbip message {BusId}: endpoint 0x{endpoint:X2} {Convert.ToHexString(buffer)} sent, {parkedAfter} reads more parked, {waitingAfter} messages wait");
         }
