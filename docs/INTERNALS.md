@@ -1016,17 +1016,17 @@ The only things UMDF2 *cannot* do: create PDOs (Physical Device Objects) as chil
 
 ### Create and Dispose
 
-Medians of 2.4.4 on a Lenovo Legion Pro 7 with a Ryzen 9 9955HX3D. The [performance page](https://hidmaestro.org/performance.html) compares each release with the one before on 20 paths. 2.4.3 made the DualShock 4 and the Xbox 360 pad's HID device under `ROOT` and restarted the second one in each create. 2.4.4 makes both as software devices and restarts neither, and their four rows take 43 to 50% less time than in 2.4.3.
+Medians of 2.4.5 on a Lenovo Legion Pro 7 with a Ryzen 9 9955HX3D. The [performance page](https://hidmaestro.org/performance.html) compares each release with the one before on 20 paths. 2.4.3 made the DualShock 4 and the Xbox 360 pad's HID device under `ROOT` and restarted the second one in each create. Since 2.4.4 both are software devices and neither restarts, which took 43 to 50% off their four rows.
 
 | Operation | Median | 95% within |
 |---|---:|---:|
-| Process start to the first controller, a DualShock 4 | 467 ms | 499 ms |
-| `CreateController`, DualShock 4 | 132 ms | 155 ms |
-| `CreateController`, Xbox 360 | 191 ms | 216 ms |
-| `CreateController`, DualSense over USB/IP | 4.8 ms | 5.8 ms |
-| `Dispose`, DualShock 4 | 118 ms | 140 ms |
-| `Dispose`, Xbox 360 | 140 ms | 161 ms |
-| `Dispose`, DualSense over USB/IP | 73.9 ms | 75.6 ms |
+| Process start to the first controller, a DualShock 4 | 530 ms | 599 ms |
+| `CreateController`, DualShock 4 | 145 ms | 189 ms |
+| `CreateController`, Xbox 360 | 224 ms | 265 ms |
+| `CreateController`, DualSense over USB/IP | 6.1 ms | 27.8 ms |
+| `Dispose`, DualShock 4 | 116 ms | 153 ms |
+| `Dispose`, Xbox 360 | 139 ms | 197 ms |
+| `Dispose`, DualSense over USB/IP | 72.2 ms | 80.0 ms |
 
 The measurement disposes each controller as soon as its create returns. Windows has not set the DualSense up by then, so that `Dispose` waits the full 60 ms before the plug-out.
 
