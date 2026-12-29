@@ -1,6 +1,7 @@
-// The published state for two other kinds of program: one that reads the
-// controller's reports itself while input frames go by, and one that plays
-// forces with Windows.Gaming.Input.
+// Three other kinds of program beside the game: one that reads the
+// controller's reports itself while input frames go by, one that writes more
+// reports than the ring holds while the library's program stands still, and
+// one that plays forces with Windows.Gaming.Input.
 
 using System;
 using System.Collections.Generic;
@@ -60,6 +61,78 @@ internal static class Beside
         if (missing.Length == 0 && !reader.Wait(() => reader.Frame == sent)) missing = $"the last frame is {sent}, the reader has {reader.Frame}";
         check($"{label}: a program that reads the controller gets the start and the end of 40 effects among the input frames, and the last frame",
             missing.Length == 0 && reader.Others == 0, missing.Length > 0 ? missing : $"{reader.Frames} frames, {reader.States} states, {reader.Others} other reports");
+    }
+
+    /// <summary>The reports of many effects in one go, while a handler of
+    /// <see cref="HMController.OutputReceived"/> does not return. The ring
+    /// holds 64. The writer waits for the rest, so each arrives and in
+    /// order. When the handler never returns, the writer waits once and then
+    /// goes on: a wait for each report would last longer than this check's
+    /// limit.</summary>
+    internal static void Burst(HMController pad, ushort vid, ushort pid, string label, Action<string, bool, string> check)
+    {
+        const int Room = 64, Effects = 164, Longer = 300, LimitMs = 60_000;
+        using var device = Reader.Open($"vid_{vid:x4}&pid_{pid:x4}", 0x40000000 /* GENERIC_WRITE */, 0);
+        int length = Reader.OutputLength(device), written = 0, count = Effects;
+        var numbers = new List<int>();
+        bool forGood = false, over = false;
+        using var last = new ManualResetEventSlim();
+        void Handler(HMController _, HMOutputPacket packet)
+        {
+            if (packet.ReportId != 0x15) return;
+            var data = packet.Data.Span;
+            int number = data[1] | data[2] << 8;
+            lock (numbers) numbers.Add(number);
+            // Until the writer stands still, or for good, until it is over.
+            if (number == 0)
+                for (int at = -1, now; !Volatile.Read(ref over); at = now)
+                {
+                    now = Volatile.Read(ref written);
+                    if (!forGood && now == at && now >= Room) break;
+                    Thread.Sleep(50);
+                }
+            if (number == count - 1) last.Set();
+        }
+        bool Write()
+        {
+            Volatile.Write(ref written, 0);
+            Volatile.Write(ref over, false);
+            lock (numbers) numbers.Clear();
+            last.Reset();
+            var writer = new Thread(() =>
+            {
+                var report = new byte[length];
+                report[0] = 0x15; // Set Constant Force
+                report[1] = 1;
+                for (int i = 0; i < count; i++)
+                {
+                    report[2] = (byte)i;
+                    report[3] = (byte)(i >> 8);
+                    if (!Reader.Write(device, report)) break;
+                    Volatile.Write(ref written, i + 1);
+                }
+                Volatile.Write(ref over, true);
+            }) { IsBackground = true, Name = "reports" };
+            writer.Start();
+            return writer.Join(LimitMs);
+        }
+        pad.OutputReceived += Handler;
+        try
+        {
+            bool ended = Write() && written == count && last.Wait(LimitMs);
+            string got;
+            lock (numbers) got = numbers.SequenceEqual(Enumerable.Range(0, count)) ? "" : $"{numbers.Count} of {count} arrived, {numbers.Distinct().Count()} different ones";
+            check($"{label}: {count} reports written at once all arrive, in order, though the program stands still at the first", ended && got.Length == 0, ended ? got : $"{written} of {count} written, {got}");
+            if (!ended) return;
+
+            forGood = true;
+            count = Longer;
+            ended = Write() && written == count;
+            check($"{label}: a program that stands still for good holds the game up once", ended, ended ? "" : $"{written} of {count} written in {LimitMs / 1000} s");
+            bool newest = last.Wait(LimitMs);
+            check($"{label}: the program gets the newest report when it goes on", newest, newest ? "" : "the last report did not arrive");
+        }
+        finally { pad.OutputReceived -= Handler; }
     }
 
     /// <summary>Windows.Gaming.Input in this process. It opens every
@@ -122,15 +195,34 @@ internal static class Beside
         int _frame;
         public int Frames, States, Others;
 
-        public Reader(string ids, int length)
+        internal static SafeFileHandle Open(string ids, uint access, uint flags)
         {
             HidD_GetHidGuid(out Guid hid);
             CM_Get_Device_Interface_List_SizeW(out uint size, ref hid, null, 0);
             var list = new char[size];
             CM_Get_Device_Interface_ListW(ref hid, null, list, size, 0);
             string path = new string(list).Split('\0').FirstOrDefault(p => p.Contains(ids, StringComparison.OrdinalIgnoreCase)) ?? throw new IOException($"no HID device with {ids}");
-            var handle = CreateFileW(path, 0x80000000 /* GENERIC_READ */, 3, IntPtr.Zero, 3 /* OPEN_EXISTING */, 0x40000000 /* FILE_FLAG_OVERLAPPED */, IntPtr.Zero);
+            var handle = CreateFileW(path, access, 3, IntPtr.Zero, 3 /* OPEN_EXISTING */, flags, IntPtr.Zero);
             if (handle.IsInvalid) throw new IOException($"{path} does not open, Windows error {Marshal.GetLastPInvokeError()}");
+            return handle;
+        }
+
+        /// <summary>The bytes of an output report with its ID, which
+        /// Windows wants whole.</summary>
+        internal static int OutputLength(SafeFileHandle device)
+        {
+            if (!HidD_GetPreparsedData(device, out IntPtr parsed)) throw new IOException($"no parsed descriptor, Windows error {Marshal.GetLastPInvokeError()}");
+            var caps = new ushort[32]; // HIDP_CAPS
+            HidP_GetCaps(parsed, caps);
+            HidD_FreePreparsedData(parsed);
+            return caps[3];
+        }
+
+        internal static bool Write(SafeFileHandle device, byte[] report) => WriteFile(device, report, report.Length, out _, IntPtr.Zero);
+
+        public Reader(string ids, int length)
+        {
+            var handle = Open(ids, 0x80000000 /* GENERIC_READ */, 0x40000000 /* FILE_FLAG_OVERLAPPED */);
             if (!HidD_SetNumInputBuffers(handle, 512)) throw new IOException($"512 input buffers refused, Windows error {Marshal.GetLastPInvokeError()}");
             _stream = new FileStream(handle, FileAccess.Read, 0, isAsync: true);
             _loop = Task.Run(async () =>
@@ -185,6 +277,17 @@ internal static class Beside
         [DllImport("hid.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.U1)]
         static extern bool HidD_SetNumInputBuffers(SafeFileHandle device, int count);
+        [DllImport("hid.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        static extern bool HidD_GetPreparsedData(SafeFileHandle device, out IntPtr parsed);
+        [DllImport("hid.dll")]
+        [return: MarshalAs(UnmanagedType.U1)]
+        static extern bool HidD_FreePreparsedData(IntPtr parsed);
+        [DllImport("hid.dll")]
+        static extern int HidP_GetCaps(IntPtr parsed, [Out] ushort[] caps);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool WriteFile(SafeFileHandle file, byte[] data, int size, out int written, IntPtr overlapped);
         [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
         static extern int CM_Get_Device_Interface_List_SizeW(out uint size, ref Guid of, string? device, uint flags);
         [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]

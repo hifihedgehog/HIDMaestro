@@ -2284,6 +2284,36 @@ ActOnPidReport(_In_ PDEVICE_CONTEXT ctx, _In_ BOOLEAN Create, _In_ UCHAR reportI
         ResetPidState(ctx);
 }
 
+/* Wait until the slot the next packet refills holds one the program has
+ * read. A game writes the reports of its effects in one burst, 164 for 40
+ * effects in about 6 ms, and one that is overwritten leaves an effect without
+ * its force. A real device takes a report when it has room for it, and so
+ * does a force feedback device here. On any other device the newest report is
+ * the one that counts, and nothing waits.
+ *
+ * A reader that takes nothing for HIDMAESTRO_READER_WAIT_MS holds the game up
+ * once: the next wait is for a reader that has moved. Called with OutputLock
+ * held, which keeps the reports in order. */
+#define HIDMAESTRO_READER_WAIT_MS 500
+static VOID
+WaitForReader(_In_ PDEVICE_CONTEXT ctx, _In_ volatile HIDMAESTRO_SHARED_OUTPUT *ring)
+{
+    ULONGLONG start = 0;
+
+    for (;;) {
+        ULONG next = ReadULongAcquire(&ring->ReaderNext);
+        if (next == 0 || (LONG)(ring->Head + 1 - next) < (LONG)HIDMAESTRO_OUTPUT_RING_SLOTS) return;
+        if (next == ctx->ReaderStoodAt || ctx->TearingDown) return;
+        ULONGLONG now = GetTickCount64();
+        if (start == 0) start = now;
+        if (now - start >= HIDMAESTRO_READER_WAIT_MS) {
+            ctx->ReaderStoodAt = next;
+            return;
+        }
+        Sleep(1);
+    }
+}
+
 /* Publish a captured output report to the shared section.
  * Source: HIDMAESTRO_OUTPUT_SOURCE_*  reportId: HID Report ID byte (0 if none)
  * data/size: payload (size will be clamped to 256). Seqlock-write pattern
@@ -2313,6 +2343,10 @@ PublishOutput(_In_ PDEVICE_CONTEXT ctx,
 
     volatile HIDMAESTRO_SHARED_OUTPUT *dst =
         (volatile HIDMAESTRO_SHARED_OUTPUT *)ctx->OutputMemPtr;
+
+    /* A descriptor that names the PID usage page makes each of the six
+     * canonical IDs a candidate (BuildPidCandidates). */
+    if (ctx->PidCandidate[HIDMAESTRO_PID_BLOCK_FREE_REPORT_ID]) WaitForReader(ctx, dst);
 
     /* v1.1.40 ring buffer: SeqNo=0 reserved for "never written"; first
      * write is SeqNo=1. Slot index is (SeqNo - 1) % N. Writer:

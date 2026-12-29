@@ -410,12 +410,17 @@ public sealed partial class HMController : IDisposable
     /// 1-3 ms (Set Effect → Set Constant Force → Effect Operation Start)
     /// and all three surface here.</para>
     ///
-    /// <para><b>Ring depth:</b> 64 slots × 256-byte payload. If the
-    /// consumer's handler stalls for &gt; 512 ms while the driver is
-    /// writing at burst rate, the oldest packets get overwritten
-    /// keep the handler cheap (no synchronous I/O, no long locks).
-    /// Pre-1.1.40 was a single-slot channel that silently coalesced
-    /// back-to-back writes. That drop pattern is fixed.</para>
+    /// <para><b>Ring depth:</b> 64 slots × 256-byte payload. A handler
+    /// that stalls while a program writes more than 64 reports loses the
+    /// oldest of them, so keep it cheap (no synchronous I/O, no long
+    /// locks). Since 2.4.5 a force feedback device, one whose descriptor
+    /// names the PID usage page, loses none: a game's write waits while the
+    /// ring is full, as it does for a real device, and goes on after 500 ms
+    /// when the handler takes no report.</para>
+    ///
+    /// <para><b>Priority:</b> since 2.4.5 the thread runs at
+    /// <see cref="ThreadPriority.Highest"/>, so that it takes the reports
+    /// while other programs keep every processor busy.</para>
     ///
     /// <para><b>Exceptions:</b> an exception a handler throws is caught and
     /// dropped. The other handlers still get the packet, and the SDK still
@@ -1137,10 +1142,16 @@ public sealed partial class HMController : IDisposable
         try
         {
             _outputView = SharedMemoryIO.EnsureOutputMapping(index);
+            // A game that makes 40 effects at once writes 164 reports in
+            // about 6 ms, and the ring holds 64. With this priority the
+            // thread takes them while other programs keep every processor
+            // busy. On a force feedback device the game waits for it when it
+            // is late all the same (driver.c WaitForReader).
             var output = new Thread(OutputPollLoop)
             {
                 IsBackground = true,
                 Name = $"HMOutputReader_{index}",
+                Priority = ThreadPriority.Highest,
             };
             output.Start();
             _outputThread = output;
@@ -2779,6 +2790,7 @@ public sealed partial class HMController : IDisposable
         }
         finally
         {
+            SharedMemoryIO.EndOutputReader(Index, _outputView);
             CloseOutputCts();
         }
     }
@@ -2806,6 +2818,7 @@ public sealed partial class HMController : IDisposable
         // current Head, so nothing from a prior session fires.
         uint lastSeq = SharedMemoryIO.TakeOutputStart(Index)
             ?? (uint)System.Runtime.InteropServices.Marshal.ReadInt32(_outputView, 0);
+        SharedMemoryIO.WriteOutputReader(_outputView, lastSeq + 1);
         byte[] buf = new byte[256];
         var ct = _outputCts.Token;
 

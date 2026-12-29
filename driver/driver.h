@@ -423,6 +423,10 @@ typedef struct _DEVICE_CONTEXT {
     SRWLOCK InputLock;
     SRWLOCK OutputLock;
 
+    /* 2.4.5: where the reader stood when a wait for it ran out
+     * (WaitForReader), under OutputLock. */
+    ULONG   ReaderStoodAt;
+
     /* Shared memory data injection (bypasses upper filter drivers) */
     HANDLE  SharedMemHandle;     /* CreateFileMapping handle */
     PVOID   SharedMemPtr;        /* MapViewOfFile pointer */
@@ -765,9 +769,9 @@ C_ASSERT(FIELD_OFFSET(HIDMAESTRO_WIDE_FRAMES, Release) == 1040);
  * (SDK poll thread) ring; OutputLock serializes producer races.
  * Reader uses per-slot SeqNo for torn-write detection within a slot.
  * If reader falls behind by more than N writes, the oldest packets
- * get overwritten: that's a real lossy edge case, but with N=64
- * and a 1-3 ms burst pattern it would take a 512 ms reader stall
- * to start losing packets. */
+ * get overwritten. A game that makes 40 effects at once writes 164
+ * reports in about 6 ms, so on a force feedback device the writer
+ * waits for the reader (driver.c WaitForReader). */
 #define HIDMAESTRO_OUTPUT_RING_SLOTS     64u
 #define HIDMAESTRO_OUTPUT_SLOT_DATA_CAP  256u
 
@@ -787,9 +791,10 @@ typedef struct _HIDMAESTRO_SHARED_OUTPUT {
      * write is SeqNo=1. */
     volatile ULONG  Head;
 
-    /* Reserved for future use (e.g., a layout version field if the slot
-     * struct ever grows again). */
-    ULONG           _Reserved;
+    /* 2.4.5: the SeqNo the program's reader takes next, which the SDK
+     * writes after each read. 0: no reader, or one of an SDK before 2.4.5,
+     * which left this field alone. */
+    volatile ULONG  ReaderNext;
 
     HIDMAESTRO_OUTPUT_SLOT Slots[HIDMAESTRO_OUTPUT_RING_SLOTS];
 } HIDMAESTRO_SHARED_OUTPUT, *PHIDMAESTRO_SHARED_OUTPUT;

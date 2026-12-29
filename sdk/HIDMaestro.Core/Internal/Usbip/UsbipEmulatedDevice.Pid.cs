@@ -67,6 +67,34 @@ internal sealed partial class UsbipEmulatedDevice
     /// <summary>True when the device serves the PID block.</summary>
     internal bool ServesPid => _pidCandidate != null;
 
+    // Where the reader stood when a wait for it ran out. Under _publishLock.
+    private uint _readerStoodAt;
+
+    /// <summary>driver.c WaitForReader: wait until the slot the next packet
+    /// refills holds one the program has read, for a reader that takes
+    /// nothing 500 ms at most, and once. The caller holds
+    /// <c>_publishLock</c>.</summary>
+    private void WaitForReaderLocked(IntPtr view)
+    {
+        const int WaitMs = 500;
+        long start = 0;
+        while (true)
+        {
+            uint next = SharedMemoryIO.ReadOutputReader(view);
+            uint head = (uint)System.Runtime.InteropServices.Marshal.ReadInt32(view, 0);
+            if (next == 0 || (int)(head + 1 - next) < SharedMemoryIO.OUTPUT_RING_SLOTS) return;
+            if (next == _readerStoodAt || _stop) return;
+            long now = Environment.TickCount64;
+            if (start == 0) start = now;
+            if (now - start >= WaitMs)
+            {
+                _readerStoodAt = next;
+                return;
+            }
+            Thread.Sleep(1);
+        }
+    }
+
     // driver.h HIDMAESTRO_PID_*_REPORT_ID: the canonical IDs, used where the
     // section holds no override.
     private const byte PidCreateNewEffectId = 0x11;

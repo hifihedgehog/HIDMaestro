@@ -1382,6 +1382,7 @@ internal sealed partial class UsbipEmulatedDevice : IDisposable
         lock (_publishLock)
         {
             if (_outputClosed) return;
+            if (ServesPid) WaitForReaderLocked(view);
             uint newSeq;
             unsafe { newSeq = (uint)Interlocked.Increment(ref *(int*)view); }
             int slotIdx = (int)((newSeq - 1) % SharedMemoryIO.OUTPUT_RING_SLOTS);

@@ -285,7 +285,9 @@ typedef struct {
 
 typedef struct {
     volatile ULONG  Head;            /* Monotonic total writes. */
-    ULONG           _Reserved;
+    volatile ULONG  ReaderNext;      /* What the SDK reads next. Rumble's
+                                      * newest packet is the one that
+                                      * counts, so nothing waits here. */
     HM_OUTPUT_SLOT  Slots[HM_OUTPUT_RING_SLOTS];
 } SHARED_OUTPUT;
 #pragma pack(pop)

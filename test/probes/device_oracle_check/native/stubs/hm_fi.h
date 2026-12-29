@@ -62,6 +62,7 @@
 #define AcquireSRWLockExclusive                             HmAcquireSRWLockExclusive
 #define ReleaseSRWLockExclusive                             HmReleaseSRWLockExclusive
 #define GetTickCount64                                      HmGetTickCount64
+#define Sleep                                               HmSleep
 #define SwitchToThread                                      HmSwitchToThread
 #define GetSystemTimeAsFileTime                             HmGetSystemTimeAsFileTime
 #define RtlInitUnicodeString                                HmRtlInitUnicodeString

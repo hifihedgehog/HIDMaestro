@@ -1160,6 +1160,7 @@ VOID WINAPI HmReleaseSRWLockExclusive(PSRWLOCK l)
 }
 
 ULONGLONG WINAPI HmGetTickCount64(VOID) { return g_clockMs; }
+VOID WINAPI HmSleep(DWORD dwMilliseconds) { g_clockMs += dwMilliseconds; }
 /* A thread that gives its turn away waits for something until a deadline.
  * The harness's clock stands still between a stream's steps, so it moves by
  * a millisecond here, and the wait can end. */

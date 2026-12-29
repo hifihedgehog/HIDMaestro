@@ -35,6 +35,7 @@ internal static class Live
                 Play(ctx, Profile(gamepad: true), backend, $"{bits}-bit game, gamepad", check, s => s.Gamepad(bits, GamepadProduct));
             }
             With(ctx, backend, "a plain reader", check, (pad, label) => Beside.Frames(pad, Vid, JoystickPid, label, check));
+            With(ctx, backend, "a program that stands still", check, (pad, label) => Beside.Burst(pad, Vid, JoystickPid, label, check));
             With(ctx, backend, "Windows.Gaming.Input", check, (pad, label) => Beside.Wgi(pad, Vid, JoystickPid, label, Until, check));
         }
         finally

@@ -46,7 +46,7 @@ internal static partial class SharedMemoryIO
     //
     // HIDMAESTRO_SHARED_OUTPUT: RING BUFFER as of v1.1.40.
     //   ULONG  Head                        offset 0   (monotonic; total writes by driver)
-    //   ULONG  _Reserved                   offset 4
+    //   ULONG  ReaderNext                  offset 4   (2.4.5: the SeqNo the reader takes next, 0 for no reader)
     //   HIDMAESTRO_OUTPUT_SLOT Slots[N]    offset 8
     //
     // Each slot (264 bytes):
@@ -61,9 +61,10 @@ internal static partial class SharedMemoryIO
     // Effect Operation Start, all within 1-3 ms) vs the SDK's 8 ms
     // poll interval. Middle packet (the magnitude) dropped, which is
     // why FFB forces never reached physical devices despite CreateEffect
-    // succeeding. v1.1.40 ring with N=64 slots gives ~512 ms of reader
-    // lag tolerance before oldest packets get overwritten: comfortable
-    // headroom for a 125 Hz consumer vs ~3 ms write bursts.
+    // succeeding. The ring of 64 slots holds such a burst. A game that makes
+    // 40 effects at once writes 164 reports in about 6 ms, so a force
+    // feedback device waits for the reader instead of overwriting a packet
+    // it has not read (driver.c WaitForReader).
     //
     // Data[] widened from 64→256 bytes 2026-04-23: DualSense BT report 0x31
     // is 78 bytes; Switch Pro standard input report can run to ~64.
@@ -81,7 +82,8 @@ internal static partial class SharedMemoryIO
     // Output ring layout (must match driver/driver.h):
     public const int OUTPUT_RING_SLOTS  = 64;
     public const int OUTPUT_SLOT_SIZE   = 4 + 1 + 1 + 2 + 256;     // SeqNo + Source + RID + DataSize + Data[256]
-    public const int OUTPUT_HEADER_SIZE = 4 + 4;                   // Head + _Reserved
+    public const int OUTPUT_HEADER_SIZE = 4 + 4;                   // Head + ReaderNext
+    public const int OUTPUT_OFFSET_READER_NEXT = 4;
     public const int SHARED_OUTPUT_SIZE = OUTPUT_HEADER_SIZE + OUTPUT_RING_SLOTS * OUTPUT_SLOT_SIZE;
     public const int OUTPUT_SLOT_OFFSET_SEQNO     = 0;
     public const int OUTPUT_SLOT_OFFSET_SOURCE    = 4;
@@ -965,6 +967,28 @@ internal static partial class SharedMemoryIO
             return s_outputStartSeq.Remove(controllerIndex, out uint seq) ? seq : null;
     }
 
+    /// <summary>The reader of the output ring says which packet it takes
+    /// next, 0 when it ends. A release store: the writer that sees it may
+    /// refill every slot before that packet's.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static unsafe void WriteOutputReader(IntPtr view, uint next) =>
+        Volatile.Write(ref *(uint*)((byte*)view + OUTPUT_OFFSET_READER_NEXT), next);
+
+    /// <summary>The packet the ring's reader takes next, 0 for no
+    /// reader.</summary>
+    public static unsafe uint ReadOutputReader(IntPtr view) =>
+        Volatile.Read(ref *(uint*)((byte*)view + OUTPUT_OFFSET_READER_NEXT));
+
+    /// <summary>The reader of this index has ended, so no writer waits for
+    /// it. Does nothing when its view is gone: a reader can outlive the join
+    /// of the teardown inside a consumer's handler.</summary>
+    public static void EndOutputReader(int controllerIndex, IntPtr view)
+    {
+        lock (s_outputViews)
+            if (s_outputViews.TryGetValue(controllerIndex, out IntPtr mapped) && mapped == view && view != IntPtr.Zero)
+                WriteOutputReader(view, 0);
+    }
+
     /// <summary>Returns the view pointer for the controller's PID FFB
     /// state section, creating the section on first call. The driver
     /// reads it on every IOCTL_UMDF_HID_GET_FEATURE and writes the effect
@@ -1841,6 +1865,7 @@ internal static partial class SharedMemoryIO
 
         if (slotSeqAfter == 0) return false; // unstable read after retries
         lastSeq = nextSeq;
+        WriteOutputReader(view, nextSeq + 1);
         return true;
     }
 
