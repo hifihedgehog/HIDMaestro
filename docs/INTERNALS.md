@@ -1016,7 +1016,7 @@ The only things UMDF2 *cannot* do: create PDOs (Physical Device Objects) as chil
 
 ### Create and Dispose
 
-Medians of 2.4.5 on a Lenovo Legion Pro 7 with a Ryzen 9 9955HX3D. The [performance page](https://hidmaestro.org/performance.html) compares each release with the one before on 20 paths. 2.4.3 made the DualShock 4 and the Xbox 360 pad's HID device under `ROOT` and restarted the second one in each create. Since 2.4.4 both are software devices and neither restarts, which took 43 to 50% off their four rows.
+Medians of 2.4.5 on a Lenovo Legion Pro 7 with a Ryzen 9 9955HX3D. The [performance page](https://hidmaestro.org/performance.html) compares each release with the one before on 20 paths. 2.4.3 made the DualShock 4 and the Xbox 360 pad's HID device under `ROOT` and restarted the second one in each create. Since 2.4.4 both are software devices and neither restarts, which took 43 to 50% off their four rows. The laptop was in ordinary use for part of this session. 2.4.4 took 531 ms to its first controller in it, against 467 ms in its own session a day earlier. A create over USB/IP takes about 6 ms or, a few times in a hundred, about 28 ms, and the second figure of its row is one of those.
 
 | Operation | Median | 95% within |
 |---|---:|---:|
