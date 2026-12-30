@@ -31,7 +31,7 @@
   One DLL holds the drivers. Your users install nothing else.
 </p>
 
-<p align="center"><a href="#quick-start">Quick start</a> · <a href="https://hidmaestro.org/docs/">Documentation</a> · <a href="https://hidmaestro.org/specs.html">Specifications</a> · <a href="https://hidmaestro.org/performance.html">Performance</a> · <a href="https://hidmaestro.org/">hidmaestro.org</a></p>
+<p align="center"><a href="#quick-start">Quick start</a> · <a href="#learn-c-with-a-controller">Lessons</a> · <a href="https://hidmaestro.org/docs/">Documentation</a> · <a href="https://hidmaestro.org/specs.html">Specifications</a> · <a href="https://hidmaestro.org/performance.html">Performance</a> · <a href="https://hidmaestro.org/">hidmaestro.org</a></p>
 
 ---
 
@@ -107,6 +107,16 @@ Most profiles on x64 run on HIDMaestro's own driver. It stays in user mode, wher
    ```
 
 Without a line of code, `HIDMaestroTest.exe emulate dualsense` from the same ZIP does it too, and `HIDMaestroTest.exe list` names every profile. The [quick start in the documentation](https://hidmaestro.org/docs/start/quickstart/) goes on from here. To use virtual controllers without programming at all, get [PadForge](https://padforge.org/).
+
+---
+
+## Learn C# with a controller
+
+<a href="https://hidmaestro.org/education/"><img src="docs/readme/lessons.jpg" alt="Seven lines of C#. Six of them press a button each, and beside each stands a lit lamp with that button's sign. On the right a DualShock 4, its left half drawn in light and its right half solid." width="100%"></a>
+
+Twelve free lessons and two projects teach C# with a game controller, from grade 6 to a first college course. A student writes a few lines, and the controller does what they say. It opens a lock, keeps a beat, draws a circle and steers a car along a road. All of it runs in the browser, without an account. On a Windows PC the same file runs on HIDMaestro, and Windows lists the controller.
+
+Each lesson has a plan, slides, a student sheet, a quiz, the answers and a guide for families at home, as PDF, Word and PowerPoint files. [The lessons](https://hidmaestro.org/education/) · [Set up a PC](https://hidmaestro.org/education/setup/) · [Lessons in math, science and more](https://padforge.org/education/)
 
 ---
 
@@ -221,7 +231,7 @@ scripts\build_all.cmd
 dotnet run --project example\SdkDemo
 ```
 
-The first line builds the driver and its helpers for both architectures and then the SDK. The second creates two controllers, moves them for a few seconds and prints what Windows sends back. [Build and release](https://hidmaestro.org/docs/reference/build-and-release/) has the build settings, and [Testing](https://hidmaestro.org/docs/reference/testing-and-verification/) has the 115 scenarios and the four PCs they run on.
+The first line builds the driver and its helpers for both architectures and then the SDK. The second creates two controllers, moves them for a few seconds and prints what Windows sends back. [Build and release](https://hidmaestro.org/docs/reference/build-and-release/) has the build settings, [Testing](https://hidmaestro.org/docs/reference/testing-and-verification/) has the 116 scenarios, and [Platform support](https://hidmaestro.org/docs/start/platform-support/#validation) names the four PCs they run on.
 
 ## Community
 
