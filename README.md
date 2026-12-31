@@ -116,7 +116,7 @@ Without a line of code, `HIDMaestroTest.exe emulate dualsense` from the same ZIP
 
 Twelve free lessons and two projects teach C# with a game controller, from grade 6 to a first college course. A student writes a few lines, and the controller does what they say. It opens a lock, keeps a beat, draws a circle and steers a car along a road. All of it runs in the browser, without an account. On a Windows PC the same file runs on HIDMaestro, and Windows lists the controller.
 
-Each lesson has a plan, slides, a student sheet, a quiz, the answers and a guide for families at home, as PDF, Word and PowerPoint files. [The lessons](https://hidmaestro.org/education/) · [Set up a PC](https://hidmaestro.org/education/setup/) · [Lessons in math, science and more](https://padforge.org/education/)
+Each lesson has a plan, slides, a student sheet, a quiz, the answers and a guide for families at home, as PDF, Word and PowerPoint files. [The lessons](https://hidmaestro.org/education/) · [Set up a PC](https://hidmaestro.org/education/setup/) · [Lessons in math, science and more](https://padforge.org/education/) · [Support the maker of these lessons](https://padforge.org/education/support/)
 
 ---
 
@@ -251,6 +251,8 @@ The [references](https://hidmaestro.org/docs/reference/references/) name every o
 **There is no tip jar.** Knowing HIDMaestro is useful is reward enough. If you insist on giving something, give it to a charity instead and bless humanity. Short of one you already trust, [Humanitarian Services of The Church of Jesus Christ of Latter-day Saints](https://philanthropies.churchofjesuschrist.org/humanitarian-services) puts it to work directly, and [give.org](https://give.org) grades charities against twenty standards if you would rather choose your own. The upstream projects listed above have earned it as much as anyone. They made all of this possible.
 
 Anonymously, preferably. Not at all is fine too, and nothing here changes either way.
+
+The free [lessons](https://hidmaestro.org/education/) have a [support page](https://padforge.org/education/support/) of their own.
 
 **My promise:** HIDMaestro will never become paid, freemium, or Patreon early-access paywalled. Free means free.
 
